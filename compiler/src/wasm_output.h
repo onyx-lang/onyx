@@ -772,14 +772,15 @@ static i32 output_ovm_debug_sections(OnyxWasmModule* module, bh_buffer* buff) {
 
         fori (i, 0, func_count) {
             DebugFuncContext *func = &ctx->funcs[i];
-            output_unsigned_integer(func->func_index, &section_buff);
+            // func_index is the defined-function slot. The VM's id includes imports.
+            output_unsigned_integer(func->func_index + (u32) module->next_foreign_func_idx, &section_buff);
             output_unsigned_integer(func->file_id, &section_buff);
             output_unsigned_integer(func->line, &section_buff);
             output_name(func->name, func->name_length, &section_buff);
             output_unsigned_integer(1, &section_buff);
             output_unsigned_integer(func->op_offset, &section_buff);
 
-            LocalAllocator *locals = &module->funcs[i].locals;
+            LocalAllocator *locals = &module->funcs[func->func_index].locals;
             if (func->stack_ptr_idx > 0) {
                 u32 local_idx = local_lookup_idx(locals, func->stack_ptr_idx);
                 output_unsigned_integer(local_idx, &section_buff);

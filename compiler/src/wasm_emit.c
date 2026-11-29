@@ -5831,13 +5831,9 @@ void onyx_wasm_module_link(Context *context, OnyxWasmModule *module, OnyxWasmLin
 
     onyx_wasm_apply_object_memory_patches(module);
 
-#ifdef ENABLE_DEBUG_INFO
-    if (module->debug_context) {
-        bh_arr_each(DebugFuncContext, func, module->debug_context->funcs) {
-            func->func_index += module->next_foreign_func_idx;
-        }
-    }
-#endif
+    // Debug function ids stay as defined-function indexes until the debug
+    // section is written. Imported functions are added there, so a body
+    // emitted after this point (data-segment init, object code) still lines up.
 
     bh_arr_each(DatumPatchInfo, patch, module->data_patches) {
         if (patch->kind == Datum_Patch_Table_Index) continue;
