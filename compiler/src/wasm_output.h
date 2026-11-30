@@ -780,8 +780,17 @@ static i32 output_ovm_debug_sections(OnyxWasmModule* module, bh_buffer* buff) {
             output_unsigned_integer(1, &section_buff);
             output_unsigned_integer(func->op_offset, &section_buff);
 
-            LocalAllocator *locals = &module->funcs[func->func_index].locals;
-            if (func->stack_ptr_idx > 0) {
+            // func_index is the WASM index, which includes imports. The
+            // debug-func array is not parallel to module->funcs: a function
+            // that is assigned an index before its body exists leaves a gap.
+            u32 defined_index = func->func_index;
+            if (defined_index >= module->next_foreign_func_idx)
+                defined_index -= module->next_foreign_func_idx;
+
+            LocalAllocator *locals = NULL;
+            if (defined_index < (u32) bh_arr_length(module->funcs))
+                locals = &module->funcs[defined_index].locals;
+            if (locals && func->stack_ptr_idx > 0) {
                 u32 local_idx = local_lookup_idx(locals, func->stack_ptr_idx);
                 output_unsigned_integer(local_idx, &section_buff);
             } else {

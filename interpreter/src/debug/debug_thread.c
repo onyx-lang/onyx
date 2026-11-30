@@ -2,6 +2,7 @@
 #include "ovm_debug.h"
 #include "vm.h"
 
+#include <string.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -106,7 +107,11 @@ static u32 get_stack_frame_instruction_pointer(debug_state_t *debug, debug_threa
     if (frame == &bh_arr_last(thread->ovm_state->stack_frames)) {
         instr = thread->ovm_state->pc;
     } else {
+        // The saved address is the instruction after the call. The call
+        // itself is the previous instruction, and that is the source line
+        // the user is stopped in.
         instr = (frame + 1)->return_address;
+        if (instr > 0) instr -= 1;
     }
 
     return instr;
@@ -118,14 +123,40 @@ static void get_stack_frame_location(debug_state_t *debug,
 
     ovm_func_t *func = frame->func;
 
+    memset(func_info, 0, sizeof(*func_info));
+    memset(file_info, 0, sizeof(*file_info));
+    memset(loc_info, 0, sizeof(*loc_info));
+    func_info->name = func && func->name ? func->name : "";
+    file_info->name = "";
+
+    if (!debug->info || !func) return;
+
     u32 instr = get_stack_frame_instruction_pointer(debug, thread, frame);
+    if (debug_info_lookup_func(debug->info, func->id, func_info) && !func_info->name)
+        func_info->name = func->name ? func->name : "";
 
-    assert(debug_info_lookup_func(debug->info, func->id, func_info));
+    // Stay inside this function. Scanning into the next one reports that
+    // function's line for a body that has no debug locations, such as code
+    // linked from an #object file.
+    u32 limit = (u32) bh_arr_length(debug->info->instruction_reducer);
+    if (thread->ovm_state && thread->ovm_state->program) {
+        bh_arr_each(ovm_func_t, other, thread->ovm_state->program->funcs) {
+            if (other->kind != OVM_FUNC_INTERNAL) continue;
+            if ((u32) other->start_instr > instr && (u32) other->start_instr < limit)
+                limit = (u32) other->start_instr;
+        }
+    }
 
-    while (!debug_info_lookup_location(debug->info, instr, loc_info))
+    while (instr < limit && !debug_info_lookup_location(debug->info, instr, loc_info))
         instr++;
 
-    assert(debug_info_lookup_file(debug->info, loc_info->file_id, file_info));
+    if (instr >= limit) {
+        loc_info->line = 0;
+        return;
+    }
+
+    if (!debug_info_lookup_file(debug->info, loc_info->file_id, file_info) || !file_info->name)
+        file_info->name = "";
 }
 
 
@@ -236,6 +267,16 @@ static DEBUG_COMMAND_HANDLER(debug_command_clr_brk) {
     send_bool(debug, false);
 }
 
+static void capture_step_origin(debug_state_t *debug, debug_thread_state_t *thread) {
+    debug_loc_info_t loc;
+    thread->step_from_valid = 0;
+    if (!debug->info || !thread->ovm_state) return;
+    if (!debug_info_lookup_location(debug->info, (u32) thread->ovm_state->pc, &loc)) return;
+    thread->step_file = loc.file_id;
+    thread->step_line = loc.line;
+    thread->step_from_valid = 1;
+}
+
 static DEBUG_COMMAND_HANDLER(debug_command_step) {
     u32 granularity = parse_int(debug, ctx);
     u32 thread_id = parse_int(debug, ctx);
@@ -244,6 +285,7 @@ static DEBUG_COMMAND_HANDLER(debug_command_step) {
         ON_THREAD(thread_id) {
             (*thread)->pause_at_next_line = true;
             (*thread)->pause_within = -1;
+            (*thread)->step_from_valid = 0;
             resume_thread(*thread);
         }
     }
@@ -261,6 +303,7 @@ static DEBUG_COMMAND_HANDLER(debug_command_step) {
             (*thread)->pause_at_next_line = true;
             (*thread)->pause_within = last_frame->func->id;
             (*thread)->extra_frames_since_last_pause = 0;
+            capture_step_origin(debug, *thread);
             resume_thread(*thread);
         }
     }
@@ -275,7 +318,10 @@ static DEBUG_COMMAND_HANDLER(debug_command_step) {
             }
 
             (*thread)->pause_at_next_line = true;
-            (*thread)->extra_frames_since_last_pause = 0;
+            // This frame is about to return. Counting it keeps that return
+            // from clearing pause_within before the caller is reached.
+            (*thread)->extra_frames_since_last_pause = 1;
+            capture_step_origin(debug, *thread);
             resume_thread(*thread);
         }
     }

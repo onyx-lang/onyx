@@ -32,17 +32,29 @@ static i32 debug_info_builder_push_scope(debug_info_builder_t *builder) {
     return scope_id;
 }
 
-static i32 debug_info_builder_pop_scope(debug_info_builder_t *builder) {
-    if (builder->current_scope == -1) return -1;
+static void debug_info_builder_push_frame(debug_info_builder_t *builder) {
+    if (!builder->scope_restore)
+        bh_arr_new(builder->info->alloc, builder->scope_restore, 8);
+    bh_arr_push(builder->scope_restore, builder->current_scope);
+    debug_info_builder_push_scope(builder);
+}
 
-    debug_sym_scope_t *scope = &builder->info->symbol_scopes[builder->current_scope];
-    builder->current_scope = scope->parent;
-    return builder->current_scope;
+static void debug_info_builder_pop_frame(debug_info_builder_t *builder) {
+    if (builder->scope_restore && bh_arr_length(builder->scope_restore) > 0) {
+        builder->current_scope = bh_arr_pop(builder->scope_restore);
+        return;
+    }
+
+    if (builder->current_scope == -1) return;
+    builder->current_scope = builder->info->symbol_scopes[builder->current_scope].parent;
 }
 
 static void debug_info_builder_add_symbol(debug_info_builder_t *builder, u32 sym_id) {
     if (builder->current_scope == -1) return;
 
+    // A new scope per symbol keeps this symbol out of locations that were
+    // already recorded. Those locations still point at the previous scope.
+    debug_info_builder_push_scope(builder);
     debug_sym_scope_t *scope = &builder->info->symbol_scopes[builder->current_scope];
     bh_arr_push(scope->symbols, sym_id);
 }
@@ -63,11 +75,11 @@ static void debug_info_builder_parse(debug_info_builder_t *builder) {
                         break;
 
                     case 2:
-                        debug_info_builder_push_scope(builder);
+                        debug_info_builder_push_frame(builder);
                         break;
 
                     case 3:
-                        debug_info_builder_pop_scope(builder);
+                        debug_info_builder_pop_frame(builder);
                         break;
 
                     case 4:
@@ -99,10 +111,13 @@ static void debug_info_builder_parse(debug_info_builder_t *builder) {
 }
 
 void debug_info_builder_step(debug_info_builder_t *builder) {
-    if (builder->data == NULL) return;
+    if (builder->data == NULL || !builder->has_func) return;
 
     while (builder->remaining_reps == 0 && !builder->locked) {
         debug_info_builder_parse(builder);
+        // DOT_END closes the function. It is not an instruction, and recording
+        // it would claim the next function's first instruction for this line.
+        if (builder->locked) return;
 
         debug_loc_info_t info;
         info.file_id      = builder->current_file_id;
@@ -117,10 +132,13 @@ void debug_info_builder_step(debug_info_builder_t *builder) {
         }
 
         i32 line_index = file_info->line_buffer_offset + builder->current_line;
-        u32 target     = bh_arr_length(builder->info->instruction_reducer);
+        // Stored as instruction index + 1 so a real instruction 0 is distinct
+        // from "this line has no code".
+        u32 target     = bh_arr_length(builder->info->instruction_reducer) + 1;
 
-        if (line_index >= bh_arr_capacity(builder->info->line_to_instruction) ||
-            builder->info->line_to_instruction[line_index] == 0) {
+        if (line_index >= 0 &&
+            (line_index >= bh_arr_capacity(builder->info->line_to_instruction) ||
+            builder->info->line_to_instruction[line_index] == 0)) {
             bh_arr_set_at(builder->info->line_to_instruction, line_index, target);
         }
     }
@@ -133,26 +151,37 @@ void debug_info_builder_step(debug_info_builder_t *builder) {
 }
 
 void debug_info_builder_emit_location(debug_info_builder_t *builder) {
-    bh_arr_push(builder->info->instruction_reducer, bh_arr_length(builder->info->line_info) - 1);
+    i32 loc = -1;
+    if (builder->has_func && bh_arr_length(builder->info->line_info) > 0)
+        loc = bh_arr_length(builder->info->line_info) - 1;
+    bh_arr_push(builder->info->instruction_reducer, (u32) loc);
 }
 
 void debug_info_builder_begin_func(debug_info_builder_t *builder, i32 func_idx) {
+    builder->has_func = 0;
+    builder->remaining_reps = 0;
+    builder->current_scope = -1;
+    if (builder->scope_restore) bh_arr_clear(builder->scope_restore);
     if (!builder->data) return;
-    if (func_idx >= bh_arr_length(builder->info->funcs)) return;
+    if (func_idx < 0 || func_idx >= bh_arr_length(builder->info->funcs)) return;
 
     debug_func_info_t *func_info = &builder->info->funcs[func_idx];
+    // Untouched slots are zero. Every function the compiler records is marked
+    // internal, including ones whose op stream happens to start at offset 0.
+    if (!func_info->internal) return;
 
     builder->reader_offset = func_info->debug_op_offset;
     assert(builder->data[builder->reader_offset] == 2);
     assert(builder->data[builder->reader_offset+1] == 1);
-    builder->remaining_reps = 0;
     builder->locked = 0;
+    builder->has_func = 1;
 }
 
 void debug_info_builder_end_func(debug_info_builder_t *builder) {
-    if (!builder->data) return;
+    if (!builder->data || !builder->has_func) return;
 
     assert(!builder->locked);
     debug_info_builder_step(builder);
     assert(builder->locked);
+    builder->has_func = 0;
 }

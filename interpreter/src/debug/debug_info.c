@@ -233,9 +233,9 @@ void debug_info_import_type_info(debug_info_t *info, u8 *data, u32 len) {
 bool debug_info_lookup_location(debug_info_t *info, u32 instruction, debug_loc_info_t *out) {
     if (!info || !info->has_debug_info) return false;
 
-    if (instruction > (u32) bh_arr_length(info->instruction_reducer)) return false;
-    i32 loc = info->instruction_reducer[instruction];
-    if (loc < 0) return false;
+    if (instruction >= (u32) bh_arr_length(info->instruction_reducer)) return false;
+    i32 loc = (i32) info->instruction_reducer[instruction];
+    if (loc < 0 || loc >= bh_arr_length(info->line_info)) return false;
 
     *out = info->line_info[loc];
     return true;
@@ -244,7 +244,8 @@ bool debug_info_lookup_location(debug_info_t *info, u32 instruction, debug_loc_i
 bool debug_info_lookup_file(debug_info_t *info, u32 file_id, debug_file_info_t *out) {
     if (!info || !info->has_debug_info) return false;
 
-    if (file_id > (u32) bh_arr_length(info->files)) return false;
+    if (file_id >= (u32) bh_arr_length(info->files)) return false;
+    if (!info->files[file_id].name) return false;
     *out = info->files[file_id];
     return true;
 }
@@ -258,20 +259,20 @@ i32 debug_info_lookup_instr_by_file_line(debug_info_t *info, char *filename, u32
         return -1;
     }
 
-    if (line > file_info.line_count) {
+    if (line > file_info.line_count || file_info.line_buffer_offset < 0) {
         return -1;
     }
 
-    u32 instr;
-    while ((instr = info->line_to_instruction[file_info.line_buffer_offset + line]) == 0) {
+    while (1) {
+        i32 slot = file_info.line_buffer_offset + (i32) line;
+        if (slot < 0 || slot >= bh_arr_capacity(info->line_to_instruction)) return -1;
+
+        u32 instr = info->line_to_instruction[slot];
+        if (instr != 0) return (i32) instr - 1;
+
         line += 1;
-
-        if (line > file_info.line_count) {
-            return -1;
-        }
+        if (line > file_info.line_count) return -1;
     }
-
-    return instr;
 }
 
 char *debug_info_type_enum_find_name(debug_info_t *info, u32 enum_type, u64 value) {
@@ -306,7 +307,8 @@ bool debug_info_lookup_file_by_name(debug_info_t *info, char *name, debug_file_i
 bool debug_info_lookup_func(debug_info_t *info, u32 func_id, debug_func_info_t *out) {
     if (!info || !info->has_debug_info) return false;
 
-    if (func_id > (u32) bh_arr_length(info->funcs)) return false;
+    if (func_id >= (u32) bh_arr_length(info->funcs)) return false;
+    if (!info->funcs[func_id].internal) return false;
     *out = info->funcs[func_id];
     return true;
 }

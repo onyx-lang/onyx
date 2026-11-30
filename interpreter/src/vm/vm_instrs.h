@@ -458,6 +458,7 @@ OVMI_INSTR_EXEC(return) {
 #endif
 
     instr = &code[frame.return_address];
+    OVMI_DEBUG_HOOK_LANDING(frame.return_address);
     DISPATCH;
 }
 
@@ -482,6 +483,7 @@ OVMI_INSTR_EXEC(return) {
             memory = state->engine->memory; \
         } else { \
             instr = &code[func->start_instr]; \
+            OVMI_DEBUG_HOOK_LANDING(func->start_instr); \
             DISPATCH; \
         } \
     } else { \

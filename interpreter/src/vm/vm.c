@@ -543,10 +543,17 @@ static void __ovm_debug_hook(ovm_engine_t *engine, ovm_state_t *state) {
         if (state->debug->pause_within == -1 || state->debug->pause_within == bh_arr_last(state->stack_frames).func->id) {
 
             debug_loc_info_t l1, l2;
-            debug_info_lookup_location(engine->debug->info, state->pc - 1, &l1);
-            debug_info_lookup_location(engine->debug->info, state->pc,     &l2);
+            b32 has_prev = state->pc > 0 && debug_info_lookup_location(engine->debug->info, state->pc - 1, &l1);
+            b32 has_here = debug_info_lookup_location(engine->debug->info, state->pc, &l2);
+            b32 crossed = has_prev && has_here && (l1.file_id != l2.file_id || l1.line != l2.line);
+            // Step over and step out remember the line they started on. A
+            // call returns onto the next line without a hook on the call
+            // instruction, so the two instructions beside this hook can
+            // share that new line.
+            b32 left_step = state->debug->step_from_valid && has_here
+                && (l2.file_id != state->debug->step_file || l2.line != state->debug->step_line);
 
-            if (l1.file_id != l2.file_id || l1.line != l2.line) {
+            if (left_step || (!state->debug->step_from_valid && crossed)) {
                 state->debug->pause_at_next_line = false;
                 state->debug->pause_reason = debug_pause_step;
                 state->debug->state = debug_state_pausing;
@@ -579,14 +586,23 @@ static void __ovm_debug_hook(ovm_engine_t *engine, ovm_state_t *state) {
 #define OVMI_DISPATCH_NAME ovmi_dispatch
 #define OVM_RUN_NAME ovm_run_fast
 #define OVMI_DEBUG_HOOK ((void)0)
+#define OVMI_DEBUG_HOOK_LANDING(pc_value) ((void)(pc_value))
 #define OVMI_EXCEPTION_HOOK ((void)0)
 #define OVMI_DIVIDE_CHECK_HOOK(_) ((void)0)
 #include "./vm_instrs.h"
 
+#undef OVMI_FUNC_NAME
+#undef OVMI_DISPATCH_NAME
+#undef OVM_RUN_NAME
+#undef OVMI_DEBUG_HOOK
+#undef OVMI_DEBUG_HOOK_LANDING
+#undef OVMI_EXCEPTION_HOOK
+#undef OVMI_DIVIDE_CHECK_HOOK
 #define OVMI_FUNC_NAME(n) ovmi_dbg_##n
 #define OVMI_DISPATCH_NAME ovmi_debug_dispatch
 #define OVM_RUN_NAME ovm_run_debug
 #define OVMI_DEBUG_HOOK do { state->pc = (i32)(instr - code) + 1; __ovm_debug_hook(state->engine, state); } while (0)
+#define OVMI_DEBUG_HOOK_LANDING(pc_value) do { state->pc = (i32)(pc_value); __ovm_debug_hook(state->engine, state); } while (0)
 #define OVMI_EXCEPTION_HOOK __ovm_trigger_exception(state)
 #define OVMI_DIVIDE_CHECK_HOOK(ctype) if (VAL(instr->b).ctype == 0) __ovm_trigger_exception(state)
 #include "./vm_instrs.h"

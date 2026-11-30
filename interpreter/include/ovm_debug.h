@@ -265,6 +265,15 @@ typedef struct debug_info_builder_t {
     u32 remaining_reps;
 
     b32 locked : 1;
+    // The function currently being lowered has an ovm_debug_funcs record.
+    // Linked object bodies and unused slots do not.
+    b32 has_func : 1;
+
+    // Scope ids to restore on DOT_POPF. Symbol introductions push a fresh
+    // scope without recording it here, so a block pop returns to the scope
+    // that was current at the matching push, and earlier instructions do not
+    // see symbols introduced later in the same block.
+    bh_arr(i32) scope_restore;
 } debug_info_builder_t;
 
 void debug_info_builder_init(debug_info_builder_t *, debug_info_t *);
@@ -317,6 +326,13 @@ typedef struct debug_thread_state_t {
     bool pause_at_next_line;
     i32 pause_within;
     i32 extra_frames_since_last_pause;
+    // Line the step started on. Step over/out pause when execution leaves it,
+    // including after a call returns onto that next line. Comparing only the
+    // two instructions around a hook misses that return, because the call
+    // itself is not hooked.
+    b32 step_from_valid;
+    u32 step_file;
+    u32 step_line;
     debug_pause_reason_t pause_reason;
 
     u32 last_breakpoint_hit;

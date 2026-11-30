@@ -274,7 +274,8 @@ static u32 debug_introduce_symbol(OnyxWasmModule *mod, OnyxToken *token, DebugSy
 static u32 debug_get_file_id(OnyxWasmModule *mod, const char *name) {
     assert(mod && mod->debug_context);
 
-    // This is not correct at all, but it will not cause an error.
+    // Synthetic instructions sometimes have no file. They repeat the
+    // previous location, so file 0 is only a placeholder.
     if (!name) return 0;
 
     i32 index = shgeti(mod->debug_context->file_info, name);
@@ -282,6 +283,7 @@ static u32 debug_get_file_id(OnyxWasmModule *mod, const char *name) {
         u32 id = mod->debug_context->next_file_id++;
         DebugFileInfo file_info;
         file_info.file_id = id;
+        file_info.line_count = 0;
 
         bh_arr_each(bh_file_contents, fc, mod->context->loaded_files) {
             if (!strcmp(fc->filename, name)) {
@@ -294,6 +296,15 @@ static u32 debug_get_file_id(OnyxWasmModule *mod, const char *name) {
     }
 
     return mod->debug_context->file_info[index].value.file_id;
+}
+
+static void debug_note_line(OnyxWasmModule *mod, const char *name, u32 line) {
+    if (!name || line == 0) return;
+
+    i32 index = shgeti(mod->debug_context->file_info, name);
+    if (index == -1) return;
+    if (mod->debug_context->file_info[index].value.line_count < line)
+        mod->debug_context->file_info[index].value.line_count = line;
 }
 
 static void debug_set_position(OnyxWasmModule *mod, OnyxToken *token) {
@@ -309,6 +320,7 @@ static void debug_set_position(OnyxWasmModule *mod, OnyxToken *token) {
     bytes = uint_to_uleb128(token->pos.line, &leb_len);
     bh_buffer_append(&mod->debug_context->op_buffer, bytes, leb_len);
 
+    debug_note_line(mod, token->pos.filename, token->pos.line);
     mod->debug_context->last_token = token;
 }
 
@@ -362,6 +374,7 @@ static void debug_emit_instruction(OnyxWasmModule *mod, OnyxToken *token) {
 
     // At this point, token is definitely non-null.
     ctx->last_op_was_rep = 0;
+    debug_note_line(mod, token->pos.filename, token->pos.line);
 
     if (old_file_id == file_id) {
         // We see if we can INC/DEC to get to the line number
@@ -5831,10 +5844,6 @@ void onyx_wasm_module_link(Context *context, OnyxWasmModule *module, OnyxWasmLin
 
     onyx_wasm_apply_object_memory_patches(module);
 
-    // Debug function ids stay as defined-function indexes until the debug
-    // section is written. Imported functions are added there, so a body
-    // emitted after this point (data-segment init, object code) still lines up.
-
     bh_arr_each(DatumPatchInfo, patch, module->data_patches) {
         if (patch->kind == Datum_Patch_Table_Index) continue;
 
@@ -5911,6 +5920,18 @@ void onyx_wasm_module_link(Context *context, OnyxWasmModule *module, OnyxWasmLin
     // __initialize_data_segments emits one memory.init per run, not per symbol.
     merge_adjacent_data_segments(module);
     emit_function(module, context->builtins.initialize_data_segments);
+
+#ifdef ENABLE_DEBUG_INFO
+    // __initialize_data_segments is emitted above, after every other function.
+    // Shift to WASM function indices only once that record exists, or its
+    // debug entry keeps a defined-function index and the loader maps the
+    // wrong op stream onto it.
+    if (module->debug_context) {
+        bh_arr_each(DebugFuncContext, func, module->debug_context->funcs) {
+            func->func_index += module->next_foreign_func_idx;
+        }
+    }
+#endif
 
     if (0) {
         bh_arr_each(AstFunction *, pfunc, module->all_procedures) {
