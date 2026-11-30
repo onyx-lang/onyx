@@ -5921,17 +5921,9 @@ void onyx_wasm_module_link(Context *context, OnyxWasmModule *module, OnyxWasmLin
     merge_adjacent_data_segments(module);
     emit_function(module, context->builtins.initialize_data_segments);
 
-#ifdef ENABLE_DEBUG_INFO
-    // __initialize_data_segments is emitted above, after every other function.
-    // Shift to WASM function indices only once that record exists, or its
-    // debug entry keeps a defined-function index and the loader maps the
-    // wrong op stream onto it.
-    if (module->debug_context) {
-        bh_arr_each(DebugFuncContext, func, module->debug_context->funcs) {
-            func->func_index += module->next_foreign_func_idx;
-        }
-    }
-#endif
+    // Debug function indexes stay defined-function slots. output_ovm_debug_sections
+    // adds the import count when the section is written, so a body emitted here
+    // (data-segment init) is included without being shifted a second time.
 
     if (0) {
         bh_arr_each(AstFunction *, pfunc, module->all_procedures) {
