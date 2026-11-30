@@ -4,7 +4,14 @@
 #include "bh.h"
 #include "ovm_debug.h"
 #include <stdbool.h>
+#if !defined(_WIN32)
 #include <pthread.h>
+#define ovm_mutex_lock(m)   pthread_mutex_lock(m)
+#define ovm_mutex_unlock(m) pthread_mutex_unlock(m)
+#else
+#define ovm_mutex_lock(m)   EnterCriticalSection(m)
+#define ovm_mutex_unlock(m) LeaveCriticalSection(m)
+#endif
 
 typedef u8  ovm_valtype_t;
 typedef i32 ovm_valnum_t;
@@ -131,7 +138,11 @@ void ovm_program_modify_static_int(ovm_program_t *program, int arr, int idx, int
 struct ovm_engine_t {
     ovm_store_t *store;
 
+#if defined(_WIN32)
+    CRITICAL_SECTION atomic_mutex;
+#else
     pthread_mutex_t atomic_mutex;
+#endif
 
     // mmap reservation (typically 4GiB so grow never relocates).
     i64   memory_capacity;

@@ -2,7 +2,12 @@
 
 #include "ovm_wasm.h"
 #include "vm.h"
+#if defined(_MSC_VER)
+#include <malloc.h>
+#define alloca _alloca
+#else
 #include <alloca.h>
+#endif
 #include <string.h>
 
 static_assert(sizeof(ovm_value_t) == sizeof(wasm_val_t), "Size of ovm_value_t should match size of wasm_val_t");

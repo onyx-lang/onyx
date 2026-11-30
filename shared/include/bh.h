@@ -4,11 +4,15 @@
 #ifdef BH_STATIC
     #define BH_DEF static
 #else
-    #ifdef BH_INTERNAL
-        #define BH_DEF __attribute__((visibility("hidden")))
-    #else
+#ifdef BH_INTERNAL
+    #if defined(_MSC_VER)
         #define BH_DEF
+    #else
+        #define BH_DEF __attribute__((visibility("hidden")))
     #endif
+#else
+    #define BH_DEF
+#endif
 #endif
 
 #ifndef BH_INTERNAL_ALLOCATOR

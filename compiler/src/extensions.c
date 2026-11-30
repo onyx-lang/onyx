@@ -204,32 +204,141 @@ static b32 extension_spawn(CompilerExtension *ext, const char *path) {
 
 #ifdef _BH_WINDOWS
 
+static b32 extension_write_all(CompilerExtension *ext, const void *data, i32 len) {
+    const char *bytes = (const char *)data;
+    i32 off = 0;
+    while (off < len) {
+        DWORD wrote = 0;
+        if (!WriteFile((HANDLE)ext->send_file, bytes + off, (DWORD)(len - off), &wrote, NULL) || wrote == 0) {
+            ext->alive = 0;
+            return 0;
+        }
+        off += (i32)wrote;
+    }
+    return 1;
+}
+
 static void extension_try_flush(CompilerExtension *ext) {
+    if (!ext->alive || !ext->outgoing.data) return;
+
+    if (ext->outgoing_off < ext->outgoing.length) {
+        i32 remain = ext->outgoing.length - ext->outgoing_off;
+        if (!extension_write_all(ext, ext->outgoing.data + ext->outgoing_off, remain)) return;
+        ext->outgoing_off = ext->outgoing.length;
+    }
+
+    if (ext->outgoing_off >= ext->outgoing.length) {
+        bh_buffer_clear(&ext->outgoing);
+        ext->outgoing_off = 0;
+    }
 }
 
 static void extension_drain(CompilerExtension *ext) {
+    extension_try_flush(ext);
 }
 
 static void extension_send(CompilerExtension *ext, void *data, i32 len) {
+    if (!ext->alive) return;
+    if (!ext->outgoing.data) return;
+
+    bh_buffer_append(&ext->outgoing, data, len);
+    extension_try_flush(ext);
 }
 
 static i32 extension_recv(CompilerExtension *ext, void *buf, i32 maxlen) {
-    return 0;
+    DWORD n = 0;
+    if (!ext->alive) return 0;
+    if (!ReadFile((HANDLE)ext->recv_file, buf, (DWORD)maxlen, &n, NULL)) {
+        ext->alive = 0;
+        return 0;
+    }
+    return (i32)n;
 }
 
 static b32 extension_poll_recv(CompilerExtension *ext) {
-    return 0;
+    DWORD avail = 0;
+    if (!ext->alive) return 1;
+    if (!PeekNamedPipe((HANDLE)ext->recv_file, NULL, 0, NULL, &avail, NULL)) {
+        ext->alive = 0;
+        return 1;
+    }
+    return avail > 0;
 }
 
 static void extension_wait(CompilerExtension *ext) {
+    if (!ext->pid) return;
+    WaitForSingleObject((HANDLE)ext->pid, INFINITE);
+    CloseHandle((HANDLE)ext->pid);
+    ext->pid = 0;
 }
 
 static void extension_kill(CompilerExtension *ext) {
+    ext->alive = 0;
+    if (ext->pid) TerminateProcess((HANDLE)ext->pid, 1);
+    extension_wait(ext);
 }
 
 static b32 extension_spawn(CompilerExtension *ext, const char *path) {
-    printf("Compiler extensions are currently not support on Windows. Sorry! :(\n");
-    return 0;
+    SECURITY_ATTRIBUTES sa;
+    HANDLE to_child_read = NULL, to_child_write = NULL;
+    HANDLE from_child_read = NULL, from_child_write = NULL;
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    char exe[MAX_PATH];
+    char cmdline[4096];
+
+    memset(&sa, 0, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = 1;
+
+    if (!CreatePipe(&to_child_read, &to_child_write, &sa, 1 << 20)) return 0;
+    if (!CreatePipe(&from_child_read, &from_child_write, &sa, 1 << 20)) {
+        CloseHandle(to_child_read);
+        CloseHandle(to_child_write);
+        return 0;
+    }
+
+    // The parent keeps the write end of the first pipe and the read end of the second.
+    SetHandleInformation(to_child_write, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(from_child_read, HANDLE_FLAG_INHERIT, 0);
+
+    if (!GetModuleFileNameA(NULL, exe, MAX_PATH)) {
+        CloseHandle(to_child_read);
+        CloseHandle(to_child_write);
+        CloseHandle(from_child_read);
+        CloseHandle(from_child_write);
+        return 0;
+    }
+
+    snprintf(cmdline, sizeof(cmdline),
+        "\"%s\" run --no-compiler-extensions --no-file-contents \"%s\"",
+        exe, path);
+
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = to_child_read;
+    si.hStdOutput = from_child_write;
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    memset(&pi, 0, sizeof(pi));
+
+    if (!CreateProcessA(exe, cmdline, NULL, NULL, 1, 0, NULL, NULL, &si, &pi)) {
+        printf("Failed to start compiler extension '%s' (%lu)\n", path, (unsigned long)GetLastError());
+        CloseHandle(to_child_read);
+        CloseHandle(to_child_write);
+        CloseHandle(from_child_read);
+        CloseHandle(from_child_write);
+        return 0;
+    }
+
+    CloseHandle(pi.hThread);
+    CloseHandle(to_child_read);
+    CloseHandle(from_child_write);
+
+    ext->pid = (u64)pi.hProcess;
+    ext->send_file = (u64)to_child_write;
+    ext->recv_file = (u64)from_child_read;
+    return 1;
 }
 
 #endif
@@ -741,8 +850,13 @@ void compiler_extension_terminate(Context *context, int extension_id) {
         extension_kill(ext);
     }
 
+#if defined(_BH_WINDOWS)
+    if (ext->send_file) CloseHandle((HANDLE)ext->send_file);
+    if (ext->recv_file) CloseHandle((HANDLE)ext->recv_file);
+#else
     if (ext->send_file) close((int) ext->send_file);
     if (ext->recv_file) close((int) ext->recv_file);
+#endif
     ext->send_file = 0;
     ext->recv_file = 0;
     ext->alive = 0;

@@ -11,7 +11,20 @@
 #define OVMI_LABEL(name) OVMI_FUNC_NAME(name)
 #define OVMI_INSTR_EXEC(name) OVMI_LABEL(name):
 #define VAL(loc) values[loc]
+#define OVMI_PASTE_INNER(a, b) a##b
+#define OVMI_PASTE(a, b) OVMI_PASTE_INNER(a, b)
+
+#if defined(_MSC_VER) && !defined(__clang__)
+// cl.exe has no computed goto. Each slot is still one case, in the same
+// order as the GCC/Clang label table, and jumps to the same handler label.
+#define DISPATCH goto ovm_dispatch_top
+#define OVMI_SEP
+#define D(n) case (__COUNTER__ - OVMI_PASTE(ovmi_case0_, OVM_RUN_NAME) - 1): goto OVMI_LABEL(n);
+#else
 #define DISPATCH goto *OVMI_DISPATCH_NAME[(instr)->full_instr & OVM_INSTR_MASK]
+#define OVMI_SEP ,
+#define D(n) &&OVMI_LABEL(n)
+#endif
 
 #define NEXT_OP \
     do { \
@@ -26,16 +39,21 @@ static ovm_value_t OVM_RUN_NAME(ovm_engine_t *engine, ovm_state_t *state, ovm_pr
     u8 *memory = engine->memory;
     ovm_slot_t *values = state->__frame_values;
 
-#define D(n) &&OVMI_LABEL(n)
 #define IL   D(illegal)
-#define IROW_UNTYPED(name) D(name), IL, IL, IL, IL, IL, IL, IL,
-#define IROW_TYPED(name)   IL, D(name##_i8), D(name##_i16), D(name##_i32), D(name##_i64), D(name##_f32), D(name##_f64), IL,
-#define IROW_PARTIAL(name) IL, IL, IL, D(name##_i32), D(name##_i64), D(name##_f32), D(name##_f64), IL,
-#define IROW_INT(name)     IL, IL, IL, D(name##_i32), D(name##_i64), IL, IL, IL,
-#define IROW_FLOAT(name)   IL, IL, IL, IL, IL, D(name##_f32), D(name##_f64), IL,
-#define IROW_SAME(name)    D(name),D(name),D(name),D(name),D(name),D(name),D(name),IL,
+#define IROW_UNTYPED(name) D(name) OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP
+#define IROW_TYPED(name)   IL OVMI_SEP D(name##_i8) OVMI_SEP D(name##_i16) OVMI_SEP D(name##_i32) OVMI_SEP D(name##_i64) OVMI_SEP D(name##_f32) OVMI_SEP D(name##_f64) OVMI_SEP IL OVMI_SEP
+#define IROW_PARTIAL(name) IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(name##_i32) OVMI_SEP D(name##_i64) OVMI_SEP D(name##_f32) OVMI_SEP D(name##_f64) OVMI_SEP IL OVMI_SEP
+#define IROW_INT(name)     IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(name##_i32) OVMI_SEP D(name##_i64) OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP
+#define IROW_FLOAT(name)   IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(name##_f32) OVMI_SEP D(name##_f64) OVMI_SEP IL OVMI_SEP
+#define IROW_SAME(name)    D(name) OVMI_SEP D(name) OVMI_SEP D(name) OVMI_SEP D(name) OVMI_SEP D(name) OVMI_SEP D(name) OVMI_SEP D(name) OVMI_SEP IL OVMI_SEP
 
+#if defined(_MSC_VER) && !defined(__clang__)
+enum { OVMI_PASTE(ovmi_case0_, OVM_RUN_NAME) = __COUNTER__ };
+ovm_dispatch_top:
+switch ((instr)->full_instr & OVM_INSTR_MASK) {
+#else
 static const void *OVMI_DISPATCH_NAME[] = {
+#endif
     IROW_UNTYPED(nop) // 0x00
     IROW_PARTIAL(add)
     IROW_PARTIAL(sub)
@@ -96,22 +114,22 @@ static const void *OVMI_DISPATCH_NAME[] = {
     IROW_FLOAT(min)
     IROW_FLOAT(max)
     IROW_FLOAT(copysign)
-    IL, IL, D(cvt_i8_i16), D(cvt_i8_i32), D(cvt_i8_i64), IL, IL, IL,
-    IL, IL, D(cvt_i8_s_i16), D(cvt_i8_s_i32), D(cvt_i8_s_i64), IL, IL, IL,
-    IL, D(cvt_i16_i8),   IL, D(cvt_i16_i32), D(cvt_i16_i64), IL, IL, IL,
-    IL, D(cvt_i16_s_i8), IL, D(cvt_i16_s_i32), D(cvt_i16_s_i64), IL, IL, IL,
-    IL, D(cvt_i32_i8),   D(cvt_i32_i16),   IL, D(cvt_i32_i64), D(cvt_i32_f32), D(cvt_i32_f64), IL,  // 0x40
-    IL, D(cvt_i32_s_i8), D(cvt_i32_s_i16), IL, D(cvt_i32_s_i64), D(cvt_i32_s_f32), D(cvt_i32_s_f64), IL,
-    IL, D(cvt_i64_i8),   D(cvt_i64_i16),   D(cvt_i64_i32),   IL, D(cvt_i64_f32), D(cvt_i64_f64), IL,
-    IL, D(cvt_i64_s_i8), D(cvt_i64_s_i16), D(cvt_i64_s_i32), IL, D(cvt_i64_s_f32), D(cvt_i64_s_f64), IL,
-    IL, IL, IL, D(cvt_f32_i32), D(cvt_f32_i64), IL, D(cvt_f32_f64), IL,
-    IL, IL, IL, D(cvt_f32_s_i32), D(cvt_f32_s_i64), IL, D(cvt_f32_s_f64), IL,
-    IL, IL, IL, D(cvt_f64_i32), D(cvt_f64_i64), D(cvt_f64_f32), IL, IL,
-    IL, IL, IL, D(cvt_f64_s_i32), D(cvt_f64_s_i64), D(cvt_f64_s_f32), IL, IL,
-    IL, IL, IL, D(transmute_i32_f32), IL, IL, IL, IL,
-    IL, IL, IL, IL, D(transmute_i64_f64), IL, IL, IL,
-    IL, IL, IL, IL, IL, D(transmute_f32_i32), IL, IL,
-    IL, IL, IL, IL, IL, IL, D(transmute_f64_i64), IL,
+    IL OVMI_SEP IL OVMI_SEP D(cvt_i8_i16) OVMI_SEP D(cvt_i8_i32) OVMI_SEP D(cvt_i8_i64) OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP
+    IL OVMI_SEP IL OVMI_SEP D(cvt_i8_s_i16) OVMI_SEP D(cvt_i8_s_i32) OVMI_SEP D(cvt_i8_s_i64) OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP
+    IL OVMI_SEP D(cvt_i16_i8) OVMI_SEP IL OVMI_SEP D(cvt_i16_i32) OVMI_SEP D(cvt_i16_i64) OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP
+    IL OVMI_SEP D(cvt_i16_s_i8) OVMI_SEP IL OVMI_SEP D(cvt_i16_s_i32) OVMI_SEP D(cvt_i16_s_i64) OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP
+    IL OVMI_SEP D(cvt_i32_i8) OVMI_SEP D(cvt_i32_i16) OVMI_SEP IL OVMI_SEP D(cvt_i32_i64) OVMI_SEP D(cvt_i32_f32) OVMI_SEP D(cvt_i32_f64) OVMI_SEP IL OVMI_SEP
+    IL OVMI_SEP D(cvt_i32_s_i8) OVMI_SEP D(cvt_i32_s_i16) OVMI_SEP IL OVMI_SEP D(cvt_i32_s_i64) OVMI_SEP D(cvt_i32_s_f32) OVMI_SEP D(cvt_i32_s_f64) OVMI_SEP IL OVMI_SEP
+    IL OVMI_SEP D(cvt_i64_i8) OVMI_SEP D(cvt_i64_i16) OVMI_SEP D(cvt_i64_i32) OVMI_SEP IL OVMI_SEP D(cvt_i64_f32) OVMI_SEP D(cvt_i64_f64) OVMI_SEP IL OVMI_SEP
+    IL OVMI_SEP D(cvt_i64_s_i8) OVMI_SEP D(cvt_i64_s_i16) OVMI_SEP D(cvt_i64_s_i32) OVMI_SEP IL OVMI_SEP D(cvt_i64_s_f32) OVMI_SEP D(cvt_i64_s_f64) OVMI_SEP IL OVMI_SEP
+    IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(cvt_f32_i32) OVMI_SEP D(cvt_f32_i64) OVMI_SEP IL OVMI_SEP D(cvt_f32_f64) OVMI_SEP IL OVMI_SEP
+    IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(cvt_f32_s_i32) OVMI_SEP D(cvt_f32_s_i64) OVMI_SEP IL OVMI_SEP D(cvt_f32_s_f64) OVMI_SEP IL OVMI_SEP
+    IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(cvt_f64_i32) OVMI_SEP D(cvt_f64_i64) OVMI_SEP D(cvt_f64_f32) OVMI_SEP IL OVMI_SEP IL OVMI_SEP
+    IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(cvt_f64_s_i32) OVMI_SEP D(cvt_f64_s_i64) OVMI_SEP D(cvt_f64_s_f32) OVMI_SEP IL OVMI_SEP IL OVMI_SEP
+    IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(transmute_i32_f32) OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP
+    IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(transmute_i64_f64) OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP
+    IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(transmute_f32_i32) OVMI_SEP IL OVMI_SEP IL OVMI_SEP
+    IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(transmute_f64_i64) OVMI_SEP IL OVMI_SEP
     IROW_INT(cmpxchg)
     IROW_SAME(illegal)
     IROW_UNTYPED(mem_size)
@@ -135,7 +153,14 @@ static const void *OVMI_DISPATCH_NAME[] = {
     IROW_PARTIAL(br_gt_s)
     IROW_PARTIAL(br_ge)
     IROW_PARTIAL(br_ge_s)
+#if defined(_MSC_VER) && !defined(__clang__)
+    default: goto OVMI_LABEL(illegal);
+}
+#else
 };
+
+    DISPATCH;
+#endif
 
 #undef D
 #undef IL
@@ -145,8 +170,7 @@ static const void *OVMI_DISPATCH_NAME[] = {
 #undef IROW_INT
 #undef IROW_FLOAT
 #undef IROW_SAME
-
-    DISPATCH;
+#undef OVMI_SEP
 
 //
 // Special Operations
@@ -637,7 +661,7 @@ OVM_CVT(f64, i64, f64, u64, u64);
 
 #define CMPXCHG(ctype) \
     OVMI_INSTR_EXEC(cmpxchg_##ctype) { \
-        pthread_mutex_lock(&state->engine->atomic_mutex); \
+        ovm_mutex_lock(&state->engine->atomic_mutex); \
         if (VAL(instr->r).u32 == 0) OVMI_EXCEPTION_HOOK; \
         ctype *addr = (ctype *) &memory[VAL(instr->r).u32]; \
  \
@@ -648,7 +672,7 @@ OVM_CVT(f64, i64, f64, u64, u64);
             *addr = VAL(instr->b).ctype ; \
         } \
  \
-        pthread_mutex_unlock(&state->engine->atomic_mutex); \
+        ovm_mutex_unlock(&state->engine->atomic_mutex); \
         NEXT_OP; \
     }
 

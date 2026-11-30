@@ -30,7 +30,12 @@ struct build_context {
     volatile const char *fail_reason;
 };
 
-static __attribute__((noreturn)) void parse_fail(build_context *ctx, const char *reason) {
+#if defined(_MSC_VER)
+#define OVM_NORETURN __declspec(noreturn)
+#else
+#define OVM_NORETURN __attribute__((noreturn))
+#endif
+static OVM_NORETURN void parse_fail(build_context *ctx, const char *reason) {
     ctx->fail_reason = reason;
     longjmp(ctx->fail_jmp, 1);
 }
