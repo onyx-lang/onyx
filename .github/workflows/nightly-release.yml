@@ -35,6 +35,7 @@ jobs:
         mv artifacts/onyx-darwin-ovm-arm64/onyx.tar.gz     ./onyx-darwin-ovm-arm64.tar.gz
         mv artifacts/onyx-darwin-none-arm64/onyx.tar.gz    ./onyx-darwin-none-arm64.tar.gz
         mv artifacts/onyx-windows-wasmer-amd64/onyx.zip    ./onyx-windows-wasmer-amd64.zip
+        mv artifacts/onyx-windows-ovm-amd64/onyx.zip       ./onyx-windows-ovm-amd64.zip
 
     - name: Update Nightly Release
       uses: andelf/nightly-release@main

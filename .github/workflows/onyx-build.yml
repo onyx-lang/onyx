@@ -93,7 +93,12 @@ jobs:
             artifact_name: 'onyx-darwin-ovm-arm64'
           - build: windows-amd64
             os: windows-latest
+            runtime_library: wasmer
             artifact_name: 'onyx-windows-wasmer-amd64'
+          - build: windows-amd64
+            os: windows-latest
+            runtime_library: ovmwasm
+            artifact_name: 'onyx-windows-ovm-amd64'
     steps:
       - uses: actions/checkout@v3
       - name: Setup directory for building
@@ -105,7 +110,7 @@ jobs:
       # ubuntu-22.04, and the installer reports darwin-amd64 as unsupported.
       # v4.2.6 still publishes libwasmer.a for both AMD64 targets.
       - name: Install Wasmer building dependencies (AMD64)
-        if: (matrix.runtime_library == 'wasmer') && (matrix.build != 'darwin-arm64' && matrix.build != 'linux-aarch64')
+        if: (matrix.runtime_library == 'wasmer') && (matrix.build != 'darwin-arm64' && matrix.build != 'linux-aarch64' && matrix.build != 'windows-amd64')
         run: |
           case "${{ matrix.build }}" in
             linux-amd64) asset=wasmer-linux-amd64.tar.gz ;;
@@ -231,7 +236,7 @@ jobs:
       - name: Build Onyx for ${{ matrix.build }}-${{ matrix.runtime_library }}
         if: matrix.build == 'windows-amd64'
         run: |
-          cmd.exe /c 'build.bat dist'
+          cmd.exe /c "build.bat dist ${{ matrix.runtime_library }}"
       
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
@@ -385,6 +390,15 @@ jobs:
           upload_url: ${{ steps.create_release.outputs.upload_url }}
           asset_path: artifacts/onyx-windows-wasmer-amd64/onyx.zip
           asset_name: onyx-windows-wasmer-amd64.zip
+          asset_content_type: application/zip
+      - name: Upload Release Asset Windows X64 (OVMwasm)
+        uses: actions/upload-release-asset@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          upload_url: ${{ steps.create_release.outputs.upload_url }}
+          asset_path: artifacts/onyx-windows-ovm-amd64/onyx.zip
+          asset_name: onyx-windows-ovm-amd64.zip
           asset_content_type: application/zip
       
 
