@@ -38,6 +38,27 @@
     static inline void semaphore_post(semaphore* sem) {
         dispatch_semaphore_signal(*sem);
     }
+#elif defined(_BH_WINDOWS)
+    #ifndef O_CREAT
+    #define O_CREAT 0
+    #endif
+
+    typedef HANDLE semaphore;
+
+    static inline semaphore* semaphore_create(const char *name, int oflag, int mode, unsigned int value) {
+        (void)name; (void)oflag; (void)mode;
+        semaphore *sem = bh_alloc(bh_heap_allocator(), sizeof(semaphore));
+        *sem = CreateSemaphoreA(NULL, (LONG)value, 0x7fffffff, NULL);
+        return sem;
+    }
+
+    static inline void semaphore_wait(semaphore* sem) {
+        WaitForSingleObject(*sem, INFINITE);
+    }
+
+    static inline void semaphore_post(semaphore* sem) {
+        ReleaseSemaphore(*sem, 1, NULL);
+    }
 #else
     #error "Unsupported platform"
 #endif
@@ -361,7 +382,11 @@ typedef struct debug_state_t {
     u32 next_breakpoint_id;
     bh_arr(debug_breakpoint_t) breakpoints;
 
+#if defined(_BH_WINDOWS)
+    HANDLE debug_thread;
+#else
     pthread_t debug_thread;
+#endif
     bool debug_thread_running;
 
     u32 listen_socket_fd;

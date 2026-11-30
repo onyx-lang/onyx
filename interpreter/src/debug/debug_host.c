@@ -19,21 +19,32 @@ void debug_host_init(debug_state_t *debug, struct ovm_engine_t *ovm_engine) {
     debug->listen_socket_fd = 0;
     debug->client_fd = 0;
 
+#if !defined(_BH_WINDOWS)
     int *pipes = (int *)debug->state_change_pipes;
     if (pipe(pipes) != 0) {
         printf("[ERROR] Failed to create thread notification pipes.\n");
     }
+#endif
 }
 
 void debug_host_start(debug_state_t *debug) {
     if (debug->debug_thread_running) return;
 
+#if defined(_BH_WINDOWS)
+    (void)debug;
+    printf("[ovm] debug listener is not available on Windows\n");
+#else
     pthread_create(&debug->debug_thread, NULL, __debug_thread_entry, debug);
+#endif
 }
 
 void debug_host_stop(debug_state_t *debug) {
+#if defined(_BH_WINDOWS)
+    debug->debug_thread_running = false;
+#else
     debug->debug_thread_running = false;
     pthread_join(debug->debug_thread, NULL);
+#endif
 }
 
 u32 debug_host_register_thread(debug_state_t *debug, ovm_state_t *ovm_state) {

@@ -1,9 +1,53 @@
 @echo off
 
-REM Compile the compiler
-set SOURCE_FILES=compiler/src/library_main.c compiler/cli/main.c compiler/src/astnodes.c compiler/src/builtins.c compiler/src/checker.c compiler/src/clone.c compiler/src/doc.c compiler/src/entities.c compiler/src/errors.c compiler/src/lex.c compiler/src/parser.c compiler/src/types.c compiler/src/utils.c compiler/src/wasm_emit.c compiler/src/wasm_obj.c compiler/src/wasm_obj_write.c compiler/src/wasm_runtime.c compiler/src/extensions.c compiler/src/pb.c compiler/src/compilation_data.c
+REM Compile the compiler into onyx.exe / onyx.dll.
+REM
+REM Options (any order):
+REM   ovm, ovmwasm   Link the built-in OVM runtime. This is the default.
+REM   wasmer         Link shared\lib\windows_x86_64\lib\wasmer.lib.
+REM   1              Debug compile (/Od /MTd).
+REM   dist           Copy a release tree to dist\ and zip it.
 
-if "%1" == "1" (
+set COMPILER_FILES=compiler/src/library_main.c compiler/src/astnodes.c compiler/src/builtins.c compiler/src/checker.c compiler/src/clone.c compiler/src/doc.c compiler/src/entities.c compiler/src/errors.c compiler/src/lex.c compiler/src/parser.c compiler/src/types.c compiler/src/utils.c compiler/src/wasm_emit.c compiler/src/wasm_obj.c compiler/src/wasm_obj_write.c compiler/src/wasm_runtime.c compiler/src/extensions.c compiler/src/pb.c compiler/src/compilation_data.c
+set OVM_FILES=interpreter/src/vm/vm.c interpreter/src/vm/program_loader.c interpreter/src/vm/disasm.c interpreter/src/vm/code_builder.c interpreter/src/wasm/instance.c interpreter/src/wasm/module.c interpreter/src/wasm/store.c interpreter/src/wasm/engine.c interpreter/src/wasm/func.c interpreter/src/wasm/trap.c interpreter/src/wasm/memory.c interpreter/src/wasm/config.c interpreter/src/wasm/value.c interpreter/src/wasm/type.c interpreter/src/wasm/table.c interpreter/src/wasm/ref.c interpreter/src/wasm/global.c interpreter/src/wasm/frame.c interpreter/src/wasm/extern.c interpreter/src/debug/debug_thread.c interpreter/src/debug/debug_info_builder.c interpreter/src/debug/debug_info.c interpreter/src/debug/debug_runtime_values.c interpreter/src/debug/debug_host.c interpreter/src/jit/x86_64.c interpreter/src/jit/jit.c interpreter/src/jit/emit.c interpreter/src/jit/arm64.c interpreter/src/jit/aot.c
+
+set RUNTIME=ovm
+set DO_DIST=
+set DEBUG_BUILD=
+
+:parse_args
+if "%~1"=="" goto args_done
+if "%~1"=="1" (
+    set DEBUG_BUILD=1
+    shift
+    goto parse_args
+)
+if /I "%~1"=="dist" (
+    set DO_DIST=1
+    shift
+    goto parse_args
+)
+if /I "%~1"=="wasmer" (
+    set RUNTIME=wasmer
+    shift
+    goto parse_args
+)
+if /I "%~1"=="ovm" (
+    set RUNTIME=ovm
+    shift
+    goto parse_args
+)
+if /I "%~1"=="ovmwasm" (
+    set RUNTIME=ovm
+    shift
+    goto parse_args
+)
+echo Unknown build option "%~1". Expected: 1, dist, wasmer, ovm
+exit /b 1
+
+:args_done
+
+if "%DEBUG_BUILD%"=="1" (
     set FLAGS=/Od /MTd /Z7
 ) else (
     set FLAGS=/O2 /MT /Z7
@@ -11,11 +55,29 @@ if "%1" == "1" (
 
 for /f "delims=" %%i in ('cd') do set PWD=%%i
 
-set LINK_OPTIONS="%PWD%\shared\lib\windows_x86_64\lib\wasmer.lib" ws2_32.lib Advapi32.lib userenv.lib bcrypt.lib kernel32.lib /NODEFAULTLIB:msvcrt.lib /NODEFAULTLIB:libcmtd.lib /NODEFAULTLIB:msvcrtd.lib
-set FLAGS=%FLAGS% "/I%PWD%\shared\include" /DONYX_RUNTIME_LIBRARY=wasmer
+set LINK_OPTIONS=ws2_32.lib Advapi32.lib userenv.lib bcrypt.lib kernel32.lib /NODEFAULTLIB:msvcrt.lib /NODEFAULTLIB:libcmtd.lib /NODEFAULTLIB:msvcrtd.lib
+set FLAGS=%FLAGS% "/I%PWD%\shared\include"
+
+REM Keep this out of a parenthesized block. __declspec(dllexport) contains
+REM parentheses, which cmd treats as the end of an if block.
+if /I "%RUNTIME%"=="wasmer" goto runtime_wasmer
+
+echo Building with OVM
+set FLAGS=%FLAGS% "/I%PWD%\interpreter\include" /DONYX_RUNTIME_LIBRARY=ovmwasm /DUSE_OVM_DEBUGGER
+set WASM_EXPORT=/DWASM_API_EXTERN=__declspec(dllexport)
+goto runtime_done
+
+:runtime_wasmer
+echo Building with Wasmer
+set FLAGS=%FLAGS% /DONYX_RUNTIME_LIBRARY=wasmer
+set LINK_OPTIONS="%PWD%\shared\lib\windows_x86_64\lib\wasmer.lib" %LINK_OPTIONS%
+set OVM_FILES=
+set WASM_EXPORT=
+
+:runtime_done
 
 rc.exe misc/icon_resource.rc
-cl.exe %FLAGS% /Icompiler/include /std:c17 /TC %SOURCE_FILES% /link /IGNORE:4217 %LINK_OPTIONS% /DEBUG /OUT:onyx.exe /incremental:no /opt:ref /subsystem:console misc\icon_resource.res
+cl.exe %FLAGS% /Icompiler/include /std:c17 /TC /DONYX_BUILDING %WASM_EXPORT% %COMPILER_FILES% compiler/cli/main.c %OVM_FILES% /link /IGNORE:4217 %LINK_OPTIONS% /DEBUG /OUT:onyx.exe /incremental:no /opt:ref /subsystem:console misc\icon_resource.res
 
 REM Don't continue if we had compilation errors. This prevents CI to succeed.
 if %ERRORLEVEL% neq 0 (
@@ -23,12 +85,19 @@ if %ERRORLEVEL% neq 0 (
     exit /b %ERRORLEVEL%
 )
 
-set SOURCE_FILES=compiler/src/library_main.c compiler/src/astnodes.c compiler/src/builtins.c compiler/src/checker.c compiler/src/clone.c compiler/src/doc.c compiler/src/entities.c compiler/src/errors.c compiler/src/lex.c compiler/src/parser.c compiler/src/types.c compiler/src/utils.c compiler/src/wasm_emit.c compiler/src/wasm_obj.c compiler/src/wasm_obj_write.c compiler/src/wasm_runtime.c compiler/src/extensions.c compiler/src/pb.c compiler/src/compilation_data.c
-cl.exe %FLAGS% /Icompiler/include /std:c17 /TC %SOURCE_FILES% /link /DLL /IGNORE:4217 %LINK_OPTIONS% /OUT:onyx.dll
+cl.exe %FLAGS% /Icompiler/include /std:c17 /TC /DONYX_BUILDING %WASM_EXPORT% %COMPILER_FILES% %OVM_FILES% /link /DLL /IGNORE:4217 %LINK_OPTIONS% /OUT:onyx.dll
 
 REM Don't continue if we had compilation errors. This prevents CI to succeed.
 if %ERRORLEVEL% neq 0 (
     echo Compiler library compilation failed.
+    exit /b %ERRORLEVEL%
+)
+
+REM Native library Onyx itself loads for #library "onyx_autocompiler".
+cl.exe %FLAGS% /Icompiler/include /std:c17 /TC /LD compiler/src/autocompiler_binding.c /link onyx.lib %LINK_OPTIONS% /OUT:onyx_autocompiler.dll
+
+if %ERRORLEVEL% neq 0 (
+    echo Auto-compiler library compilation failed.
     exit /b %ERRORLEVEL%
 )
 
@@ -49,7 +118,7 @@ del onyx_runtime.obj
 del onyx_runtime.lib
 del onyx_runtime.exp
 
-if "%1" == "dist" (
+if "%DO_DIST%"=="1" (
     mkdir dist
     xcopy core dist\core /s /e /h /I
     xcopy examples dist\examples /s /e /h /I
@@ -67,6 +136,7 @@ if "%1" == "dist" (
     copy onyx_runtime.dll dist\lib\onyx_runtime.dll
     copy onyx.dll dist\lib\onyx.dll
     copy onyx.lib dist\lib\onyx.lib
+    copy onyx_autocompiler.dll dist\lib\onyx_autocompiler.dll
     copy onyx.exe dist\onyx.exe
 
     mkdir dist\tools

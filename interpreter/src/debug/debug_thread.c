@@ -1,4 +1,5 @@
 
+#if !defined(_WIN32)
 #include "ovm_debug.h"
 #include "vm.h"
 
@@ -757,3 +758,6 @@ void *__debug_thread_entry(void * data) {
     unlink(local_addr.sun_path);
     return NULL;
 }
+#else
+typedef int ovm_debug_thread_unused;
+#endif

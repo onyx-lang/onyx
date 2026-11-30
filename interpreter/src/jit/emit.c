@@ -171,7 +171,7 @@ b32 ovm_jit_emit_functions(ovm_program_t *program, ovm_emit_buf_t *buf, i32 *fun
 #if defined(__aarch64__) || defined(__arm64__)
         ovm_jit_emit_arm64(buf, program, start, end);
         ovm_jit_patch_arm64(buf);
-#elif defined(__x86_64__)
+#elif defined(__x86_64__) || defined(_M_X64)
         ovm_jit_emit_x64(buf, program, start, end);
         ovm_jit_patch_x64(buf);
 #else

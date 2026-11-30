@@ -130,6 +130,7 @@ struct wasm_trap_t {
 };
 
 struct wasm_foreign_t {
+    int unused;
 };
 
 struct wasm_data_t {

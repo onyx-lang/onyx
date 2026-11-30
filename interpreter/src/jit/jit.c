@@ -5,8 +5,10 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(_WIN32)
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
 
 #if defined(__APPLE__)
 #include <libkern/OSCacheControl.h>
@@ -265,7 +267,7 @@ void ovm_jit_slow(ovm_state_t *state, ovm_instr_t *instr) {
             break;
         }
         case OVMI_CMPXCHG: {
-            pthread_mutex_lock(&state->engine->atomic_mutex);
+            ovm_mutex_lock(&state->engine->atomic_mutex);
             if (ty == OVM_TYPE_I32) {
                 i32 *addr = (i32 *) &memory[V(instr->r).u32];
                 i32 old = *addr;
@@ -279,7 +281,7 @@ void ovm_jit_slow(ovm_state_t *state, ovm_instr_t *instr) {
                 V(instr->r).u64 = 0;
                 V(instr->r).i64 = old;
             }
-            pthread_mutex_unlock(&state->engine->atomic_mutex);
+            ovm_mutex_unlock(&state->engine->atomic_mutex);
             break;
         }
 
@@ -394,8 +396,14 @@ void ovm_jit_slow(ovm_state_t *state, ovm_instr_t *instr) {
 }
 
 static i64 page_align(i64 n) {
+#if defined(_WIN32)
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    i64 page = info.dwPageSize ? (i64)info.dwPageSize : 4096;
+#else
     long page = sysconf(_SC_PAGESIZE);
     if (page <= 0) page = 4096;
+#endif
     return (n + page - 1) & ~(page - 1);
 }
 
@@ -432,9 +440,14 @@ void ovm_jit_compile_program(ovm_engine_t *engine, ovm_program_t *program) {
     }
 
     i64 map_size = page_align(buf.len);
+#if defined(_WIN32)
+    void *mem = VirtualAlloc(NULL, (size_t) map_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (mem == NULL) {
+#else
     void *mem = mmap(NULL, (size_t) map_size, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mem == MAP_FAILED) {
+#endif
         free(func_off);
         free(body_off);
         ovm_emit_free(&buf);
@@ -450,8 +463,14 @@ void ovm_jit_compile_program(ovm_engine_t *engine, ovm_program_t *program) {
     sys_icache_invalidate(mem, (size_t) buf.len);
 #endif
 
+#if defined(_WIN32)
+    DWORD old_protect = 0;
+    if (!VirtualProtect(mem, (size_t) map_size, PAGE_EXECUTE_READ, &old_protect)) {
+        VirtualFree(mem, 0, MEM_RELEASE);
+#else
     if (mprotect(mem, (size_t) map_size, PROT_READ | PROT_EXEC) != 0) {
         munmap(mem, (size_t) map_size);
+#endif
         free(func_off);
         free(body_off);
         ovm_emit_free(&buf);

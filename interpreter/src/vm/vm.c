@@ -2,28 +2,58 @@
 
 #include "vm.h"
 
-#include <sys/mman.h>
-#include <signal.h>
+#if defined(_BH_WINDOWS)
+    #include <intrin.h>
+#else
+    #include <sys/mman.h>
+    #include <signal.h>
+    #include <pthread.h>
+#endif
 
 #if defined(__arm64__)
     #include <arm_neon.h>
-#elif defined(__x86_64__)
-    #include <x86intrin.h>
+#elif defined(__x86_64__) || defined(_M_X64)
+    #if !defined(_MSC_VER)
+        #include <x86intrin.h>
+    #endif
 #elif defined(__aarch64__)
 #else
     #error "Unsupported architecture"
 #endif
 
-// @todo(judah): this may need to change in the future.
+#if defined(_MSC_VER)
+static inline int __ovm_clz(unsigned int v) {
+    unsigned long idx;
+    if (!_BitScanReverse(&idx, v)) return 32;
+    return 31 - (int)idx;
+}
+static inline int __ovm_clzll(unsigned long long v) {
+    unsigned long idx;
+    if (!_BitScanReverse64(&idx, v)) return 64;
+    return 63 - (int)idx;
+}
+static inline int __ovm_ctz(unsigned int v) {
+    unsigned long idx;
+    if (!_BitScanForward(&idx, v)) return 32;
+    return (int)idx;
+}
+static inline int __ovm_ctzll(unsigned long long v) {
+    unsigned long idx;
+    if (!_BitScanForward64(&idx, v)) return 64;
+    return (int)idx;
+}
+static inline int __ovm_popcount(unsigned int v) { return (int)__popcnt(v); }
+static inline int __ovm_popcountll(unsigned long long v) { return (int)__popcnt64(v); }
+#else
 #define __ovm_clz(v)        __builtin_clz(v)
 #define __ovm_clzll(v)      __builtin_clzll(v)
 #define __ovm_ctz(v)        __builtin_ctz(v)
 #define __ovm_ctzll(v)      __builtin_ctzll(v)
 #define __ovm_popcount(v)   __builtin_popcount(v)
-#define __ovm_popcountll(v) __builtin_popcount(v)
+#define __ovm_popcountll(v) __builtin_popcountll(v)
+#endif
 
 #include <math.h> // REMOVE THIS!!!  only needed for sqrt
-#include <pthread.h>
 
 #ifdef OVM_DEBUG
 #define ovm_assert(c) assert((c))
@@ -84,7 +114,11 @@ ovm_program_t *ovm_program_new(ovm_store_t *store) {
 
 void ovm_program_delete(ovm_program_t *program) {
     if (program->jit_exec && program->jit_exec_size > 0) {
+#if defined(_BH_WINDOWS)
+        VirtualFree(program->jit_exec, 0, MEM_RELEASE);
+#else
         munmap(program->jit_exec, (size_t) program->jit_exec_size);
+#endif
         program->jit_exec = NULL;
     }
 
@@ -179,7 +213,11 @@ ovm_engine_t *ovm_engine_new_ex(ovm_store_t *store, bool reserve_large) {
     engine->memory = NULL;
     engine->debug = NULL;
     engine->jit_enabled = 0;
+#if defined(_BH_WINDOWS)
+    InitializeCriticalSection(&engine->atomic_mutex);
+#else
     pthread_mutex_init(&engine->atomic_mutex, NULL);
+#endif
 
     //
     // HACK: This should not be necessary, but because moving the memory around
@@ -208,21 +246,33 @@ void ovm_engine_delete(ovm_engine_t *engine) {
     ovm_store_t *store = engine->store;
 
     if (engine->memory) {
+#if defined(_BH_WINDOWS)
+        VirtualFree(engine->memory, 0, MEM_RELEASE);
+#else
         munmap(engine->memory, engine->memory_capacity);
+#endif
     }
 
+#if defined(_BH_WINDOWS)
+    DeleteCriticalSection(&engine->atomic_mutex);
+#else
     pthread_mutex_destroy(&engine->atomic_mutex);
+#endif
     bh_free(store->heap_allocator, engine);
 }
 
 static i32 hit_signaled_exception = 0;
+#if !defined(_BH_WINDOWS)
 static void signal_handler(int signo, siginfo_t *info, void *context) {
+    (void)signo; (void)info; (void)context;
     hit_signaled_exception = 1;
 }
+#endif
 
 void ovm_engine_enable_debug(ovm_engine_t *engine, debug_state_t *debug) {
     engine->debug = debug;
 
+#if !defined(_BH_WINDOWS)
     struct sigaction sa;
     sa.sa_sigaction = signal_handler;
     sigemptyset(&sa.sa_mask);
@@ -236,6 +286,7 @@ void ovm_engine_enable_debug(ovm_engine_t *engine, debug_state_t *debug) {
     // sigaction(SIGSEGV, &sa, NULL);
     // sigaction(SIGFPE, &sa, NULL);
     // sigaction(SIGINT, &sa, NULL);   Don't overload Ctrl+C
+#endif
 }
 
 bool ovm_engine_memory_ensure_capacity(ovm_engine_t *engine, i64 minimum_size) {
@@ -244,22 +295,34 @@ bool ovm_engine_memory_ensure_capacity(ovm_engine_t *engine, i64 minimum_size) {
     void *new_addr;
 
     if (engine->memory == NULL) {
+#if defined(_BH_WINDOWS)
+        new_addr = VirtualAlloc(NULL, (size_t)minimum_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#else
         new_addr = mmap(NULL, minimum_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+#endif
     } else {
-        #ifdef _BH_DARWIN // Darwin doesn't support mremap so we need to map and copy it manually
-            new_addr = mmap(engine->memory, minimum_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        #if defined(_BH_LINUX)
+            new_addr = mremap(engine->memory, engine->memory_capacity, minimum_size, MREMAP_MAYMOVE);
+        #elif defined(_BH_WINDOWS)
+            new_addr = VirtualAlloc(NULL, (size_t)minimum_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+            if (new_addr == NULL) return false;
+            memcpy(new_addr, engine->memory, (size_t)engine->memory_capacity);
+            VirtualFree(engine->memory, 0, MEM_RELEASE);
+        #else
+            // Darwin has no mremap. Map a new region, copy, then release the old one.
+            new_addr = mmap(NULL, minimum_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             if (new_addr == MAP_FAILED) return false;
 
             memcpy(new_addr, engine->memory, engine->memory_capacity);
             munmap(engine->memory, engine->memory_capacity);
-        #elif defined(_BH_LINUX)
-            new_addr = mremap(engine->memory, engine->memory_capacity, minimum_size, MREMAP_MAYMOVE);
-        #else
-            #error "Unhandled platform."
         #endif
     }
 
+#if defined(_BH_WINDOWS)
+    if (new_addr == NULL) {
+#else
     if (new_addr == MAP_FAILED) {
+#endif
         // Something went wrong...
         // At this point the program should probably horifically crash.
 
@@ -520,7 +583,9 @@ static void __ovm_trigger_exception(ovm_state_t *state) {
         state->debug->state = debug_state_pausing;
         state->debug->pause_reason = debug_pause_exception;
 
+#if !defined(_BH_WINDOWS)
         assert(write(state->debug->state_change_write_fd, "1", 1));
+#endif
         semaphore_wait(state->debug->wait_semaphore);
     }
 }
@@ -582,7 +647,9 @@ static void __ovm_debug_hook(ovm_engine_t *engine, ovm_state_t *state) {
     goto shouldnt_wait;
 
     should_wait:
+#if !defined(_BH_WINDOWS)
     assert(write(state->debug->state_change_write_fd, "1", 1));
+#endif
     semaphore_wait(state->debug->wait_semaphore);
     state->debug->state = debug_state_running;
 

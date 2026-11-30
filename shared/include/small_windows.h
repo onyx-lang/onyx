@@ -325,6 +325,9 @@ GB_DLL_IMPORT BOOL    WINAPI CreatePipe         (HANDLE *hReadPipe, HANDLE *hWri
                                                  DWORD nSize);
 GB_DLL_IMPORT BOOL    WINAPI TerminateProcess   (HANDLE hProcess, UINT uExitCode);
 GB_DLL_IMPORT BOOL    WINAPI SetHandleInformation(HANDLE hObject, DWORD dwMask, DWORD dwFlags);
+#define HANDLE_FLAG_INHERIT 0x00000001
+GB_DLL_IMPORT BOOL    WINAPI PeekNamedPipe(HANDLE pipe, void *buffer, DWORD buffer_size, DWORD *bytes_read, DWORD *total_bytes_avail, DWORD *bytes_left);
+GB_DLL_IMPORT DWORD   WINAPI GetModuleFileNameA(void *module, char *filename, DWORD size);
 
 uintptr_t _beginthreadex( // NATIVE CODE
    void *security,
@@ -368,6 +371,7 @@ GB_DLL_IMPORT HANDLE    WINAPI GetCurrentThread(void);
 
 
 GB_DLL_IMPORT void * WINAPI VirtualAlloc (void *addr, size_t size, DWORD allocation_type, DWORD protect);
+GB_DLL_IMPORT BOOL   WINAPI VirtualProtect(void *addr, size_t size, DWORD new_protect, DWORD *old_protect);
 GB_DLL_IMPORT size_t  WINAPI VirtualQuery (void const *address, MEMORY_BASIC_INFORMATION *buffer, size_t length);
 GB_DLL_IMPORT BOOL   WINAPI VirtualFree  (void *address, size_t size, DWORD free_type);
 GB_DLL_IMPORT void   WINAPI GetSystemInfo(SYSTEM_INFO *system_info);
