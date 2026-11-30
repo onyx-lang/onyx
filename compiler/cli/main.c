@@ -819,13 +819,19 @@ static int32_t link_native_executable(CLIArgs *cli_args, onyx_context_t *ctx) {
     }
 
     char cmd[4096] = {0};
+    /* -u keeps onyx_runtime.o if an older archive lost its reference.
+       Export only onyx_library_* for dlsym(NULL). -rdynamic also exported the
+       wasm engine, so a host that dlopens libonyx.so bound that copy's ovm_*
+       calls back into this executable and crashed. `onyx run --jit` did not,
+       because the onyx binary does not export those symbols. Mach-O uses a
+       two-level namespace, so Darwin only needs the undefined reference. */
 #if defined(_BH_DARWIN)
     snprintf(cmd, sizeof cmd,
-        "cc -o \"%s\" \"%s\" \"%s\" -lpthread -ldl -lm -lffi -framework Security -framework CoreFoundation -framework SystemConfiguration",
+        "cc -o \"%s\" \"%s\" \"%s\" -lpthread -ldl -lm -lffi -framework Security -framework CoreFoundation -framework SystemConfiguration -Wl,-u,_onyx_library_onyx_runtime",
         cli_args->target_file, obj_path, lib);
 #else
     snprintf(cmd, sizeof cmd,
-        "cc -rdynamic -o \"%s\" \"%s\" \"%s\" -lpthread -ldl -lm",
+        "cc -o \"%s\" \"%s\" \"%s\" -lpthread -ldl -lm -Wl,-u,onyx_library_onyx_runtime -Wl,--export-dynamic-symbol='onyx_library_*'",
         cli_args->target_file, obj_path, lib);
 #endif
 

@@ -12,9 +12,13 @@ void onyx_run_initialize(b32 debug_enabled, const char *debug_socket, b32 jit_en
 b32  onyx_run_wasm_code(bh_buffer code_buffer, int argc, char *argv[]);
 void *onyx_library_onyx_runtime(void *in_runtime);
 
+/* -O2 deletes `if (onyx_library_onyx_runtime == NULL)`, and the linker then
+   drops onyx_runtime.o from libonyx_native.a. A used address keeps the object. */
+__attribute__((used))
+static void *(*const onyx_static_runtime)(void *) = onyx_library_onyx_runtime;
+
 int main(int argc, char *argv[]) {
-    /* Strong ref so the linker pulls static onyx_runtime out of the archive. */
-    if (onyx_library_onyx_runtime == NULL) return 1;
+    (void) onyx_static_runtime;
 
     static ovm_aot_image_t img;
     img.text = onyx_jit_text;

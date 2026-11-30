@@ -84,7 +84,7 @@ typedef struct LinkLibraryContext {
 
 static void *locate_symbol_in_dynamic_library_raw(char *libname, char *sym) {
 #if defined(_BH_LINUX) || defined(_BH_DARWIN)
-    /* Native exes statically link onyx_runtime; resolve it without a dylib. */
+    /* Native exes statically link onyx_runtime and export onyx_library_* only. */
     void *self = dlopen(NULL, RTLD_LAZY);
     if (self) {
         void *from_exe = dlsym(self, sym);
