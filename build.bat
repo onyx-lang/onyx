@@ -16,7 +16,7 @@ set LINK_OPTIONS=ws2_32.lib Advapi32.lib userenv.lib bcrypt.lib kernel32.lib /NO
 set FLAGS=%FLAGS% "/I%PWD%\shared\include" "/I%PWD%\interpreter\include" /DONYX_RUNTIME_LIBRARY=ovmwasm /DUSE_OVM_DEBUGGER
 
 rc.exe misc/icon_resource.rc
-cl.exe %FLAGS% /Icompiler/include /std:c17 /TC "/DWASM_API_EXTERN=__declspec(dllexport)" %COMPILER_FILES% compiler/cli/main.c %OVM_FILES% /link /IGNORE:4217 %LINK_OPTIONS% /DEBUG /OUT:onyx.exe /incremental:no /opt:ref /subsystem:console misc\icon_resource.res
+cl.exe %FLAGS% /Icompiler/include /std:c17 /TC /DONYX_BUILDING "/DWASM_API_EXTERN=__declspec(dllexport)" %COMPILER_FILES% compiler/cli/main.c %OVM_FILES% /link /IGNORE:4217 %LINK_OPTIONS% /DEBUG /OUT:onyx.exe /incremental:no /opt:ref /subsystem:console misc\icon_resource.res
 
 REM Don't continue if we had compilation errors. This prevents CI to succeed.
 if %ERRORLEVEL% neq 0 (
@@ -24,11 +24,19 @@ if %ERRORLEVEL% neq 0 (
     exit /b %ERRORLEVEL%
 )
 
-cl.exe %FLAGS% /Icompiler/include /std:c17 /TC "/DWASM_API_EXTERN=__declspec(dllexport)" %COMPILER_FILES% %OVM_FILES% /link /DLL /IGNORE:4217 %LINK_OPTIONS% /OUT:onyx.dll
+cl.exe %FLAGS% /Icompiler/include /std:c17 /TC /DONYX_BUILDING "/DWASM_API_EXTERN=__declspec(dllexport)" %COMPILER_FILES% %OVM_FILES% /link /DLL /IGNORE:4217 %LINK_OPTIONS% /OUT:onyx.dll
 
 REM Don't continue if we had compilation errors. This prevents CI to succeed.
 if %ERRORLEVEL% neq 0 (
     echo Compiler library compilation failed.
+    exit /b %ERRORLEVEL%
+)
+
+REM Native library Onyx itself loads for #library "onyx_autocompiler".
+cl.exe %FLAGS% /Icompiler/include /std:c17 /TC /LD compiler/src/autocompiler_binding.c /link onyx.lib %LINK_OPTIONS% /OUT:onyx_autocompiler.dll
+
+if %ERRORLEVEL% neq 0 (
+    echo Auto-compiler library compilation failed.
     exit /b %ERRORLEVEL%
 )
 
@@ -67,6 +75,7 @@ if "%1" == "dist" (
     copy onyx_runtime.dll dist\lib\onyx_runtime.dll
     copy onyx.dll dist\lib\onyx.dll
     copy onyx.lib dist\lib\onyx.lib
+    copy onyx_autocompiler.dll dist\lib\onyx_autocompiler.dll
     copy onyx.exe dist\onyx.exe
 
     mkdir dist\tools

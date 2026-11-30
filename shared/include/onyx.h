@@ -4,7 +4,11 @@
 #include <stdint.h>
 
 #if defined(_MSC_VER)
-    #define API __declspec(dllexport)
+    #if defined(ONYX_BUILDING)
+        #define API __declspec(dllexport)
+    #else
+        #define API __declspec(dllimport)
+    #endif
 #elif defined(__GNUC__)
     #define API __attribute__((visibility("default")))
 #else

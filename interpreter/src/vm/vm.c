@@ -114,7 +114,11 @@ ovm_program_t *ovm_program_new(ovm_store_t *store) {
 
 void ovm_program_delete(ovm_program_t *program) {
     if (program->jit_exec && program->jit_exec_size > 0) {
+#if defined(_BH_WINDOWS)
+        VirtualFree(program->jit_exec, 0, MEM_RELEASE);
+#else
         munmap(program->jit_exec, (size_t) program->jit_exec_size);
+#endif
         program->jit_exec = NULL;
     }
 

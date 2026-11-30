@@ -324,15 +324,18 @@ BH_DEF BH_ALLOCATOR_PROC(bh_arena_allocator_proc);
 
 
 // ATOMIC ARENA ALLOCATOR
-// Currently, this is only available on Linux/MacOS, as it is using pthreads.
-#if defined(_BH_LINUX) || defined(_BH_DARWIN)
+#if defined(_BH_LINUX) || defined(_BH_DARWIN) || defined(_BH_WINDOWS)
 
 typedef struct bh_atomic_arena {
     bh_allocator backing;
     ptr first_arena, current_arena;
     isize size, arena_size; // in bytes
 
+#if defined(_BH_WINDOWS)
+    CRITICAL_SECTION mutex;
+#else
     pthread_mutex_t mutex;
+#endif
 } bh_atomic_arena;
 
 typedef struct bh__atomic_arena_internal {
@@ -1279,7 +1282,7 @@ BH_ALLOCATOR_PROC(bh_arena_allocator_proc) {
 
 
 // ATOMIC ARENA ALLOCATOR IMPLEMENTATION
-#if defined(_BH_LINUX) || defined(_BH_DARWIN)
+#if defined(_BH_LINUX) || defined(_BH_DARWIN) || defined(_BH_WINDOWS)
 BH_DEF void bh_atomic_arena_init(bh_atomic_arena* alloc, bh_allocator backing, isize arena_size) {
     arena_size = bh_max(arena_size, size_of(ptr));
     ptr data = bh_alloc(backing, arena_size);
@@ -1289,7 +1292,11 @@ BH_DEF void bh_atomic_arena_init(bh_atomic_arena* alloc, bh_allocator backing, i
     alloc->size = sizeof(ptr);
     alloc->first_arena = data;
     alloc->current_arena = data;
+#if defined(_BH_WINDOWS)
+    InitializeCriticalSection(&alloc->mutex);
+#else
     pthread_mutex_init(&alloc->mutex, NULL);
+#endif
 
     ((bh__arena_internal *)(alloc->first_arena))->next_arena = NULL;
 }
@@ -1307,7 +1314,11 @@ BH_DEF void bh_atomic_arena_free(bh_atomic_arena* alloc) {
     alloc->current_arena = NULL;
     alloc->arena_size = 0;
     alloc->size = 0;
+#if defined(_BH_WINDOWS)
+    DeleteCriticalSection(&alloc->mutex);
+#else
     pthread_mutex_destroy(&alloc->mutex);
+#endif
 }
 
 BH_DEF bh_allocator bh_atomic_arena_allocator(bh_atomic_arena* alloc) {
@@ -1319,7 +1330,11 @@ BH_DEF bh_allocator bh_atomic_arena_allocator(bh_atomic_arena* alloc) {
 
 BH_DEF BH_ALLOCATOR_PROC(bh_atomic_arena_allocator_proc) {
     bh_atomic_arena* alloc_arena = (bh_atomic_arena*) data;
+#if defined(_BH_WINDOWS)
+    EnterCriticalSection(&alloc_arena->mutex);
+#else
     pthread_mutex_lock(&alloc_arena->mutex);
+#endif
 
     ptr retval = NULL;
 
@@ -1360,7 +1375,11 @@ BH_DEF BH_ALLOCATOR_PROC(bh_atomic_arena_allocator_proc) {
     } break;
     }
 
+#if defined(_BH_WINDOWS)
+    LeaveCriticalSection(&alloc_arena->mutex);
+#else
     pthread_mutex_unlock(&alloc_arena->mutex);
+#endif
     return retval;
 }
 #endif

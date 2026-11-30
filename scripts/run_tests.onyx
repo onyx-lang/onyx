@@ -238,10 +238,14 @@ main :: (args) => {
             }
         }
 
-        if clean_output != expected_output {
+        // Windows text-mode stdout writes \r\n. Expected files use \n.
+        normalized_output := str.replace(clean_output, "\r", "");
+        normalized_expected := str.replace(expected_output, "\r", "");
+
+        if normalized_output != normalized_expected {
             print_color(.Red, "[{}]  Output did not match for {}.\n", context.thread_id, it.source_file);
-            printf("Expected:\n{}\n", expected_output);
-            printf("Got:\n{}\n", program_output);
+            printf("Expected:\n{}\n", normalized_expected);
+            printf("Got:\n{}\n", normalized_output);
             thread_data.at_least_one_test_failed = true;
 
             sync.critical_section(&thread_data.failed_tests_mutex) {
