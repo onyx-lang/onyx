@@ -65,12 +65,15 @@ wasm_extern_t* wasm_extern_lookup_by_name(wasm_module_t* module, wasm_instance_t
         }
     }
 
-    if (idx == -1) return NULL;
-
-    wasm_extern_vec_t exports;
-    wasm_instance_exports(instance, &exports);
-
-    return exports.data[idx];
+    wasm_extern_t *result = NULL;
+    if (idx != -1) {
+        wasm_extern_vec_t exports;
+        wasm_instance_exports(instance, &exports);
+        if (idx < (i32) exports.size) result = exports.data[idx];
+        wasm_extern_vec_delete(&exports);
+    }
+    wasm_exporttype_vec_delete(&export_types);
+    return result;
 }
 
 typedef struct LinkLibraryContext {
@@ -436,6 +439,7 @@ static void onyx_print_trap(wasm_trap_t* trap) {
     wasm_message_t msg;
     wasm_trap_message(trap, &msg);
     bh_printf("TRAP: %b\n", msg.data, msg.size);
+    wasm_byte_vec_delete(&msg);
 
     i32 name_section = 0;
 
@@ -602,9 +606,11 @@ static b32 link_wasm_imports(
 
     bad_import:
         bh_printf("Unable to find import '%b.%b'.\n", module_name->data, module_name->size, import_name->data, import_name->size);
+        wasm_importtype_vec_delete(&module_imports);
         return 0;
     }
 
+    wasm_importtype_vec_delete(&module_imports);
     return 1;
 }
 

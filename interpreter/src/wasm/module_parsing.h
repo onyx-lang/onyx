@@ -25,10 +25,64 @@ struct build_context {
 
     // This will be set/reset for every code (function) entry.
     ovm_code_builder_t builder;
+
+    jmp_buf fail_jmp;
+    volatile const char *fail_reason;
 };
 
-#define PEEK_BYTE(ctx)    ((ctx)->binary.data[(ctx)->offset])
-#define CONSUME_BYTE(ctx) ((ctx)->binary.data[(ctx)->offset++])
+static __attribute__((noreturn)) void parse_fail(build_context *ctx, const char *reason) {
+    ctx->fail_reason = reason;
+    longjmp(ctx->fail_jmp, 1);
+}
+
+static unsigned char consume_byte(build_context *ctx) {
+    if (ctx->offset >= ctx->binary.size) parse_fail(ctx, "truncated wasm binary");
+    return ctx->binary.data[ctx->offset++];
+}
+
+static unsigned char peek_byte(build_context *ctx) {
+    if (ctx->offset >= ctx->binary.size) parse_fail(ctx, "truncated wasm binary");
+    return ctx->binary.data[ctx->offset];
+}
+
+static unsigned int parse_uleb(build_context *ctx) {
+    u64 res = 0;
+    unsigned shift = 0;
+    for (;;) {
+        unsigned char byte = consume_byte(ctx);
+        res |= (u64)(byte & 0x7f) << shift;
+        if ((byte & 0x80) == 0) return (unsigned int)res;
+        shift += 7;
+        if (shift > 63) parse_fail(ctx, "integer too large");
+    }
+}
+
+static i64 parse_sleb(build_context *ctx) {
+    u64 res = 0;
+    unsigned shift = 0;
+    unsigned char byte = 0;
+    do {
+        byte = consume_byte(ctx);
+        res |= (u64)(byte & 0x7f) << shift;
+        shift += 7;
+        // A terminating 10th byte leaves shift at 70. Only a continuation
+        // past that is an over-long integer. This matches leb128_to_int.
+        if ((byte & 0x80) && shift > 63) parse_fail(ctx, "integer too large");
+    } while (byte & 0x80);
+    if (shift < 64 && (byte & 0x40)) res |= (~(u64)0) << shift;
+    return (i64)res;
+}
+
+static void expect_byte(build_context *ctx, unsigned char want, const char *why) {
+    if (consume_byte(ctx) != want) parse_fail(ctx, why);
+}
+
+static void require_bytes(build_context *ctx, unsigned int count) {
+    if (count > ctx->binary.size - ctx->offset) parse_fail(ctx, "truncated wasm binary");
+}
+
+#define PEEK_BYTE(ctx)    peek_byte(ctx)
+#define CONSUME_BYTE(ctx) consume_byte(ctx)
 
 enum wasm_section_numbers_t {
     WASM_CUSTOM_SECTION = 0,
@@ -52,22 +106,24 @@ static inline wasm_valkind_t parse_valtype(build_context *ctx) {
         case 0x7e: return WASM_I64;
         case 0x7d: return WASM_F32;
         case 0x7c: return WASM_F64;
-        case 0x7b: assert(0 && "SIMD values are not currently supported");
+        case 0x7b: parse_fail(ctx, "SIMD values are not currently supported");
         case 0x70: return WASM_FUNCREF;
         case 0x6F: return WASM_ANYREF;
-        default:   assert(0 && "Invalid valtype.");
+        default:   parse_fail(ctx, "invalid value type");
     }
+    return 0;
 }
 
 static void parse_custom_section(build_context *ctx) {
-    unsigned int section_size = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+    unsigned int section_size = parse_uleb(ctx);
     unsigned int end_of_section = ctx->offset + section_size;
 
     struct wasm_custom_section_t cs;
 
     char name[256];
-    unsigned int name_len = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+    unsigned int name_len = parse_uleb(ctx);
     if (name_len < sizeof(name) - 1) {
+        require_bytes(ctx, name_len);
         strncpy(name, &((char *) ctx->binary.data)[ctx->offset], name_len);
         name[name_len] = '\0';
 
@@ -105,22 +161,22 @@ static void parse_custom_section(build_context *ctx) {
 }
 
 static void parse_type_section(build_context *ctx) {
-    unsigned int section_size = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
-    unsigned int type_count   = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+    unsigned int section_size = parse_uleb(ctx);
+    unsigned int type_count   = parse_uleb(ctx);
 
     wasm_functype_vec_new_uninitialized(&ctx->module->type_section, type_count);
 
     fori (i, 0, (int) type_count) {
-        assert(CONSUME_BYTE(ctx) == 0x60); // @ReportError
+        expect_byte(ctx, 0x60, "type section entry is not a function type");
 
-        unsigned int param_count = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+        unsigned int param_count = parse_uleb(ctx);
         wasm_valtype_vec_t param_types;
         wasm_valtype_vec_new_uninitialized(&param_types, param_count);
         fori (p, 0, (int) param_count) {
             param_types.data[p] = wasm_valtype_new(parse_valtype(ctx));
         }
 
-        unsigned int result_count = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+        unsigned int result_count = parse_uleb(ctx);
         wasm_valtype_vec_t result_types;
         wasm_valtype_vec_new_uninitialized(&result_types, result_count);
         fori (p, 0, (int) result_count) {
@@ -136,9 +192,9 @@ static wasm_limits_t parse_limits(build_context *ctx) {
     bool maximum_present = CONSUME_BYTE(ctx) & 0x01;
 
     wasm_limits_t limits;
-    limits.min = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+    limits.min = parse_uleb(ctx);
     if (maximum_present) {
-        limits.max = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+        limits.max = parse_uleb(ctx);
     } else {
         limits.max = wasm_limits_max_default;
     }
@@ -147,7 +203,7 @@ static wasm_limits_t parse_limits(build_context *ctx) {
 }
 
 static wasm_tabletype_t *parse_tabletype(build_context *ctx) {
-    assert(CONSUME_BYTE(ctx) == 0x70); // @ReportError
+    expect_byte(ctx, 0x70, "only funcref tables are supported");
 
     wasm_limits_t limits = parse_limits(ctx);
     wasm_tabletype_t *tt = wasm_tabletype_new(wasm_valtype_new(WASM_FUNCREF), &limits);
@@ -169,18 +225,18 @@ static wasm_globaltype_t *parse_globaltype(build_context *ctx) {
 }
 
 static void parse_import_section(build_context *ctx) {
-    unsigned int section_size = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
-    unsigned int import_count = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+    unsigned int section_size = parse_uleb(ctx);
+    unsigned int import_count = parse_uleb(ctx);
 
     wasm_importtype_vec_new_uninitialized(&ctx->module->imports, import_count);
 
     fori (i, 0, (int) import_count) {
-        unsigned int mod_name_size = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+        unsigned int mod_name_size = parse_uleb(ctx);
         wasm_byte_vec_t module_name;
         wasm_byte_vec_new_uninitialized(&module_name, mod_name_size);
         fori (n, 0, mod_name_size) module_name.data[n] = CONSUME_BYTE(ctx);
 
-        unsigned int import_name_size = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+        unsigned int import_name_size = parse_uleb(ctx);
         wasm_byte_vec_t import_name;
         wasm_byte_vec_new_uninitialized(&import_name, import_name_size);
         fori (n, 0, import_name_size) import_name.data[n] = CONSUME_BYTE(ctx);
@@ -188,7 +244,7 @@ static void parse_import_section(build_context *ctx) {
         wasm_externtype_t *import_type = NULL;
         switch (CONSUME_BYTE(ctx)) {
             case 0x00: {
-                unsigned int type_idx = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+                unsigned int type_idx = parse_uleb(ctx);
                 import_type = wasm_functype_as_externtype(ctx->module->type_section.data[type_idx]);
                 break;
             }
@@ -215,20 +271,20 @@ static void parse_import_section(build_context *ctx) {
 }
 
 static void parse_func_section(build_context *ctx) {
-    unsigned int section_size = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
-    unsigned int func_count = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+    unsigned int section_size = parse_uleb(ctx);
+    unsigned int func_count = parse_uleb(ctx);
 
     wasm_functype_vec_new_uninitialized(&ctx->module->functypes, func_count);
 
     fori (i, 0, (int) func_count) {
-        unsigned int index = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+        unsigned int index = parse_uleb(ctx);
         ctx->module->functypes.data[i] = ctx->module->type_section.data[index];
     }
 }
 
 static void parse_table_section(build_context *ctx) {
-    unsigned int section_size = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
-    unsigned int table_count = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+    unsigned int section_size = parse_uleb(ctx);
+    unsigned int table_count = parse_uleb(ctx);
 
     wasm_tabletype_vec_new_uninitialized(&ctx->module->tabletypes, table_count);
 
@@ -238,8 +294,8 @@ static void parse_table_section(build_context *ctx) {
 }
 
 static void parse_memory_section(build_context *ctx) {
-    unsigned int section_size = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
-    unsigned int memory_count = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+    unsigned int section_size = parse_uleb(ctx);
+    unsigned int memory_count = parse_uleb(ctx);
 
     wasm_memorytype_vec_new_uninitialized(&ctx->module->memorytypes, memory_count);
 
@@ -249,8 +305,8 @@ static void parse_memory_section(build_context *ctx) {
 }
 
 static void parse_global_section(build_context *ctx) {
-    unsigned int section_size = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
-    unsigned int global_count = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+    unsigned int section_size = parse_uleb(ctx);
+    unsigned int global_count = parse_uleb(ctx);
 
     wasm_globaltype_vec_new_uninitialized(&ctx->module->globaltypes, global_count);
 
@@ -260,18 +316,19 @@ static void parse_global_section(build_context *ctx) {
         switch (CONSUME_BYTE(ctx)) {
             case 0x41: {
                 gt->type.global.initial_value.kind = WASM_I32;
-                gt->type.global.initial_value.of.i32 = (i32) uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+                gt->type.global.initial_value.of.i32 = (i32) parse_uleb(ctx);
                 break;
             }
 
             case 0x42: {
                 gt->type.global.initial_value.kind = WASM_I64;
-                gt->type.global.initial_value.of.i64 = (i64) uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+                gt->type.global.initial_value.of.i64 = (i64) parse_uleb(ctx);
                 break;
             }
 
             case 0x43: {
                 gt->type.global.initial_value.kind = WASM_F32;
+                require_bytes(ctx, 4);
                 gt->type.global.initial_value.of.f32 = *(f32 *) &ctx->binary.data[ctx->offset]; // HACK: This assumes IEEE-754 floats
                 ctx->offset += 4;
                 break;
@@ -279,32 +336,36 @@ static void parse_global_section(build_context *ctx) {
 
             case 0x44: {
                 gt->type.global.initial_value.kind = WASM_F64;
+                require_bytes(ctx, 8);
                 gt->type.global.initial_value.of.f64 = *(f64 *) &ctx->binary.data[ctx->offset]; // HACK: This assumes IEEE-754 floats
                 ctx->offset += 8;
                 break;
             }
+
+            default:
+                parse_fail(ctx, "unsupported global initializer");
         }
 
-        assert(CONSUME_BYTE(ctx) == 0x0b);
+        expect_byte(ctx, 0x0b, "global initializer did not end");
 
         ctx->module->globaltypes.data[i] = gt;
     }
 }
 
 static void parse_export_section(build_context *ctx) {
-    unsigned int section_size = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
-    unsigned int export_count = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+    unsigned int section_size = parse_uleb(ctx);
+    unsigned int export_count = parse_uleb(ctx);
 
     wasm_exporttype_vec_new_uninitialized(&ctx->module->exports, export_count);
 
     fori (i, 0, (int) export_count) {
-        unsigned int export_name_size = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+        unsigned int export_name_size = parse_uleb(ctx);
         wasm_byte_vec_t export_name;
         wasm_byte_vec_new_uninitialized(&export_name, export_name_size);
         fori (n, 0, export_name_size) export_name.data[n] = CONSUME_BYTE(ctx);
 
         unsigned int type = CONSUME_BYTE(ctx);
-        unsigned int idx = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+        unsigned int idx = parse_uleb(ctx);
 
         wasm_externtype_t *export_type = NULL;
 
@@ -313,10 +374,10 @@ static void parse_export_section(build_context *ctx) {
             case 0x01: export_type = wasm_tabletype_as_externtype(wasm_module_index_tabletype(ctx->module, idx)); break;
             case 0x02: export_type = wasm_memorytype_as_externtype(wasm_module_index_memorytype(ctx->module, idx)); break;
             case 0x03: export_type = wasm_globaltype_as_externtype(wasm_module_index_globaltype(ctx->module, idx)); break;
-            default: assert(0);
+            default: parse_fail(ctx, "unknown export kind");
         }
 
-        assert(export_type);
+        if (!export_type) parse_fail(ctx, "export index out of range");
 
         wasm_exporttype_t *export = wasm_exporttype_new(&export_name, export_type);
         export->index = idx;
@@ -325,44 +386,44 @@ static void parse_export_section(build_context *ctx) {
 }
 
 static void parse_start_section(build_context *ctx) {
-    unsigned int section_size = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
-    ctx->module->start_func_idx = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+    unsigned int section_size = parse_uleb(ctx);
+    ctx->module->start_func_idx = parse_uleb(ctx);
 }
 
 static void parse_elem_section(build_context *ctx) {
-    unsigned int section_size = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
-    unsigned int elem_count = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+    unsigned int section_size = parse_uleb(ctx);
+    unsigned int elem_count = parse_uleb(ctx);
 
     // This is going to be a mess...
     // I am only going to handle the case of a single, active, offset-0,
     // element entry. This is all that Onyx uses and will probably ever
     // use.
-    assert(elem_count == 1);
-    assert(CONSUME_BYTE(ctx) == 0x00);
-    assert(CONSUME_BYTE(ctx) == 0x41);
-    assert(CONSUME_BYTE(ctx) == 0x00);
-    assert(CONSUME_BYTE(ctx) == 0x0B);
+    if (elem_count != 1) parse_fail(ctx, "only one element segment is supported");
+    expect_byte(ctx, 0x00, "unsupported element segment");
+    expect_byte(ctx, 0x41, "unsupported element segment");
+    expect_byte(ctx, 0x00, "unsupported element segment");
+    expect_byte(ctx, 0x0B, "unsupported element segment");
 
-    unsigned int entry_count = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+    unsigned int entry_count = parse_uleb(ctx);
     ctx->module->elem_count = entry_count;
     ctx->module->elem_entries = malloc(sizeof(unsigned int) * entry_count);
 
     fori (i, 0, (int) entry_count) {
-        ctx->module->elem_entries[i] = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+        ctx->module->elem_entries[i] = parse_uleb(ctx);
     }
 
     ctx->func_table_arr_idx = ovm_program_register_static_ints(ctx->program, entry_count, (int *)ctx->module->elem_entries);
 
-    assert(ctx->module->tabletypes.size == 1);
+    if (ctx->module->tabletypes.size != 1) parse_fail(ctx, "element segment requires one table");
     ctx->module->tabletypes.data[0]->type.table.static_arr = ctx->func_table_arr_idx;
 }
 
 static void parse_data_section(build_context *ctx) {
-    unsigned int section_size = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
-    unsigned int data_count = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+    unsigned int section_size = parse_uleb(ctx);
+    unsigned int data_count = parse_uleb(ctx);
 
     if (ctx->module->data_count_present) {
-        assert(ctx->module->data_count == data_count);
+        if (ctx->module->data_count != data_count) parse_fail(ctx, "data count does not match data section");
     } else {
         ctx->module->data_count = data_count;
     }
@@ -378,14 +439,23 @@ static void parse_data_section(build_context *ctx) {
 
         char data_type = CONSUME_BYTE(ctx);
         if (data_type == 0x00) {
-            assert(CONSUME_BYTE(ctx) == 0x41);
-            data_entry.offset = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+            expect_byte(ctx, 0x41, "unsupported data segment offset");
+            data_entry.offset = parse_uleb(ctx);
             data_entry.passive = false;
-            assert(CONSUME_BYTE(ctx) == 0x0B);
+            expect_byte(ctx, 0x0B, "unsupported data segment offset");
+        } else if (data_type != 0x01) {
+            parse_fail(ctx, "unsupported data segment");
         }
 
-        data_entry.length = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
-        data_entry.data = bh_pointer_add(ctx->binary.data, ctx->offset);
+        data_entry.length = parse_uleb(ctx);
+        require_bytes(ctx, data_entry.length);
+        if (data_entry.length == 0) {
+            data_entry.data = NULL;
+        } else {
+            data_entry.data = malloc(data_entry.length);
+            if (!data_entry.data) parse_fail(ctx, "out of memory");
+            memcpy(data_entry.data, bh_pointer_add(ctx->binary.data, ctx->offset), data_entry.length);
+        }
         ctx->offset += data_entry.length;
 
         ctx->module->data_entries[i] = data_entry;
@@ -393,8 +463,8 @@ static void parse_data_section(build_context *ctx) {
 }
 
 static void parse_data_count_section(build_context *ctx) {
-    unsigned int section_size = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
-    unsigned int data_count = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+    unsigned int section_size = parse_uleb(ctx);
+    unsigned int data_count = parse_uleb(ctx);
 
     ctx->module->data_count_present = true;
     ctx->module->data_count = data_count;
@@ -409,7 +479,7 @@ static void parse_data_count_section(build_context *ctx) {
 static void parse_expression(build_context *ctx);
 
 static void parse_fc_instruction(build_context *ctx) {
-    int instr_num = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+    int instr_num = parse_uleb(ctx);
 
     switch (instr_num) {
         case 0: ovm_code_builder_add_unop (&ctx->builder, OVM_TYPED_INSTR(OVMI_CVT_F32, OVM_TYPE_I32)); break;
@@ -422,8 +492,8 @@ static void parse_fc_instruction(build_context *ctx) {
         case 7: ovm_code_builder_add_unop (&ctx->builder, OVM_TYPED_INSTR(OVMI_CVT_F64, OVM_TYPE_I64)); break;
 
         case 8: {
-            int dataidx = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
-            assert(CONSUME_BYTE(ctx) == 0x00);
+            int dataidx = parse_uleb(ctx);
+            expect_byte(ctx, 0x00, "memory.init only supports memory 0");
 
             ovm_code_builder_add_imm(&ctx->builder, OVM_TYPE_I32, &dataidx);
             ovm_code_builder_add_call(&ctx->builder, ctx->module->memory_init_idx, 4, false);
@@ -431,33 +501,33 @@ static void parse_fc_instruction(build_context *ctx) {
         }
 
         case 10: {
-            assert(CONSUME_BYTE(ctx) == 0x00);
-            assert(CONSUME_BYTE(ctx) == 0x00);
+            expect_byte(ctx, 0x00, "memory.copy only supports memory 0");
+            expect_byte(ctx, 0x00, "memory.copy only supports memory 0");
 
             ovm_code_builder_add_memory_copy(&ctx->builder);
             break;
         }
 
         case 11: {
-            assert(CONSUME_BYTE(ctx) == 0x00);
+            expect_byte(ctx, 0x00, "memory.fill only supports memory 0");
 
             ovm_code_builder_add_memory_fill(&ctx->builder);
             break;
         }
 
-        default: assert(0 && "UNHANDLED FC INSTRUCTION");
+        default: parse_fail(ctx, "unsupported instruction");
     }
 }
 
 static void parse_fe_instruction(build_context *ctx) {
-    int instr_num = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+    int instr_num = parse_uleb(ctx);
 
     switch (instr_num) {
 
 #define LOAD_CASE(num, type) \
         case num : { \
-            int alignment = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset); \
-            int offset    = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset); \
+            int alignment = parse_uleb(ctx); \
+            int offset    = parse_uleb(ctx); \
             ovm_code_builder_add_atomic_load(&ctx->builder, type, offset); \
             break; \
         }
@@ -474,8 +544,8 @@ static void parse_fe_instruction(build_context *ctx) {
 
 #define STORE_CASE(num, type) \
         case num : { \
-            int alignment = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset); \
-            int offset    = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset); \
+            int alignment = parse_uleb(ctx); \
+            int offset    = parse_uleb(ctx); \
             ovm_code_builder_add_atomic_store(&ctx->builder, type, offset); \
             break; \
         }
@@ -492,8 +562,8 @@ static void parse_fe_instruction(build_context *ctx) {
 
 #define CMPXCHG_CASE(num, type) \
         case num : { \
-            int alignment = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset); \
-            int offset    = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset); \
+            int alignment = parse_uleb(ctx); \
+            int offset    = parse_uleb(ctx); \
             ovm_code_builder_add_cmpxchg(&ctx->builder, type, offset); \
             break; \
         }
@@ -508,7 +578,7 @@ static void parse_fe_instruction(build_context *ctx) {
 
 #undef CMPXCHG_CASE
 
-        default: assert(0 && "UNHANDLED ATOMIC INSTRUCTION... SORRY :/");
+        default: parse_fail(ctx, "unsupported atomic instruction");
     }
 }
 
@@ -525,14 +595,14 @@ static void parse_blocktype(build_context *ctx, int *param_count, int *result_co
     if (first == 0x7f || first == 0x7e || first == 0x7d || first == 0x7c
         || first == 0x7b || first == 0x70 || first == 0x6f) {
         CONSUME_BYTE(ctx);
-        assert(first != 0x7b && "SIMD values are not currently supported");
+        if (first == 0x7b) parse_fail(ctx, "SIMD values are not currently supported");
         *param_count = 0;
         *result_count = 1;
         return;
     }
 
-    i64 idx = leb128_to_int((u8 *) ctx->binary.data, (i32 *) &ctx->offset);
-    assert(idx >= 0 && (size_t) idx < ctx->module->type_section.size);
+    i64 idx = parse_sleb(ctx);
+    if (idx < 0 || (size_t) idx >= ctx->module->type_section.size) parse_fail(ctx, "block type index out of range");
     wasm_functype_t *ft = ctx->module->type_section.data[idx];
     *param_count = (int) ft->type.func.params.size;
     *result_count = (int) ft->type.func.results.size;
@@ -591,7 +661,7 @@ static void parse_instruction(build_context *ctx) {
         }
 
         case 0x0C: {
-            int label_idx = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+            int label_idx = parse_uleb(ctx);
 
             label_target_t target = ovm_code_builder_wasm_target_idx(&ctx->builder, label_idx);
             ovm_code_builder_add_branch(&ctx->builder, target.idx);
@@ -599,7 +669,7 @@ static void parse_instruction(build_context *ctx) {
         }
 
         case 0x0D: {
-            int label_idx = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+            int label_idx = parse_uleb(ctx);
 
             label_target_t target = ovm_code_builder_wasm_target_idx(&ctx->builder, label_idx);
             ovm_code_builder_add_cond_branch(&ctx->builder, target.idx, true, false);
@@ -609,16 +679,16 @@ static void parse_instruction(build_context *ctx) {
         case 0x0E: {
             // Branch tables are the most complicated thing ever :/
 
-            int entry_count = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+            int entry_count = parse_uleb(ctx);
             int *entries = bh_alloc_array(bh_heap_allocator(), int, entry_count);
 
             fori (i, 0, entry_count) {
-                int label_idx = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+                int label_idx = parse_uleb(ctx);
                 label_target_t target = ovm_code_builder_wasm_target_idx(&ctx->builder, label_idx);
                 entries[i] = target.idx;
             }
 
-            int default_entry_idx = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+            int default_entry_idx = parse_uleb(ctx);
             label_target_t target = ovm_code_builder_wasm_target_idx(&ctx->builder, default_entry_idx);
             int default_entry = target.idx;
 
@@ -632,9 +702,10 @@ static void parse_instruction(build_context *ctx) {
         }
 
         case 0x10: {
-            int func_idx = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+            int func_idx = parse_uleb(ctx);
 
             wasm_functype_t *functype = wasm_module_index_functype(ctx->module, func_idx);
+            if (!functype) parse_fail(ctx, "invalid function index");
             int param_count = functype->type.func.params.size;
 
             ovm_code_builder_add_call(&ctx->builder, func_idx, param_count, functype->type.func.results.size != 0);
@@ -642,10 +713,13 @@ static void parse_instruction(build_context *ctx) {
         }
 
         case 0x11: {
-            int type_idx = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
-            int table_idx = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
-            assert(table_idx == 0);
+            int type_idx = parse_uleb(ctx);
+            int table_idx = parse_uleb(ctx);
+            if (table_idx != 0) parse_fail(ctx, "only table 0 is supported");
 
+            if (type_idx < 0 || (size_t)type_idx >= ctx->module->type_section.size) {
+                parse_fail(ctx, "indirect call type index out of range");
+            }
             wasm_functype_t *functype = ctx->module->type_section.data[type_idx];
             int param_count = functype->type.func.params.size;
             ovm_code_builder_add_indirect_call(&ctx->builder, param_count, functype->type.func.results.size != 0);
@@ -663,39 +737,39 @@ static void parse_instruction(build_context *ctx) {
         }
 
         case 0x20: {
-            int local_idx = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+            int local_idx = parse_uleb(ctx);
             ovm_code_builder_add_local_get(&ctx->builder, local_idx);
             break;
         }
 
         case 0x21: {
-            int local_idx = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+            int local_idx = parse_uleb(ctx);
             ovm_code_builder_add_local_set(&ctx->builder, local_idx);
             break;
         }
 
         case 0x22: {
-            int local_idx = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+            int local_idx = parse_uleb(ctx);
             ovm_code_builder_add_local_tee(&ctx->builder, local_idx);
             break;
         }
 
         case 0x23: {
-            int global_idx = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+            int global_idx = parse_uleb(ctx);
             ovm_code_builder_add_register_get(&ctx->builder, global_idx);
             break;
         }
 
         case 0x24: {
-            int global_idx = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+            int global_idx = parse_uleb(ctx);
             ovm_code_builder_add_register_set(&ctx->builder, global_idx);
             break;
         }
 
 #define LOAD_CASE(num, type, convert, convert_op, convert_type) \
         case num : { \
-            int alignment = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset); \
-            int offset    = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset); \
+            int alignment = parse_uleb(ctx); \
+            int offset    = parse_uleb(ctx); \
             ovm_code_builder_add_load(&ctx->builder, type, offset); \
             if (convert) ovm_code_builder_add_unop(&ctx->builder, OVM_TYPED_INSTR(convert_op, convert_type)); \
             break; \
@@ -721,8 +795,8 @@ static void parse_instruction(build_context *ctx) {
 
 #define STORE_CASE(num, type) \
         case num : { \
-            int alignment = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset); \
-            int offset    = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset); \
+            int alignment = parse_uleb(ctx); \
+            int offset    = parse_uleb(ctx); \
             ovm_code_builder_add_store(&ctx->builder, type, offset); \
             break; \
         }
@@ -741,19 +815,19 @@ static void parse_instruction(build_context *ctx) {
 #undef STORE_CASE
 
         case 0x3F: {
-            assert(CONSUME_BYTE(ctx) == 0x00);
+            expect_byte(ctx, 0x00, "memory.size only supports memory 0");
             ovm_code_builder_add_memory_size(&ctx->builder);
             break;
         }
 
         case 0x40: {
-            assert(CONSUME_BYTE(ctx) == 0x00);
+            expect_byte(ctx, 0x00, "memory.grow only supports memory 0");
             ovm_code_builder_add_memory_grow(&ctx->builder);
             break;
         }
 
         case 0x41: {
-            i64 value = leb128_to_int((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+            i64 value = parse_sleb(ctx);
 
             // NOTE: This assumes a little-endian CPU as the address is assumes
             // to be the least significant byte.
@@ -762,12 +836,13 @@ static void parse_instruction(build_context *ctx) {
         }
 
         case 0x42: {
-            i64 value = leb128_to_int((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+            i64 value = parse_sleb(ctx);
             ovm_code_builder_add_imm(&ctx->builder, OVM_TYPE_I64, &value);
             break;
         }
 
         case 0x43: {
+            require_bytes(ctx, 4);
             float value = * (f32 *) &ctx->binary.data[ctx->offset];
             ctx->offset += 4;
             ovm_code_builder_add_imm(&ctx->builder, OVM_TYPE_F32, &value);
@@ -775,6 +850,7 @@ static void parse_instruction(build_context *ctx) {
         }
 
         case 0x44: {
+            require_bytes(ctx, 8);
             double value = * (f64 *) &ctx->binary.data[ctx->offset];
             ctx->offset += 8;
             ovm_code_builder_add_imm(&ctx->builder, OVM_TYPE_F64, &value);
@@ -931,7 +1007,7 @@ static void parse_instruction(build_context *ctx) {
         case 0xFC: parse_fc_instruction(ctx); break;
         case 0xFE: parse_fe_instruction(ctx); break;
 
-        default: assert(0 && "UNHANDLED INSTRUCTION");
+        default: parse_fail(ctx, "unsupported instruction");
     }
 }
 
@@ -942,9 +1018,9 @@ static void parse_expression(build_context *ctx) {
 }
 
 static void parse_code_section(build_context *ctx) {
-    unsigned int section_size = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
-    unsigned int code_count = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
-    assert(ctx->module->functypes.size == code_count);
+    unsigned int section_size = parse_uleb(ctx);
+    unsigned int code_count = parse_uleb(ctx);
+    if (ctx->module->functypes.size != code_count) parse_fail(ctx, "code section count does not match function section");
 
     ctx->module->memory_init_external_idx = ctx->next_external_func_idx++;
 
@@ -952,12 +1028,12 @@ static void parse_code_section(build_context *ctx) {
     ctx->module->memory_init_idx = bh_arr_length(ctx->program->funcs) + code_count;
 
     fori (i, 0, (int) code_count) {
-        unsigned int code_size = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
-        unsigned int local_sections_count = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+        unsigned int code_size = parse_uleb(ctx);
+        unsigned int local_sections_count = parse_uleb(ctx);
 
         unsigned int total_locals = 0;
         fori (j, 0, (int) local_sections_count) {
-            unsigned int local_count = uleb128_to_uint((u8 *)ctx->binary.data, (i32 *)&ctx->offset);
+            unsigned int local_count = parse_uleb(ctx);
             wasm_valkind_t valtype = parse_valtype(ctx);
 
             total_locals += local_count;
@@ -1006,6 +1082,6 @@ static void parse_section(build_context *ctx) {
         case WASM_CODE_SECTION:   parse_code_section(ctx);       break;
         case WASM_DATA_SECTION:   parse_data_section(ctx);       break;
         case WASM_DATAC_SECTION:  parse_data_count_section(ctx); break;
-        default: assert(0 && "bad section number"); break;
+        default: parse_fail(ctx, "bad section number"); break;
     }
 }

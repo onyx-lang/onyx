@@ -170,7 +170,7 @@ void ovm_program_add_instructions(ovm_program_t *program, i32 instr_count, ovm_i
 
 //
 // Engine
-ovm_engine_t *ovm_engine_new(ovm_store_t *store) {
+ovm_engine_t *ovm_engine_new_ex(ovm_store_t *store, bool reserve_large) {
     ovm_engine_t *engine = bh_alloc_item(store->heap_allocator, ovm_engine_t);
 
     engine->store = store;
@@ -186,16 +186,22 @@ ovm_engine_t *ovm_engine_new(ovm_store_t *store) {
     // causes issues with other standard libraries (like STBTT and STBI), it is
     // better to allocate a large amount here and avoid needing to reallocate.
     // A solution should be possible, because other runtimes like Wasmer support
-    // this.
-    i64 attempt_to_allocate = 1ull << 32;
-    while (!ovm_engine_memory_ensure_capacity(engine, attempt_to_allocate)) {
-        attempt_to_allocate /= 2;
+    // this. Extra embedder stores skip the reservation and grow on demand.
+    if (reserve_large) {
+        i64 attempt_to_allocate = 1ull << 32;
+        while (!ovm_engine_memory_ensure_capacity(engine, attempt_to_allocate)) {
+            attempt_to_allocate /= 2;
+        }
     }
 
     // Capacity is the mmap; WASM memory.size starts at the module minimum.
     engine->memory_size = 0;
 
     return engine;
+}
+
+ovm_engine_t *ovm_engine_new(ovm_store_t *store) {
+    return ovm_engine_new_ex(store, true);
 }
 
 void ovm_engine_delete(ovm_engine_t *engine) {
@@ -205,6 +211,7 @@ void ovm_engine_delete(ovm_engine_t *engine) {
         munmap(engine->memory, engine->memory_capacity);
     }
 
+    pthread_mutex_destroy(&engine->atomic_mutex);
     bh_free(store->heap_allocator, engine);
 }
 
@@ -269,7 +276,8 @@ void ovm_engine_memory_copy(ovm_engine_t *engine, i64 target, void *data, i64 si
     ovm_assert(engine);
     ovm_assert(engine->memory);
     ovm_assert(data);
-    ovm_assert(size + target < engine->memory_capacity);
+    ovm_assert(target >= 0 && size >= 0);
+    ovm_assert((u64) target + (u64) size <= (u64) engine->memory_capacity);
     memcpy(((u8 *) engine->memory) + target, data, size);
 }
 

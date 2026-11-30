@@ -45,13 +45,7 @@ size_t wasm_func_result_arity(const wasm_func_t *func) {
 wasm_trap_t *wasm_func_call(const wasm_func_t *func, const wasm_val_vec_t *args, wasm_val_vec_t *results) {
     if (func->inner.func.env_present) {
         wasm_func_callback_with_env_t cb = (wasm_func_callback_with_env_t) func->inner.func.func_ptr;
-        wasm_trap_t *trap = cb(func->inner.func.env, args, results);
-
-        if (func->inner.func.finalizer) {
-            func->inner.func.finalizer(func->inner.func.env);
-        }
-
-        return trap;
+        return cb(func->inner.func.env, args, results);
 
     } else {
         wasm_func_callback_t cb = (wasm_func_callback_t) func->inner.func.func_ptr;

@@ -145,6 +145,10 @@ struct ovm_engine_t {
 };
 
 ovm_engine_t *ovm_engine_new(ovm_store_t *store);
+// reserve_large maps the 4GiB region the primary runtime needs so native
+// pointers into linear memory do not move. Embedder stores pass false and
+// grow to the module minimum instead.
+ovm_engine_t *ovm_engine_new_ex(ovm_store_t *store, bool reserve_large);
 void          ovm_engine_delete(ovm_engine_t *engine);
 void          ovm_engine_enable_debug(ovm_engine_t *engine, debug_state_t *debug);
 bool          ovm_engine_memory_ensure_capacity(ovm_engine_t *engine, i64 minimum_size);

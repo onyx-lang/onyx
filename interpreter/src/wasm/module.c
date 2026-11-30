@@ -5,13 +5,25 @@
 #include "vm_codebuilder.h"
 #include "stb_ds.h"
 
+#include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 #include "./module_parsing.h"
 
 static bool module_build(wasm_module_t *module, const wasm_byte_vec_t *binary) {
+    if (!binary || !binary->data || binary->size < 8) return false;
+    if (memcmp(binary->data, "\0asm", 4) != 0) return false;
+    if (binary->data[4] != 1 || binary->data[5] != 0 || binary->data[6] != 0 || binary->data[7] != 0) {
+        return false;
+    }
+
     wasm_engine_t *engine = module->store->engine;
     module->program = ovm_program_new(engine->store);
 
     build_context ctx;
+    memset(&ctx, 0, sizeof(ctx));
     ctx.binary  = *binary;
     ctx.offset  = 8;  // Skip the magic bytes and version
     ctx.module  = module;
@@ -21,6 +33,22 @@ static bool module_build(wasm_module_t *module, const wasm_byte_vec_t *binary) {
 
     debug_info_builder_init(&ctx.debug_builder, &module->debug_info);
     sh_new_arena(module->custom_sections);
+
+    if (setjmp(ctx.fail_jmp) != 0) {
+        fprintf(stderr, "wasm module: %s\n", ctx.fail_reason ? ctx.fail_reason : "parse error");
+        if (module->data_entries) {
+            for (unsigned int i = 0; i < module->data_count; i++) free(module->data_entries[i].data);
+            free(module->data_entries);
+            module->data_entries = NULL;
+        }
+        if (module->elem_entries) {
+            free(module->elem_entries);
+            module->elem_entries = NULL;
+        }
+        if (module->program) ovm_program_delete(module->program);
+        module->program = NULL;
+        return false;
+    }
 
     while (ctx.offset < binary->size) {
         parse_section(&ctx);
@@ -85,12 +113,26 @@ wasm_module_t *wasm_module_new(wasm_store_t *store, const wasm_byte_vec_t *binar
         store->engine->engine->debug->info = &module->debug_info;
     }
 
-    bool success = module_build(module, binary); 
+    bool success = module_build(module, binary);
+    if (!success) {
+        if (store->engine->engine->debug && store->engine->engine->debug->info == &module->debug_info) {
+            store->engine->engine->debug->info = NULL;
+        }
+        return NULL;
+    }
     return module;
 }
 
 void wasm_module_delete(wasm_module_t *module) {
-    ovm_program_delete(module->program);
+    if (!module) return;
+    if (module->program) ovm_program_delete(module->program);
+    if (module->data_entries) {
+        for (unsigned int i = 0; i < module->data_count; i++) {
+            free(module->data_entries[i].data);
+        }
+        free(module->data_entries);
+    }
+    if (module->elem_entries) free(module->elem_entries);
 }
 
 bool wasm_module_validate(wasm_store_t *store, const wasm_byte_vec_t *binary) {
@@ -99,11 +141,11 @@ bool wasm_module_validate(wasm_store_t *store, const wasm_byte_vec_t *binary) {
 }
 
 void wasm_module_imports(const wasm_module_t *module, wasm_importtype_vec_t *out_imports) {
-    *out_imports = module->imports;
+    wasm_importtype_vec_copy(out_imports, &module->imports);
 }
 
 void wasm_module_exports(const wasm_module_t *module, wasm_exporttype_vec_t *out_exports) {
-    *out_exports = module->exports;
+    wasm_exporttype_vec_copy(out_exports, &module->exports);
 }
 
 

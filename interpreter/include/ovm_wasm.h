@@ -22,10 +22,16 @@ struct wasm_engine_t {
 
     ovm_store_t  *store;
     ovm_engine_t *engine;
+    // First wasm_store_new adopts engine. Later stores get a private one.
+    bool memory_engine_adopted;
 };
 
 struct wasm_store_t {
     wasm_engine_t   *engine;
+    // Linear memory for every instance in this store. Onyx threads share a
+    // store, so they share this engine. A different store does not.
+    ovm_engine_t    *memory_engine;
+    bool             owns_memory_engine;
     wasm_instance_t *instance;
 };
 

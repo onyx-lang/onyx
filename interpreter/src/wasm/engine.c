@@ -17,6 +17,7 @@ wasm_engine_t *wasm_engine_new_with_config(wasm_config_t *config) {
     
     ovm_engine_t *ovm_engine = ovm_engine_new(store);
     engine->engine = ovm_engine;
+    engine->memory_engine_adopted = false;
 
     if (config && config->jit_enabled) {
         ovm_engine_set_jit_enabled(engine->engine, 1);

@@ -3,6 +3,7 @@
 #include "ovm_wasm.h"
 #include "vm.h"
 #include <alloca.h>
+#include <string.h>
 
 static_assert(sizeof(ovm_value_t) == sizeof(wasm_val_t), "Size of ovm_value_t should match size of wasm_val_t");
 
@@ -154,7 +155,11 @@ static void ovm_to_wasm_func_call_binding(void *env, ovm_value_t* params, ovm_va
     wasm_results.size = binding->result_count;
 
     wasm_trap_t *trap = wasm_func_call(binding->func, &binding->param_buffer, &wasm_results);
-    assert(!trap);
+    if (trap) {
+        wasm_trap_delete(trap);
+        if (res) res->type = OVM_TYPE_ERR;
+        return;
+    }
 
     if (binding->result_count > 0) {
         assert(wasm_results.data[0].kind == binding->func->inner.type->func.results.data[0]->kind);
@@ -164,20 +169,28 @@ static void ovm_to_wasm_func_call_binding(void *env, ovm_value_t* params, ovm_va
 
 static void wasm_memory_init(void *env, ovm_value_t* params, ovm_value_t *res) {
     wasm_instance_t *instr = (wasm_instance_t *) env;
+    (void)res;
 
-    ovm_engine_memory_copy(instr->store->engine->engine, params[0].i32, instr->module->data_entries[params[3].i32].data, params[2].i32);
+    ovm_engine_memory_copy(instr->store->memory_engine, params[0].i32, instr->module->data_entries[params[3].i32].data, params[2].i32);
 }
 
-static void prepare_instance(wasm_instance_t *instance, const wasm_extern_vec_t *imports) {
+static const char *prepare_instance(wasm_instance_t *instance, const wasm_extern_vec_t *imports) {
     ovm_store_t   *ovm_store   = instance->store->engine->store;
-    ovm_engine_t  *ovm_engine  = instance->store->engine->engine;
+    ovm_engine_t  *ovm_engine  = instance->store->memory_engine;
     ovm_state_t   *ovm_state   = instance->state;
     ovm_program_t *ovm_program = instance->module->program;
 
+    size_t import_count = imports ? imports->size : 0;
+    if (import_count != instance->module->imports.size) {
+        return "import count does not match module";
+    }
+
     //
     // Place imports in their corresponding "bucket"
-    fori (i, 0, (int) imports->size) {
-        assert(instance->module->imports.data[i]->type->kind == imports->data[i]->type->kind);
+    fori (i, 0, (int) import_count) {
+        if (instance->module->imports.data[i]->type->kind != imports->data[i]->type->kind) {
+            return "import kind mismatch";
+        }
 
         switch (wasm_extern_kind(imports->data[i])) {
             case WASM_EXTERN_FUNC: {
@@ -187,7 +200,7 @@ static void prepare_instance(wasm_instance_t *instance, const wasm_extern_vec_t 
                 if (!wasm_functype_equals(
                         wasm_externtype_as_functype(importtype->type),
                         wasm_externtype_as_functype((wasm_externtype_t *) imports->data[i]->type))) {
-                    assert(0 && "MISMATCHED FUNCTION TYPE");
+                    return "mismatched function type";
                 }
 
                 wasm_func_t *func = wasm_extern_as_func(imports->data[i]);
@@ -296,97 +309,150 @@ static void prepare_instance(wasm_instance_t *instance, const wasm_extern_vec_t 
         bh_arr_push(instance->globals, global);
     }
 
-
-    // Initialize active data segments once. Later instances share the
-    // engine memory; recopying would reset live statics under other threads.
-    if (ovm_engine->memory_size == 0) {
-        fori (i, 0, (int) instance->module->data_count) {
-            struct wasm_data_t *datum = &instance->module->data_entries[i];
-            if (datum->passive) continue;
-
-            ovm_engine_memory_copy(ovm_engine, datum->offset, datum->data, datum->length);
-        }
-    }
-
     wasm_extern_vec_new_uninitialized(&instance->exports, instance->module->exports.size);
     fori (i, 0, (int) instance->module->exports.size) {
         wasm_exporttype_t *externtype = instance->module->exports.data[i];
 
         switch (externtype->type->kind) {
             case WASM_EXTERN_FUNC: {
+                if (externtype->index < 0 || externtype->index >= bh_arr_length(instance->funcs)) {
+                    return "export function index out of range";
+                }
                 wasm_func_t *func = instance->funcs[externtype->index];
                 instance->exports.data[i] = wasm_func_as_extern(func);
                 break;
             }
 
             case WASM_EXTERN_MEMORY: {
+                if (externtype->index < 0 || externtype->index >= bh_arr_length(instance->memories)) {
+                    return "export memory index out of range";
+                }
                 wasm_memory_t *memory = instance->memories[externtype->index];
                 instance->exports.data[i] = wasm_memory_as_extern(memory);
                 break;
             }
 
             case WASM_EXTERN_GLOBAL: {
+                if (externtype->index < 0 || externtype->index >= bh_arr_length(instance->globals)) {
+                    return "export global index out of range";
+                }
                 wasm_global_t *global = instance->globals[externtype->index];
                 instance->exports.data[i] = wasm_global_as_extern(global);
                 break;
             }
 
             case WASM_EXTERN_TABLE: {
+                if (externtype->index < 0 || externtype->index >= bh_arr_length(instance->tables)) {
+                    return "export table index out of range";
+                }
                 wasm_table_t *table = instance->tables[externtype->index];
                 instance->exports.data[i] = wasm_table_as_extern(table);
                 break;
             }
+
+            default:
+                return "unknown export kind";
         }
     }
+
+    return NULL;
+}
+
+static wasm_trap_t *trap_from_text(wasm_store_t *store, const char *text) {
+    wasm_message_t msg;
+    wasm_byte_vec_new(&msg, strlen(text), (const wasm_byte_t *)text);
+    return wasm_trap_new(store, &msg);
+}
+
+static void fail_instance(wasm_instance_t *instance, wasm_trap_t **trap, const char *text) {
+    if (trap) *trap = trap_from_text(instance->store, text);
+    wasm_instance_delete(instance);
 }
 
 wasm_instance_t *wasm_instance_new(wasm_store_t *store, const wasm_module_t *module,
     const wasm_extern_vec_t *imports, wasm_trap_t **trap) {
 
-    wasm_instance_t *instance = bh_alloc(store->engine->store->heap_allocator, sizeof(*instance));
-    instance->store = store;
-    instance->module = module;
-
-    if (!store->instance) {
-        store->instance = instance;
+    if (trap) *trap = NULL;
+    if (!module || !module->program) {
+        if (trap) *trap = trap_from_text(store, "invalid module");
+        return NULL;
     }
 
-    instance->funcs = NULL;
-    instance->memories = NULL;
-    instance->tables = NULL;
-    instance->globals = NULL;
+    wasm_instance_t *instance = bh_alloc(store->engine->store->heap_allocator, sizeof(*instance));
+    memset(instance, 0, sizeof(*instance));
+    instance->store = store;
+    instance->module = module;
+    wasm_extern_vec_new_empty(&instance->exports);
+
     bh_arr_new(store->engine->store->heap_allocator, instance->funcs, module->functypes.size);
     bh_arr_new(store->engine->store->heap_allocator, instance->memories, 1);
     bh_arr_new(store->engine->store->heap_allocator, instance->tables, 1);
     bh_arr_new(store->engine->store->heap_allocator, instance->globals, module->globaltypes.size);
 
-    instance->state = ovm_state_new(store->engine->engine, module->program);
+    instance->state = ovm_state_new(store->memory_engine, module->program);
 
-    prepare_instance(instance, imports);
-
-    assert(bh_arr_length(instance->memories) == 1);
-    u32 memory_size = (instance->memories[0]->inner.type->memory.limits.min) * MEMORY_PAGE_SIZE;
-    ovm_engine_memory_ensure_capacity(store->engine->engine, memory_size);
-    if (store->engine->engine->memory_size < (i64) memory_size) {
-        store->engine->engine->memory_size = memory_size;
+    const char *err = prepare_instance(instance, imports);
+    if (err) {
+        fail_instance(instance, trap, err);
+        return NULL;
     }
 
-    if (trap) *trap = NULL;
+    if (bh_arr_length(instance->memories) != 1) {
+        fail_instance(instance, trap, "module requires exactly one memory");
+        return NULL;
+    }
 
+    ovm_engine_t *ovm_engine = store->memory_engine;
+    u32 memory_size = (instance->memories[0]->inner.type->memory.limits.min) * MEMORY_PAGE_SIZE;
+    if (!ovm_engine_memory_ensure_capacity(ovm_engine, memory_size)) {
+        fail_instance(instance, trap, "failed to allocate linear memory");
+        return NULL;
+    }
+
+    fori (i, 0, (int) instance->module->data_count) {
+        struct wasm_data_t *datum = &instance->module->data_entries[i];
+        if (datum->passive || datum->length == 0 || !datum->data) continue;
+        if ((u64)datum->offset + datum->length > memory_size) {
+            fail_instance(instance, trap, "active data segment exceeds memory");
+            return NULL;
+        }
+        ovm_engine_memory_copy(ovm_engine, datum->offset, datum->data, datum->length);
+    }
+
+    if (ovm_engine->memory_size < (i64) memory_size) {
+        ovm_engine->memory_size = memory_size;
+    }
+
+    if (!store->instance) store->instance = instance;
     return instance;
 }
 
 void wasm_instance_delete(wasm_instance_t *instance) {
-    bh_arr_free(instance->funcs);
-    bh_arr_free(instance->memories);
-    bh_arr_free(instance->globals);
-    bh_arr_free(instance->tables);
+    if (!instance) return;
+
+    if (instance->store && instance->store->instance == instance) {
+        instance->store->instance = NULL;
+    }
+
+    if (instance->funcs) {
+        fori (i, 0, bh_arr_length(instance->funcs)) {
+            wasm_func_t *func = instance->funcs[i];
+            if (!func || !func->inner.func.finalizer) continue;
+            void (*finalizer)(void *) = func->inner.func.finalizer;
+            func->inner.func.finalizer = NULL;
+            finalizer(func->inner.func.env);
+        }
+        bh_arr_free(instance->funcs);
+    }
+    if (instance->memories) bh_arr_free(instance->memories);
+    if (instance->globals) bh_arr_free(instance->globals);
+    if (instance->tables) bh_arr_free(instance->tables);
 
     wasm_extern_vec_delete(&instance->exports);
-    ovm_state_delete(instance->state);
+    if (instance->state) ovm_state_delete(instance->state);
     bh_free(instance->store->engine->store->heap_allocator, instance);
 }
 
 void wasm_instance_exports(const wasm_instance_t *instance, wasm_extern_vec_t *out) {
-    *out = instance->exports;
+    wasm_extern_vec_copy(out, &instance->exports);
 }
