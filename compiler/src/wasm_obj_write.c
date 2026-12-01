@@ -216,8 +216,13 @@ static u32 align_log2(u32 a) {
 static b32 function_type_is_c_abi(Type *ft) {
     if (!ft || ft->kind != Type_Kind_Function) return 0;
     if (ft->Function.vararg_arg_pos >= 0) return 0;
-    Type *ret = ft->Function.return_type;
-    if (ret && type_is_compound(ret)) return 0;
+
+    // I don't think this constraint is necessary, as compound types follow the existing
+    // C calling convention of by pointer in the first argument slot.
+    //
+    // Type *ret = ft->Function.return_type;
+    // if (ret && type_is_compound(ret)) return 0;
+
     for (u16 i = 0; i < ft->Function.param_count; i++) {
         Type *p = ft->Function.params[i];
         if (!p) return 0;
