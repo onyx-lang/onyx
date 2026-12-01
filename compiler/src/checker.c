@@ -1073,11 +1073,17 @@ CHECK_FUNC(switch, AstSwitch* switchnode) {
 }
 
 CHECK_FUNC(arguments, Arguments* args) {
-    bh_arr_each(AstTyped *, actual, args->values)
+    bh_arr_each(AstTyped *, actual, args->values) {
+        // A missing argument is a hole that was not filled (for example a
+        // second '_' in a pipe). Checking it would dereference NULL.
+        if (!actual || !*actual) return Check_Error;
         CHECK(expression, actual);
+    }
 
-    bh_arr_each(AstNamedValue *, named_value, args->named_values)
+    bh_arr_each(AstNamedValue *, named_value, args->named_values) {
+        if (!named_value || !*named_value || !(*named_value)->value) return Check_Error;
         CHECK(expression, &(*named_value)->value);
+    }
 
     return Check_Success;
 }
@@ -1368,6 +1374,12 @@ CHECK_FUNC(call, AstCall** pcall) {
         || context->checker.current_checking_level == STATEMENT_LEVEL;
     if (call->deferred_for_expected_type && !call->pending_expected_return && !force_commit) {
         return Check_Success;
+    }
+
+    bh_arr_each(AstTyped *, arg, call->args.values) {
+        if (*arg == NULL) {
+            ERROR(call->token->pos, "Not all arguments were given a value.");
+        }
     }
 
     u32 current_checking_level_store = context->checker.current_checking_level;
@@ -1762,8 +1774,14 @@ CHECK_FUNC(binaryop_assignment, AstBinaryOp** pbinop) {
 
                 } else {
                     fori (i, 0, store_expr_count) {
+                        if (!lhs->exprs || i >= bh_arr_length(lhs->exprs) || !lhs->exprs[i]
+                            || i >= given_expr_count) {
+                            ERROR(binop->token->pos, "Could not assign to this many values.");
+                        }
+
                         if (right_type->Compound.types[i] == context->types.basic[Basic_Kind_Void]) {
-                            ERROR(lhs->exprs[i]->token->pos, "Due to inference, this variables type would be 'void', which is not allowed.");
+                            OnyxToken *report = lhs->exprs[i]->token ? lhs->exprs[i]->token : binop->token;
+                            ERROR(report->pos, "Due to inference, this variables type would be 'void', which is not allowed.");
                         }
 
                         TRY_ASSIGN_TYPE_OR_FAIL(context, &lhs->exprs[i], right_type->Compound.types[i], binop->token);
@@ -1774,8 +1792,17 @@ CHECK_FUNC(binaryop_assignment, AstBinaryOp** pbinop) {
                 }
 
             } else {
+                // One value on the right cannot fill several names. A quick
+                // function (`x => ...`) is given type void here, and the
+                // compound on the left has nowhere else to report that from.
+                if (binop->left->kind == Ast_Kind_Compound) {
+                    ERROR_(binop->token->pos, "Expected right hand side to have %d values.",
+                        bh_arr_length(((AstCompound *) binop->left)->exprs));
+                }
+
                 if (right_type == context->types.basic[Basic_Kind_Void]) {
-                    ERROR(binop->left->token->pos, "Due to inference, this variables type would be 'void', which is not allowed.");
+                    OnyxToken *report = binop->left->token ? binop->left->token : binop->token;
+                    ERROR(report->pos, "Due to inference, this variables type would be 'void', which is not allowed.");
                 }
 
                 binop->left->type = right_type;
@@ -1858,6 +1885,8 @@ CHECK_FUNC(binaryop_assignment, AstBinaryOp** pbinop) {
 }
 
 static b32 binary_op_is_allowed(BinaryOp operation, Type* type) {
+    if (!type) return 0;
+
     static const u8 binop_allowed[Binary_Op_Count] = {
         /* Add */             Basic_Flag_Numeric | Basic_Flag_Multi_Pointer,
         /* Minus */           Basic_Flag_Numeric | Basic_Flag_Multi_Pointer,
@@ -2171,6 +2200,9 @@ CHECK_FUNC(binaryop, AstBinaryOp** pbinop) {
     }
 
     binop->type = binop->left->type;
+    if (binop->type == NULL) {
+        ERROR(binop->token->pos, "Could not resolve the type of this expression.");
+    }
     if (!binary_op_is_allowed(binop->operation, binop->type)) goto bad_binaryop;
 
     // NOTE: Enum flags with '&' result in a boolean value
@@ -3468,6 +3500,8 @@ CHECK_FUNC(align_of, AstAlignOf* ao) {
 }
 
 CHECK_FUNC(expression, AstTyped** pexpr) {
+    if (!pexpr || !*pexpr) return Check_Error;
+
     if ((*pexpr)->kind == Ast_Kind_Symbol) {
         CHECK(symbol, (AstNode **) pexpr);
 

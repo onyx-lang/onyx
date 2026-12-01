@@ -686,10 +686,13 @@ static AstCall* parse_function_call(OnyxParser *parser, AstTyped *callee) {
         if (value_is_placeholder(*arg)) {
             if (call_node->placeholder_argument_position > 0) {
                 ONYX_ERROR((*arg)->token->pos, Error_Critical, "Cannot have more than one placeholder argument ('_').");
+                // Keep this one as a real argument. A second null slot is
+                // not a pipe hole, and checking it as NULL crashes.
+                *arg = (AstTyped *) make_argument(parser->context, *arg);
+            } else {
+                call_node->placeholder_argument_position = (arg - call_node->args.values) + 1;
+                *arg = NULL;
             }
-
-            call_node->placeholder_argument_position = (arg - call_node->args.values) + 1;
-            *arg = NULL;
         } else {
             *arg = (AstTyped *) make_argument(parser->context, *arg);
         }
@@ -2030,6 +2033,7 @@ static i32 parse_possible_compound_symbol_declaration(OnyxParser* parser, AstNod
         if (parser->hit_unexpected_token) return 1;
 
         OnyxToken* local_sym = expect_token(parser, Token_Type_Symbol);
+        if (!local_compound->token) local_compound->token = local_sym;
         AstNode* sym_node = make_symbol(parser->context, local_sym);
         bh_arr_push(local_compound->exprs, (AstTyped *) sym_node);
 
