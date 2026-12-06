@@ -276,8 +276,8 @@ static int32_t cli_determine_action(CLIArgs *cli_args, int *first_sub_arg, int a
         // manager didn't need to compile every time.
 
         cli_args->action = ONYX_COMPILE_ACTION_PACKAGE;
-        cli_args->passthrough_argument_count = argc - 2;
-        cli_args->passthrough_argument_data  = &argv[2];
+        cli_args->passthrough_argument_count = argc - 1;
+        cli_args->passthrough_argument_data  = &argv[1];
         *first_sub_arg = argc;
         return 1;
     }
@@ -286,8 +286,8 @@ static int32_t cli_determine_action(CLIArgs *cli_args, int *first_sub_arg, int a
         argv[1] = "add";
 
         cli_args->action = ONYX_COMPILE_ACTION_PACKAGE;
-        cli_args->passthrough_argument_count = argc - 1;
-        cli_args->passthrough_argument_data  = &argv[1];
+        cli_args->passthrough_argument_count = argc;
+        cli_args->passthrough_argument_data  = &argv[0];
         *first_sub_arg = argc;
         return 1;
     }
@@ -296,16 +296,16 @@ static int32_t cli_determine_action(CLIArgs *cli_args, int *first_sub_arg, int a
         argv[1] = "remove";
 
         cli_args->action = ONYX_COMPILE_ACTION_PACKAGE;
-        cli_args->passthrough_argument_count = argc - 1;
-        cli_args->passthrough_argument_data  = &argv[1];
+        cli_args->passthrough_argument_count = argc;
+        cli_args->passthrough_argument_data  = &argv[0];
         *first_sub_arg = argc;
         return 1;
     }
 
     if (!strcmp(argv[1], "sync") || !strcmp(argv[1], "init") || !strcmp(argv[1], "new")) {
         cli_args->action = ONYX_COMPILE_ACTION_PACKAGE;
-        cli_args->passthrough_argument_count = argc - 1;
-        cli_args->passthrough_argument_data  = &argv[1];
+        cli_args->passthrough_argument_count = argc;
+        cli_args->passthrough_argument_data  = &argv[0];
         *first_sub_arg = argc;
         return 1;
     }
@@ -359,8 +359,8 @@ static int32_t cli_determine_action(CLIArgs *cli_args, int *first_sub_arg, int a
         cli_args->action = ONYX_COMPILE_ACTION_RUN_WASM;
         cli_args->target_file = script_filename;
 
-        cli_args->passthrough_argument_count = argc - 2;
-        cli_args->passthrough_argument_data  = &argv[2];
+        cli_args->passthrough_argument_count = argc - 1;
+        cli_args->passthrough_argument_data  = &argv[1];
         *first_sub_arg = argc;
         return 1;
     }
@@ -571,8 +571,8 @@ static int32_t cli_parse_compilation_options(CLIArgs *cli_args, onyx_context_t *
     fori (i, arg_parse_start, argc) {
         if (is_flag(argv[i])) {
             if (!strcmp(argv[i], "--")) {
-                cli_args->passthrough_argument_count = argc - i - 1;
-                cli_args->passthrough_argument_data  = &argv[i + 1];
+                cli_args->passthrough_argument_count = argc - i;
+                cli_args->passthrough_argument_data  = &argv[i];
                 break;
             }
 
@@ -590,8 +590,8 @@ static int32_t cli_parse_compilation_options(CLIArgs *cli_args, onyx_context_t *
             cli_args->action = ONYX_COMPILE_ACTION_RUN_WASM;
             cli_args->target_file = argv[i];
 
-            cli_args->passthrough_argument_count = argc - i - 1;
-            cli_args->passthrough_argument_data  = &argv[i + 1];
+            cli_args->passthrough_argument_count = argc - i;
+            cli_args->passthrough_argument_data  = &argv[i];
 
             at_least_one_file = 1;
             break;
