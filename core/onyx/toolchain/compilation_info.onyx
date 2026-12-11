@@ -54,6 +54,10 @@ SymbolInfo :: struct {
     documentation: str
     type_id: u32
     param_symbol_ids: [..] u32
+    /// Written parameter types, aligned with `param_symbol_ids`.
+    param_type_texts: [..] str
+    /// Written return type of a procedure. Empty when it was not recorded.
+    return_type_text: str
     use_sites: [..] EventSymbolResolved
     /// Options of this `#match` group, in search order.
     overload_ids: [..] u32
@@ -252,6 +256,12 @@ CompilationInfo.ingest_event :: (self: &#Self, event: &CompilerEvent) {
             }
             if b.param_symbol_ids.count > 0 {
                 slot.param_symbol_ids = b.param_symbol_ids
+            }
+            if b.param_type_texts.count > 0 {
+                slot.param_type_texts = b.param_type_texts
+            }
+            if b.return_type_text.count > 0 {
+                slot.return_type_text = b.return_type_text
             }
         }
 
@@ -469,7 +479,8 @@ CompilationInfo.child_package_named :: (self: &#Self, parent_id: u32, name: str)
     return .None
 }
 
-/// Peel pointers and distinct wrappers for member lookup.
+/// Peel pointers for member lookup. Distinct types keep their own scope;
+/// the base type's methods are not visible on the wrapper.
 CompilationInfo.unwrap_access_type :: (self: &#Self, t: &TypeInfo) -> &TypeInfo {
     cur := t
     n := 0
@@ -477,7 +488,7 @@ CompilationInfo.unwrap_access_type :: (self: &#Self, t: &TypeInfo) -> &TypeInfo 
         n += 1
         peeled := false
         switch cur.kind {
-            case .Pointer, .Multi_Pointer, .Distinct {
+            case .Pointer, .Multi_Pointer {
                 if self->elem(cur.id) as nxt {
                     cur = nxt
                     peeled = true
@@ -792,7 +803,8 @@ CompilationInfo.resolve_at :: (self: &#Self, file_id: u32, line: u32, column: u3
 }
 
 /// Options of a `#match` group. If `symbol_id` is itself an option,
-/// returns the sibling list from its group.
+/// returns the sibling list from its group. `use` copies a name without
+/// the option list; fall back to another symbol of the same name.
 CompilationInfo.overloads_of :: (self: &#Self, symbol_id: u32) -> [] u32 {
     switch self->get_symbol(symbol_id) {
         case .Some as sym {
@@ -800,6 +812,13 @@ CompilationInfo.overloads_of :: (self: &#Self, symbol_id: u32) -> [] u32 {
             if sym.overload_group_id != 0 {
                 if self->get_symbol(sym.overload_group_id) as group {
                     if group.overload_ids.count > 0 do return group.overload_ids
+                }
+            }
+            for id in self->symbols_named(sym.name) {
+                if id == symbol_id do continue
+                if self->get_symbol(id) as other {
+                    if other.kind != sym.kind do continue
+                    if other.overload_ids.count > 0 do return other.overload_ids
                 }
             }
             return .{}

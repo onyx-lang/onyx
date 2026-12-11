@@ -2550,6 +2550,9 @@ typedef struct CompilationLog {
     bh_arr(u32) symbol_binding_type_id;
     bh_arr(char *) symbol_names;
     bh_imap node_to_first_alias;
+    // Source type text captured before type checking replaces alias names.
+    // Keyed by the parameter local, or by the function for its return type.
+    bh_imap node_to_type_text;
     // Additional EventSymbols for the same AST node (`use pkg { * }` copies).
     // 1-based indices; `next` chains aliases for one node.
     bh_arr(CompilationLogAliasSymbol) alias_symbols;
@@ -2844,6 +2847,8 @@ void compilation_log_emit_poly_proc(Context *context, AstFunction *pp, AstFuncti
 void compilation_log_emit_poly_choice(Context *context, OnyxToken *site, AstNode *template, AstNode *chosen);
 void compilation_log_ensure_poly_template_params(Context *context, AstFunction *pp);
 void compilation_log_emit_binding(Context *context, AstNode *node, AstBinding *binding);
+void compilation_log_remember_type_text(Context *context, AstNode *owner, AstNode *type_node);
+void type_node_write(Context *context, bh_buffer *buffer, void *node);
 void compilation_log_notify_node_typed(Context *context, AstNode *node);
 void compilation_log_emit_type(Context *context, Type *type);
 void compilation_log_emit_type_body(Context *context, Type *type);
