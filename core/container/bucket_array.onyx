@@ -9,9 +9,9 @@ Bucket_Array :: struct (T: type_expr) {
     allocator: Allocator;
     elements_per_bucket: i32;
     count: i32;
-    buckets: [..] Bucket(T);
+    buckets: [..] Bucket;
 
-    Bucket :: struct (T: type_expr) {
+    Bucket :: struct {
         count: i32;
         data: [&] T;
     }
@@ -191,7 +191,7 @@ as_iter :: (b: &Bucket_Array($T)) -> Iterator(T) {
 }
 
 #local
-alloc_bucket :: (b: &Bucket_Array($T)) -> Bucket_Array.Bucket(T) {
+alloc_bucket :: (b: &Bucket_Array($T)) -> Bucket_Array(T).Bucket {
     data := raw_alloc(b.allocator, sizeof T * b.elements_per_bucket);
     return .{ 0, data };
 }

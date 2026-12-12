@@ -582,6 +582,33 @@ void scope_clear(Scope* scope) {
     if (scope->symbols.hashes) bh_imap_clear(&scope->symbols);
 }
 
+static void reparent_poly_type_scope(AstNode *value, Scope *parent) {
+    if (!value || !parent) return;
+
+    Scope **slot = NULL;
+    if (value->kind == Ast_Kind_Struct_Type) slot = &((AstStructType *) value)->scope;
+    else if (value->kind == Ast_Kind_Union_Type) slot = &((AstUnionType *) value)->scope;
+    else if (value->kind == Ast_Kind_Enum_Type) slot = &((AstEnumType *) value)->scope;
+    else if (value->kind == Ast_Kind_Distinct_Type) slot = &((AstDistinctType *) value)->scope;
+    else if (value->kind == Ast_Kind_Poly_Struct_Type) slot = &((AstPolyStructType *) value)->scope;
+    else if (value->kind == Ast_Kind_Poly_Union_Type) slot = &((AstPolyUnionType *) value)->scope;
+    if (slot && *slot) (*slot)->parent = parent;
+}
+
+void introduce_deferred_poly_bindings(Context *context, bh_arr(AstNode *) nodes, Scope *scope, Package *package) {
+    if (!scope) return;
+
+    bh_arr_each(AstNode *, node, nodes) {
+        if ((*node)->kind != Ast_Kind_Binding) continue;
+        AstNode *value = ((AstBinding *) *node)->node;
+        if (value && value->kind != Ast_Kind_Poly_Struct_Type && value->kind != Ast_Kind_Poly_Union_Type)
+            reparent_poly_type_scope(value, scope);
+        if (value && value->entity == NULL)
+            add_entities_for_node(&context->entities, NULL, value, scope, package);
+        add_entities_for_node(&context->entities, NULL, *node, scope, package);
+    }
+}
+
 // Polymorphic procedures are in their own file to clean up this file.
 #include "polymorph.h"
 

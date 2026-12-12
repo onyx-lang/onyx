@@ -5715,6 +5715,7 @@ CHECK_FUNC(type, AstType** ptype) {
 
         case Ast_Kind_Poly_Struct_Type: {
             AstPolyStructType* pst_node = (AstPolyStructType *) type;
+            flush_poly_captured_entities(context, &pst_node->poly_body_entities, &pst_node->deferred_bindings);
             assert(pst_node->scope);
 
             if (type == context->builtins.array_type) {
@@ -5726,6 +5727,7 @@ CHECK_FUNC(type, AstType** ptype) {
 
         case Ast_Kind_Poly_Union_Type: {
             AstPolyUnionType* put_node = (AstPolyUnionType *) type;
+            flush_poly_captured_entities(context, &put_node->poly_body_entities, &put_node->deferred_bindings);
             assert(put_node->scope);
             break;
         }

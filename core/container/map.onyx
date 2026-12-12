@@ -17,13 +17,13 @@ Map :: struct (Key_Type: type_expr, Value_Type: type_expr) where ValidKey(Key_Ty
     allocator : Allocator;
 
     hashes  : [] i32;
-    entries : [..] Entry(Key_Type, Value_Type);
+    entries : [..] Entry;
 
-    Entry :: struct (K: type_expr, V: type_expr) {
+    Entry :: struct {
         next  : i32;
         hash  : u32;
-        key   : K;
-        value : V;
+        key   : Key_Type;
+        value : Value_Type;
     }
 }
 

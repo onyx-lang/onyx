@@ -1428,7 +1428,55 @@ char* build_poly_struct_name(Context *context, char *name, Type* type) {
     return bh_aprintf(context->gp_alloc, "%s", name_buf);
 }
 
+static void set_bound_type_name(AstNode *node, char *name) {
+    if (!node || !name) return;
+
+    if (node->kind == Ast_Kind_Struct_Type) {
+        AstStructType *s = (AstStructType *) node;
+        s->name = name;
+        if (s->pending_type) s->pending_type->Struct.name = name;
+        if (s->stcache) s->stcache->Struct.name = name;
+    } else if (node->kind == Ast_Kind_Union_Type) {
+        AstUnionType *u = (AstUnionType *) node;
+        u->name = name;
+        if (u->pending_type) u->pending_type->Union.name = name;
+        if (u->utcache) u->utcache->Union.name = name;
+    }
+}
+
+// A nested struct keeps the concrete type in its name: Map([] u8, i32).Entry.
+static void name_concrete_type_bindings(Context *context, Scope *scope, char *parent_name) {
+    if (!context || !scope || !parent_name) return;
+
+    i32 n = scope_symbol_count(scope);
+    fori (i, 0, n) {
+        u32 atom = scope_symbol_atom_at(scope, i);
+        if (!atom) continue;
+
+        AstNode *node = strip_aliases(scope_symbol_at(scope, i));
+        if (!node) continue;
+        if (node->kind != Ast_Kind_Struct_Type && node->kind != Ast_Kind_Union_Type) continue;
+
+        char *name = bh_aprintf(context->ast_alloc, "%s.%s", parent_name, atom_name(context, atom));
+        set_bound_type_name(node, name);
+    }
+}
+
+static void instantiate_poly_type_bindings(Context *context, bh_arr(AstNode *) deferred, Scope *scope) {
+    if (!deferred || bh_arr_length(deferred) == 0 || !scope) return;
+
+    bh_arr(AstNode *) cloned = NULL;
+    bh_arr_new(context->gp_alloc, cloned, 4);
+    bh_arr(AstNode *) old_captured = context->cloner.captured_entities;
+    context->cloner.captured_entities = cloned;
+    clone_deferred_poly_bindings(context, &cloned, deferred);
+    context->cloner.captured_entities = old_captured;
+    introduce_deferred_poly_bindings(context, cloned, scope, NULL);
+}
+
 Type* polymorphic_struct_lookup(Context *context, AstPolyStructType* ps_type, bh_arr(AstPolySolution) slns, OnyxFilePos pos, b32 error_if_failed) {
+    flush_poly_captured_entities(context, &ps_type->poly_body_entities, &ps_type->deferred_bindings);
+
     if (ps_type->scope == NULL) {
         return NULL;
     }
@@ -1475,6 +1523,7 @@ Type* polymorphic_struct_lookup(Context *context, AstPolyStructType* ps_type, bh
         
         if (cs_type->Struct.poly_sln == NULL) cs_type->Struct.poly_sln = bh_arr_copy(context->gp_alloc, slns);
         if (cs_type->Struct.name == NULL)     cs_type->Struct.name = build_poly_struct_name(context, ps_type->name, cs_type);
+        name_concrete_type_bindings(context, concrete_struct->scope, cs_type->Struct.name);
         if (first_construction) compilation_log_emit_type(context, cs_type);
 
         return cs_type;
@@ -1488,6 +1537,7 @@ Type* polymorphic_struct_lookup(Context *context, AstPolyStructType* ps_type, bh
     concrete_struct->scope = scope_create(context, sln_scope, ps_type->token->pos);
     concrete_struct->polymorphic_error_loc = pos;
     BH_MASK_SET(concrete_struct->flags, !error_if_failed, Ast_Flag_Header_Check_No_Error);
+    instantiate_poly_type_bindings(context, ps_type->deferred_bindings, concrete_struct->scope);
 
 
     i64 arg_count = bh_arr_length(ps_type->poly_params);
@@ -1505,6 +1555,8 @@ Type* polymorphic_struct_lookup(Context *context, AstPolyStructType* ps_type, bh
 }
 
 Type* polymorphic_union_lookup(Context *context, AstPolyUnionType* pu_type, bh_arr(AstPolySolution) slns, OnyxFilePos pos, b32 error_if_failed) {
+    flush_poly_captured_entities(context, &pu_type->poly_body_entities, &pu_type->deferred_bindings);
+
     if (pu_type->scope == NULL) {
         return NULL;
     }
@@ -1551,6 +1603,7 @@ Type* polymorphic_union_lookup(Context *context, AstPolyUnionType* pu_type, bh_a
         
         if (cu_type->Union.poly_sln == NULL) cu_type->Union.poly_sln = bh_arr_copy(context->gp_alloc, slns);
         cu_type->Union.name = build_poly_struct_name(context, pu_type->name, cu_type);
+        name_concrete_type_bindings(context, concrete_union->scope, cu_type->Union.name);
         if (first_construction) compilation_log_emit_type(context, cu_type);
 
         return cu_type;
@@ -1564,6 +1617,7 @@ Type* polymorphic_union_lookup(Context *context, AstPolyUnionType* pu_type, bh_a
     concrete_union->scope = scope_create(context, sln_scope, pu_type->token->pos);
     concrete_union->polymorphic_error_loc = pos;
     BH_MASK_SET(concrete_union->flags, !error_if_failed, Ast_Flag_Header_Check_No_Error);
+    instantiate_poly_type_bindings(context, pu_type->deferred_bindings, concrete_union->scope);
 
     i64 arg_count = bh_arr_length(pu_type->poly_params);
     bh_arr_new(context->gp_alloc, concrete_union->polymorphic_argument_types, arg_count);

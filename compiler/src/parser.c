@@ -114,16 +114,27 @@ void submit_entity_in_scope(OnyxParser* parser, AstNode* node, Scope* scope, Pac
 // While a polymorphic procedure body is parsed, ENTITY_SUBMIT lands here
 // instead of the global heap. check_polyproc submits the entities that are
 // not cloned for each instantiation.
+static void begin_entity_capture(OnyxParser *parser, bh_arr(Entity *) *slot) {
+    if (!slot) return;
+    if (*slot == NULL)
+        bh_arr_new(parser->context->gp_alloc, *slot, 8);
+    bh_arr_push(parser->alternate_entity_placement_stack, slot);
+}
+
+static void end_entity_capture(OnyxParser *parser, bh_arr(Entity *) *slot) {
+    if (!slot || bh_arr_length(parser->alternate_entity_placement_stack) == 0) return;
+    if (bh_arr_last(parser->alternate_entity_placement_stack) != slot) return;
+    bh_arr_pop(parser->alternate_entity_placement_stack);
+}
+
 static void begin_poly_body_capture(OnyxParser *parser, AstFunction *fn) {
     if (!fn || fn->kind != Ast_Kind_Polymorphic_Proc) return;
-    if (fn->poly_body_entities == NULL)
-        bh_arr_new(parser->context->gp_alloc, fn->poly_body_entities, 8);
-    bh_arr_push(parser->alternate_entity_placement_stack, &fn->poly_body_entities);
+    begin_entity_capture(parser, &fn->poly_body_entities);
 }
 
 static void end_poly_body_capture(OnyxParser *parser, AstFunction *fn) {
     if (!fn || fn->kind != Ast_Kind_Polymorphic_Proc) return;
-    bh_arr_pop(parser->alternate_entity_placement_stack);
+    end_entity_capture(parser, &fn->poly_body_entities);
 }
 
 // Parsing Utilities
@@ -3117,13 +3128,17 @@ static AstStructType* parse_struct(OnyxParser* parser) {
     expect_token(parser, '{');
 
     parser->current_scope = scope_symbols_in_structures_should_be_bound_to;
+    if (poly_struct) begin_entity_capture(parser, &poly_struct->poly_body_entities);
 
     b32 member_is_used = 0;
     bh_arr(OnyxToken *) member_list_temp = NULL;
     bh_arr_new(parser->context->gp_alloc, member_list_temp, 4);
 
     while (!consume_token_if_next(parser, '}')) {
-        if (parser->hit_unexpected_token) return s_node;
+        if (parser->hit_unexpected_token) {
+            if (poly_struct) end_entity_capture(parser, &poly_struct->poly_body_entities);
+            return s_node;
+        }
 
         if (parse_possible_tag(parser)) {
             consume_token_if_next(parser, ';');
@@ -3167,7 +3182,10 @@ static AstStructType* parse_struct(OnyxParser* parser) {
 
         bh_arr_clear(member_list_temp);
         while (!consume_token_if_next(parser, ':')) {
-            if (parser->hit_unexpected_token) return NULL;
+            if (parser->hit_unexpected_token) {
+                if (poly_struct) end_entity_capture(parser, &poly_struct->poly_body_entities);
+                return NULL;
+            }
             if (parser->curr->type == Token_Type_Doc_Comment) {
                 consume_token(parser);
                 continue;
@@ -3219,6 +3237,7 @@ static AstStructType* parse_struct(OnyxParser* parser) {
         }
     }
 
+    if (poly_struct) end_entity_capture(parser, &poly_struct->poly_body_entities);
     parser->current_scope = scope_to_restore_parser_to;
     parser->injection_point = old_injection_point;
 
@@ -3298,8 +3317,12 @@ static AstUnionType* parse_union(OnyxParser* parser) {
     bh_arr_new(parser->context->gp_alloc, u_node->variants, 4);
 
     expect_token(parser, '{');
+    if (poly_union) begin_entity_capture(parser, &poly_union->poly_body_entities);
     while (!consume_token_if_next(parser, '}')) {
-        if (parser->hit_unexpected_token) return u_node;
+        if (parser->hit_unexpected_token) {
+            if (poly_union) end_entity_capture(parser, &poly_union->poly_body_entities);
+            return u_node;
+        }
 
         parse_possible_tag(parser);
 
@@ -3341,6 +3364,7 @@ static AstUnionType* parse_union(OnyxParser* parser) {
         }
     }
 
+    if (poly_union) end_entity_capture(parser, &poly_union->poly_body_entities);
     parser->current_scope = scope_to_restore_parser_to;
     parser->injection_point = old_injection_point;
 

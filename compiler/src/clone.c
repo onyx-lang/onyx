@@ -9,14 +9,22 @@ static inline b32 should_clone(Context *context, AstNode* node) {
     // A binding value inside a polymorphic procedure is normally shared
     // (an alias, a symbol, a global). Each instantiation needs its own copy
     // so symbol resolution does not rewrite the template.
-    if (context->cloner.cloning_deferred_poly_entity
-        && node->kind != Ast_Kind_Package
-        && node->kind != Ast_Kind_Basic_Type
-        && node->kind != Ast_Kind_Enum_Type
-        && node->kind != Ast_Kind_Enum_Value
-        && node->kind != Ast_Kind_Overloaded_Function
-        && node->kind != Ast_Kind_Directive_This_Package) {
-        return 1;
+    if (context->cloner.cloning_deferred_poly_entity) {
+        // A nested reference to a polymorphic type, such as Optional in `? T`,
+        // stays shared. Only the binding's own type is copied.
+        b32 root = context->cloner.clone_root_poly_type;
+        context->cloner.clone_root_poly_type = 0;
+        if ((node->kind == Ast_Kind_Poly_Struct_Type || node->kind == Ast_Kind_Poly_Union_Type) && !root)
+            return 0;
+
+        if (node->kind != Ast_Kind_Package
+            && node->kind != Ast_Kind_Basic_Type
+            && node->kind != Ast_Kind_Enum_Type
+            && node->kind != Ast_Kind_Enum_Value
+            && node->kind != Ast_Kind_Overloaded_Function
+            && node->kind != Ast_Kind_Directive_This_Package) {
+            return 1;
+        }
     }
 
     if (context->cloner.dont_copy_structs) {
@@ -193,8 +201,6 @@ AstNode* ast_clone(Context *context, void* n) {
 
     nn->flags &= ~(Ast_Flag_Has_Been_Checked | Ast_Flag_Has_Been_Symres);
     nn->compilation_symbol_id = 0;
-    if (context->cloner.cloning_deferred_poly_entity || (node->flags & Ast_Flag_Deferred_Poly_Entity))
-        nn->entity = NULL;
 
     switch ((u16) node->kind) {
         case Ast_Kind_Binary_Op:
@@ -436,6 +442,22 @@ AstNode* ast_clone(Context *context, void* n) {
             break;
         }
 
+        case Ast_Kind_Poly_Struct_Type:
+        case Ast_Kind_Poly_Union_Type:
+            if (context->cloner.cloning_deferred_poly_entity) {
+                AstPolyStructType *src = (AstPolyStructType *) node;
+                AstPolyStructType *poly = (AstPolyStructType *) nn;
+                poly->concrete_structs = NULL;
+                poly->poly_body_entities = NULL;
+                poly->deferred_bindings = NULL;
+                if (src->scope) {
+                    OnyxFilePos pos = { 0 };
+                    if (src->token) pos = src->token->pos;
+                    poly->scope = scope_create(context, src->scope->parent, pos);
+                }
+            }
+            break;
+
         case Ast_Kind_Union_Type: {
             AstUnionType* du = (AstUnionType *) nn;
             AstUnionType* su = (AstUnionType *) node;
@@ -517,7 +539,9 @@ AstNode* ast_clone(Context *context, void* n) {
             C(AstTyped, type_node);
             if (node->flags & Ast_Flag_Deferred_Poly_Entity) {
                 context->cloner.cloning_deferred_poly_entity = 1;
+                context->cloner.clone_root_poly_type = 1;
                 ((AstBinding *) nn)->node = ast_clone(context, ((AstBinding *) node)->node);
+                context->cloner.clone_root_poly_type = 0;
                 context->cloner.cloning_deferred_poly_entity = 0;
             } else {
                 C(AstBinding, node);
@@ -577,8 +601,6 @@ AstNode* ast_clone(Context *context, void* n) {
             assert(df->scope == NULL);
 
             df->poly_body_entities = NULL;
-            df->entity_header = NULL;
-            df->entity_body = NULL;
             df->nodes_that_need_entities_after_clone = NULL;
             bh_arr_new(context->gp_alloc, df->nodes_that_need_entities_after_clone, 1);
 
@@ -889,23 +911,11 @@ static void uniquify_poly_bound_node(Context *context, AstNode *node) {
 
     if (node->kind == Ast_Kind_Macro) {
         uniquify_poly_bound_node(context, (AstNode *) ((AstMacro *) node)->body);
-        return;
-    }
-
-    if (node->kind == Ast_Kind_Struct_Type
-        || node->kind == Ast_Kind_Poly_Struct_Type
-        || node->kind == Ast_Kind_Union_Type
-        || node->kind == Ast_Kind_Poly_Union_Type
-        || node->kind == Ast_Kind_Enum_Type
-        || node->kind == Ast_Kind_Distinct_Type) {
-        AstStructType *type = (AstStructType *) node;
-        if (type->name)
-            type->name = bh_aprintf(context->ast_alloc, "%s..%d", type->name, id);
     }
 }
 
-void clone_deferred_poly_entities(Context *context, bh_arr(AstNode *) *dest, AstFunction *source) {
-    if (!dest || !source || !source->nodes_that_need_entities_after_clone) return;
+void clone_deferred_poly_bindings(Context *context, bh_arr(AstNode *) *dest, bh_arr(AstNode *) source) {
+    if (!dest || !source) return;
 
     // captured_entities is this list. Cloning a nested procedure pushes onto
     // it and may reallocate, so the caller's pointer is only fresh before
@@ -914,7 +924,7 @@ void clone_deferred_poly_entities(Context *context, bh_arr(AstNode *) *dest, Ast
     if (!list) list = *dest;
     if (!list) return;
 
-    bh_arr_each(AstNode *, pn, source->nodes_that_need_entities_after_clone) {
+    bh_arr_each(AstNode *, pn, source) {
         if (((*pn)->flags & Ast_Flag_Deferred_Poly_Entity) == 0) continue;
 
         list = context->cloner.captured_entities ? context->cloner.captured_entities : list;
@@ -936,4 +946,9 @@ void clone_deferred_poly_entities(Context *context, bh_arr(AstNode *) *dest, Ast
         if (cloned->kind == Ast_Kind_Binding)
             uniquify_poly_bound_node(context, ((AstBinding *) cloned)->node);
     }
+}
+
+void clone_deferred_poly_entities(Context *context, bh_arr(AstNode *) *dest, AstFunction *source) {
+    if (!source) return;
+    clone_deferred_poly_bindings(context, dest, source->nodes_that_need_entities_after_clone);
 }
