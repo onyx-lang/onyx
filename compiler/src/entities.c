@@ -870,3 +870,45 @@ void add_entities_for_node(EntityHeap *entities, bh_arr(Entity *) *target_arr, A
 
     node->entity = entity;
 }
+
+// Every entity payload is a pointer to an AST node, stored in the same union slot.
+static AstNode *entity_node(Entity *ent) {
+    return (AstNode *) ent->binding;
+}
+
+// Bindings captured in a polymorphic body are cloned per instantiation.
+// Macros and everything else are submitted once. Procedures are left for the body clone.
+void flush_poly_proc_captured_entities(Context *context, AstFunction *pp) {
+    if (!pp || !pp->poly_body_entities) return;
+
+    bh_arr(Entity *) captured = pp->poly_body_entities;
+    pp->poly_body_entities = NULL;
+
+    bh_arr_each(Entity *, pent, captured) {
+        Entity *ent = *pent;
+        if (ent->type != Entity_Type_Binding || !ent->binding || !ent->binding->node) continue;
+        if (ent->binding->node->kind == Ast_Kind_Macro) continue;
+
+        if (ent->binding->node->kind == Ast_Kind_Polymorphic_Proc)
+            flush_poly_proc_captured_entities(context, (AstFunction *) ent->binding->node);
+
+        ent->binding->flags |= Ast_Flag_Deferred_Poly_Entity;
+        ent->binding->node->flags |= Ast_Flag_Deferred_Poly_Entity;
+        ent->binding->entity = NULL;
+        ent->binding->node->entity = NULL;
+
+        if (pp->nodes_that_need_entities_after_clone == NULL)
+            bh_arr_new(context->gp_alloc, pp->nodes_that_need_entities_after_clone, 4);
+        bh_arr_push(pp->nodes_that_need_entities_after_clone, (AstNode *) ent->binding);
+    }
+
+    bh_arr_each(Entity *, pent, captured) {
+        AstNode *node = entity_node(*pent);
+        if (!node) continue;
+        if (node->flags & Ast_Flag_Deferred_Poly_Entity) continue;
+        if (node->kind == Ast_Kind_Function || node->kind == Ast_Kind_Polymorphic_Proc) continue;
+        entity_heap_insert_existing(&context->entities, *pent);
+    }
+
+    bh_arr_free(captured);
+}

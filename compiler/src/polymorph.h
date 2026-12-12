@@ -143,6 +143,7 @@ static AstSolidifiedFunction generate_solidified_function(
     bh_arr(AstPolySolution) slns,
     OnyxToken* tkn,
     b32 header_only) {
+    flush_poly_proc_captured_entities(context, pp);
 
     AstSolidifiedFunction solidified_func;
     solidified_func.func_header_entity = NULL;
@@ -1023,6 +1024,7 @@ AstFunction* polymorphic_proc_lookup(Context *context, AstFunction* pp, PolyProc
 }
 
 AstFunction* polymorphic_proc_solidify(Context *context, AstFunction* pp, bh_arr(AstPolySolution) slns, OnyxToken* tkn) {
+    flush_poly_proc_captured_entities(context, pp);
     ensure_polyproc_cache_is_created(context, pp);
 
     // NOTE: Check if a version of this polyproc has already been created.

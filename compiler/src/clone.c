@@ -2,8 +2,22 @@
 #include "parser.h"
 #include "utils.h"
 
+
 static inline b32 should_clone(Context *context, AstNode* node) {
     if (node->flags & Ast_Flag_No_Clone) return 0;
+
+    // A binding value inside a polymorphic procedure is normally shared
+    // (an alias, a symbol, a global). Each instantiation needs its own copy
+    // so symbol resolution does not rewrite the template.
+    if (context->cloner.cloning_deferred_poly_entity
+        && node->kind != Ast_Kind_Package
+        && node->kind != Ast_Kind_Basic_Type
+        && node->kind != Ast_Kind_Enum_Type
+        && node->kind != Ast_Kind_Enum_Value
+        && node->kind != Ast_Kind_Overloaded_Function
+        && node->kind != Ast_Kind_Directive_This_Package) {
+        return 1;
+    }
 
     if (context->cloner.dont_copy_structs) {
         if (node->kind == Ast_Kind_Struct_Type) return 0;
@@ -46,7 +60,10 @@ static inline i32 ast_kind_to_size(AstNode* node) {
         case Ast_Kind_Block: return sizeof(AstBlock);
         case Ast_Kind_Local: return sizeof(AstLocal);
         case Ast_Kind_Global: return sizeof(AstGlobal);
-        case Ast_Kind_Symbol: return sizeof(AstNode);
+        case Ast_Kind_Symbol: return sizeof(AstTyped);
+        case Ast_Kind_Alias: return sizeof(AstAlias);
+        case Ast_Kind_Macro: return sizeof(AstMacro);
+        case Ast_Kind_Poly_Union_Type: return sizeof(AstPolyUnionType);
         case Ast_Kind_Unary_Op: return sizeof(AstUnaryOp);
         case Ast_Kind_Binary_Op: return sizeof(AstBinaryOp);
         case Ast_Kind_Type_Start: return 0;
@@ -155,7 +172,7 @@ AstNode* ast_clone_list(Context *context, void* n) {
     ent->entity = NULL; \
     bh_arr_push(context->cloner.captured_entities, (AstNode *) ent); \
     } while (0);
-    
+
 
 #define C(nt, mname) ((nt *) nn)->mname = (void *) ast_clone(context, ((nt *) node)->mname);
 
@@ -169,13 +186,15 @@ AstNode* ast_clone(Context *context, void* n) {
     context->cloner.clone_depth++;
 
     i32 node_size = ast_kind_to_size(node);
-    // bh_printf("Cloning %s with size %d\n", onyx_ast_node_kind_string(node->kind), node_size);
+    assert(node_size > 0);
 
     AstNode* nn = onyx_ast_node_new(context->ast_alloc, node_size, node->kind);
     memmove(nn, node, node_size);
 
     nn->flags &= ~(Ast_Flag_Has_Been_Checked | Ast_Flag_Has_Been_Symres);
     nn->compilation_symbol_id = 0;
+    if (context->cloner.cloning_deferred_poly_entity || (node->flags & Ast_Flag_Deferred_Poly_Entity))
+        nn->entity = NULL;
 
     switch ((u16) node->kind) {
         case Ast_Kind_Binary_Op:
@@ -390,7 +409,7 @@ AstNode* ast_clone(Context *context, void* n) {
             bh_arr_each(AstTyped *, tag, ss->meta_tags) {
                 bh_arr_push(ds->meta_tags, (AstTyped *) ast_clone(context, *tag));
             }
-            
+
             if (ss->constraints.constraints) {
                 memset(&ds->constraints, 0, sizeof(ConstraintContext));
                 bh_arr_new(context->gp_alloc, ds->constraints.constraints, bh_arr_length(ss->constraints.constraints));
@@ -404,6 +423,16 @@ AstNode* ast_clone(Context *context, void* n) {
             ds->poly_type = NULL;
             ds->poly_owner = NULL;
             ds->compilation_tags_emitted = 0;
+            if (context->cloner.cloning_deferred_poly_entity) {
+                ds->entity_defaults = NULL;
+                ds->entity_type = NULL;
+            }
+
+            if (context->cloner.cloning_deferred_poly_entity && ss->scope) {
+                OnyxFilePos pos = { 0 };
+                if (ss->token) pos = ss->token->pos;
+                ds->scope = scope_create(context, ss->scope->parent, pos);
+            }
             break;
         }
 
@@ -431,7 +460,7 @@ AstNode* ast_clone(Context *context, void* n) {
             bh_arr_each(AstTyped *, tag, su->meta_tags) {
                 bh_arr_push(du->meta_tags, (AstTyped *) ast_clone(context, *tag));
             }
-            
+
             if (su->constraints.constraints) {
                 memset(&du->constraints, 0, sizeof(ConstraintContext));
                 bh_arr_new(context->gp_alloc, du->constraints.constraints, bh_arr_length(su->constraints.constraints));
@@ -484,10 +513,30 @@ AstNode* ast_clone(Context *context, void* n) {
             }
             break;
 
-        case Ast_Kind_Binding:
-            bh_printf("Cloning binding: %b\n", node->token->text, node->token->length);
+        case Ast_Kind_Binding: {
             C(AstTyped, type_node);
-            C(AstBinding, node);
+            if (node->flags & Ast_Flag_Deferred_Poly_Entity) {
+                context->cloner.cloning_deferred_poly_entity = 1;
+                ((AstBinding *) nn)->node = ast_clone(context, ((AstBinding *) node)->node);
+                context->cloner.cloning_deferred_poly_entity = 0;
+            } else {
+                C(AstBinding, node);
+            }
+            break;
+        }
+
+        case Ast_Kind_Alias:
+            C(AstAlias, alias);
+            break;
+
+        case Ast_Kind_Global:
+            C(AstTyped, type_node);
+            C(AstGlobal, foreign.module_name);
+            C(AstGlobal, foreign.import_name);
+            break;
+
+        case Ast_Kind_Macro:
+            C(AstMacro, body);
             break;
 
         case Ast_Kind_Function:
@@ -511,7 +560,7 @@ AstNode* ast_clone(Context *context, void* n) {
                 // the inner function does not capture anything, and is not polymorphic.
                 // Therefore, it should be treated as a normal function and not cloned
                 // inside of this function.
-                // 
+                //
                 // If the inner function does not have a scope, that means that it is
                 // either polymorphic and/or it has captures. In either case, we have
                 // to clone the function internally below.
@@ -527,6 +576,9 @@ AstNode* ast_clone(Context *context, void* n) {
             if (sf->is_foreign || sf->is_object_link) return node;
             assert(df->scope == NULL);
 
+            df->poly_body_entities = NULL;
+            df->entity_header = NULL;
+            df->entity_body = NULL;
             df->nodes_that_need_entities_after_clone = NULL;
             bh_arr_new(context->gp_alloc, df->nodes_that_need_entities_after_clone, 1);
 
@@ -536,6 +588,8 @@ AstNode* ast_clone(Context *context, void* n) {
             df->return_type = (AstType *) ast_clone(context, sf->return_type);
             df->body = (AstBlock *) ast_clone(context, sf->body);
             df->captures = (AstCaptureBlock *) ast_clone(context, sf->captures);
+
+            clone_deferred_poly_entities(context, &df->nodes_that_need_entities_after_clone, sf);
 
             df->nodes_that_need_entities_after_clone = context->cloner.captured_entities;
             context->cloner.captured_entities = old_captured_entities;
@@ -581,7 +635,7 @@ AstNode* ast_clone(Context *context, void* n) {
                 bh_arr_new(context->ast_alloc, df->tags, bh_arr_length(sf->tags));
                 bh_arr_each(AstTyped *, pexpr, sf->tags) {
                     bh_arr_push(df->tags, (AstTyped *) ast_clone(context, (AstNode *) *pexpr));
-                }    
+                }
             }
 
             if (df->kind == Ast_Kind_Polymorphic_Proc) {
@@ -756,6 +810,10 @@ AstFunction* clone_function_header(Context *context, AstFunction* func) {
     memmove(new_func, func, sizeof(AstFunction));
     new_func->compilation_symbol_id = 0;
     new_func->compilation_tags_emitted = 0;
+    new_func->entity = NULL;
+    new_func->entity_header = NULL;
+    new_func->entity_body = NULL;
+    new_func->poly_body_entities = NULL;
     assert(new_func->scope == NULL);
 
     convert_polyproc_to_function(new_func);
@@ -802,7 +860,80 @@ void clone_function_body(Context *context, AstFunction* dest, AstFunction* sourc
     context->cloner.captured_entities = dest->nodes_that_need_entities_after_clone;
 
     dest->body = (AstBlock *) ast_clone(context, source->body);
-    
+    clone_deferred_poly_entities(context, &dest->nodes_that_need_entities_after_clone, source);
+
     dest->nodes_that_need_entities_after_clone = context->cloner.captured_entities;
     context->cloner.captured_entities = NULL;
+}
+
+static void uniquify_poly_bound_node(Context *context, AstNode *node) {
+    if (!node) return;
+
+    u32 id = ++context->cloner.poly_clone_id;
+    if (node->kind == Ast_Kind_Function || node->kind == Ast_Kind_Polymorphic_Proc) {
+        AstFunction *fn = (AstFunction *) node;
+        char *base = fn->assembly_name ? fn->assembly_name : fn->name;
+        if (base) {
+            fn->assembly_name = bh_aprintf(context->ast_alloc, "%s..%d", base, id);
+            fn->name = fn->assembly_name;
+        }
+        return;
+    }
+
+    if (node->kind == Ast_Kind_Global) {
+        AstGlobal *global = (AstGlobal *) node;
+        if (global->name)
+            global->name = bh_aprintf(context->ast_alloc, "%s..%d", global->name, id);
+        return;
+    }
+
+    if (node->kind == Ast_Kind_Macro) {
+        uniquify_poly_bound_node(context, (AstNode *) ((AstMacro *) node)->body);
+        return;
+    }
+
+    if (node->kind == Ast_Kind_Struct_Type
+        || node->kind == Ast_Kind_Poly_Struct_Type
+        || node->kind == Ast_Kind_Union_Type
+        || node->kind == Ast_Kind_Poly_Union_Type
+        || node->kind == Ast_Kind_Enum_Type
+        || node->kind == Ast_Kind_Distinct_Type) {
+        AstStructType *type = (AstStructType *) node;
+        if (type->name)
+            type->name = bh_aprintf(context->ast_alloc, "%s..%d", type->name, id);
+    }
+}
+
+void clone_deferred_poly_entities(Context *context, bh_arr(AstNode *) *dest, AstFunction *source) {
+    if (!dest || !source || !source->nodes_that_need_entities_after_clone) return;
+
+    // captured_entities is this list. Cloning a nested procedure pushes onto
+    // it and may reallocate, so the caller's pointer is only fresh before
+    // the first clone.
+    bh_arr(AstNode *) list = context->cloner.captured_entities;
+    if (!list) list = *dest;
+    if (!list) return;
+
+    bh_arr_each(AstNode *, pn, source->nodes_that_need_entities_after_clone) {
+        if (((*pn)->flags & Ast_Flag_Deferred_Poly_Entity) == 0) continue;
+
+        list = context->cloner.captured_entities ? context->cloner.captured_entities : list;
+        i32 before = bh_arr_length(list);
+        AstNode *cloned = ast_clone(context, *pn);
+        list = context->cloner.captured_entities ? context->cloner.captured_entities : list;
+
+        b32 captured = 0;
+        fori (i, before, bh_arr_length(list)) {
+            if (list[i] == cloned) captured = 1;
+        }
+        if (!captured)
+            bh_arr_push(list, cloned);
+
+        *dest = list;
+        if (context->cloner.captured_entities)
+            context->cloner.captured_entities = list;
+
+        if (cloned->kind == Ast_Kind_Binding)
+            uniquify_poly_bound_node(context, ((AstBinding *) cloned)->node);
+    }
 }

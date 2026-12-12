@@ -111,6 +111,21 @@ void submit_entity_in_scope(OnyxParser* parser, AstNode* node, Scope* scope, Pac
     // if (package) package->submitted_live_entity = 1;
 }
 
+// While a polymorphic procedure body is parsed, ENTITY_SUBMIT lands here
+// instead of the global heap. check_polyproc submits the entities that are
+// not cloned for each instantiation.
+static void begin_poly_body_capture(OnyxParser *parser, AstFunction *fn) {
+    if (!fn || fn->kind != Ast_Kind_Polymorphic_Proc) return;
+    if (fn->poly_body_entities == NULL)
+        bh_arr_new(parser->context->gp_alloc, fn->poly_body_entities, 8);
+    bh_arr_push(parser->alternate_entity_placement_stack, &fn->poly_body_entities);
+}
+
+static void end_poly_body_capture(OnyxParser *parser, AstFunction *fn) {
+    if (!fn || fn->kind != Ast_Kind_Polymorphic_Proc) return;
+    bh_arr_pop(parser->alternate_entity_placement_stack);
+}
+
 // Parsing Utilities
 static void consume_token(OnyxParser* parser);
 static OnyxToken* expect_token(OnyxParser* parser, TokenType token_type);
@@ -3787,6 +3802,7 @@ static AstFunction* parse_function_definition(OnyxParser* parser, OnyxToken* tok
         func_def->return_type = (AstType *) &parser->context->basic_types.type_auto_return;
         finish_function_poly_params(parser, func_def, polymorphic_vars, prev_poly_params);
 
+        begin_poly_body_capture(parser, func_def);
         if (parser->curr->type == '{') {
             func_def->body = parse_block(parser, 1, name);
 
@@ -3808,6 +3824,7 @@ static AstFunction* parse_function_definition(OnyxParser* parser, OnyxToken* tok
 
             func_def->body = body_block;
         }
+        end_poly_body_capture(parser, func_def);
 
         goto function_defined;
     }
@@ -3873,7 +3890,9 @@ static AstFunction* parse_function_definition(OnyxParser* parser, OnyxToken* tok
         }
     }
 
+    begin_poly_body_capture(parser, func_def);
     func_def->body = parse_block(parser, 1, name);
+    end_poly_body_capture(parser, func_def);
 
     // :LinearTokenDependent
     func_def->closing_brace = peek_token(-1);
@@ -4055,6 +4074,7 @@ static b32 parse_possible_quick_function_definition(OnyxParser* parser, AstTyped
     AstBlock* body_block;
     AstType*  return_type;
     bh_arr_push(parser->current_function_stack, poly_proc);
+    begin_poly_body_capture(parser, poly_proc);
 
     if (parser->curr->type == '{') {
         char* name = NULL;
@@ -4069,6 +4089,7 @@ static b32 parse_possible_quick_function_definition(OnyxParser* parser, AstTyped
     } else {
         AstTyped* body = parse_expression(parser, 0);
         if (body == NULL) {
+            end_poly_body_capture(parser, poly_proc);
             ONYX_ERROR(parser->curr->pos, Error_Critical, "Expected an expression here.");
             parser->hit_unexpected_token = 1;
             return 0;
@@ -4091,6 +4112,8 @@ static b32 parse_possible_quick_function_definition(OnyxParser* parser, AstTyped
         return_type_of->expr = body;
         return_type = (AstType *) return_type_of;
     }
+
+    end_poly_body_capture(parser, poly_proc);
 
     poly_proc->token = proc_token;
     poly_proc->body = body_block;

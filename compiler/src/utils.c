@@ -1377,6 +1377,9 @@ void expand_macro(Context *context, AstCall** pcall, AstFunction* template) {
     bh_arr_new(context->gp_alloc, nodes_that_need_entities, 4);
 
     AstBlock* expansion = (AstBlock *) ast_clone_with_captured_entities(context, template->body, &nodes_that_need_entities);
+    context->cloner.captured_entities = nodes_that_need_entities;
+    clone_deferred_poly_entities(context, &nodes_that_need_entities, template);
+    context->cloner.captured_entities = NULL;
     expansion->rules = Block_Rule_Macro;
     expansion->scope = NULL;
     expansion->next = call->next;
@@ -1503,8 +1506,24 @@ void expand_macro(Context *context, AstCall** pcall, AstFunction* template) {
                     scope = scope_create(context, scope, static_if->token->pos);
                     scope_include(context, scope, template->poly_scope, static_if->token->pos);
                 }
+            } else if ((*node)->flags & Ast_Flag_Deferred_Poly_Entity) {
+                // The expansion looks names up in argument_scope, not in
+                // poly_scope. A binding introduced only there would be invisible.
+                scope = argument_scope;
             } else {
                 scope = template->poly_scope;
+            }
+
+            if ((*node)->kind == Ast_Kind_Binding) {
+                AstNode *value = ((AstBinding *) *node)->node;
+                Scope *value_scope = template->poly_scope ? template->poly_scope : argument_scope;
+                if (value && value->entity == NULL)
+                    add_entities_for_node(&context->entities, NULL, value, value_scope, macro->entity->package);
+                // The expansion looks names up in argument_scope. The value
+                // is checked in poly_scope, which does not contain this name,
+                // so `name :: name` still finds the outer symbol.
+                add_entities_for_node(&context->entities, NULL, *node, argument_scope, macro->entity->package);
+                continue;
             }
 
             add_entities_for_node(&context->entities, NULL, *node, scope, macro->entity->package);

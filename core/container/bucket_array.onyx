@@ -164,13 +164,13 @@ for_each :: macro (b: Bucket_Array($T), body: Code) {
 
 #match iter.as_iter as_iter
 as_iter :: (b: &Bucket_Array($T)) -> Iterator(T) {
-    Context :: struct (T: type_expr) {
+    Context :: struct {
         ba         : &Bucket_Array(T);
         bucket_idx : i32;
         elem_idx   : i32;
     }
 
-    next :: (use c: &Context($T)) -> ? T {
+    next :: (use c: &Context) -> ? T {
         if ba.buckets.count == 0 do return .None;
 
         bucket := &ba.buckets[bucket_idx];
@@ -186,8 +186,8 @@ as_iter :: (b: &Bucket_Array($T)) -> Iterator(T) {
         return bucket.data[elem_idx];
     }
 
-    ctx := Context(T).{ ba = b };
-    return iter.generator(&ctx, #solidify next { T=T });
+    ctx := Context.{ ba = b };
+    return iter.generator(&ctx, next);
 }
 
 #local
