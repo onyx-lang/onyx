@@ -27,6 +27,11 @@ Map :: struct (Key_Type: type_expr, Value_Type: type_expr) where ValidKey(Key_Ty
     }
 }
 
+Map.Key_Operations :: struct (K: type_expr) {
+    hash :: macro t => core.hash.hash(t)
+    eq   :: macro (a, b) => a == b
+}
+
 #local ValidKey :: interface (T: type_expr) {
     // In order to use a certain type as a key in a Map, you must
     // provide an implementation of core.hash.hash() for that type,
@@ -34,8 +39,8 @@ Map :: struct (Key_Type: type_expr, Value_Type: type_expr) where ValidKey(Key_Ty
 
     t as T;
 
-    { hash.hash(t) } -> u32;
-    { t == t       } -> bool;
+    { Map.Key_Operations(T).hash(t) } -> u32;
+    { Map.Key_Operations(T).eq(t, t) } -> bool;
 }
 
 
@@ -326,7 +331,7 @@ __for_expansion :: macro (map: &Map($K, $V), $flags: __For_Expansion_Flags, $bod
         if hashes.data == null do Map.init(map);
         lr := MapLookupResult.{};
 
-        hash_value: u32 = hash.hash(key);
+        hash_value: u32 = Map.Key_Operations(map.Key_Type).hash(key);
         lr.hash = hash_value;
 
         lr.hash_index = hash_value % hashes.count;
@@ -334,7 +339,7 @@ __for_expansion :: macro (map: &Map($K, $V), $flags: __For_Expansion_Flags, $bod
 
         while lr.entry_index >= 0 {
             if entries[lr.entry_index].hash == hash_value {
-                if entries[lr.entry_index].key == key do return lr;
+                if Map.Key_Operations(map.Key_Type).eq(entries[lr.entry_index].key, key) do return lr;
             }
 
             lr.entry_prev = lr.entry_index;

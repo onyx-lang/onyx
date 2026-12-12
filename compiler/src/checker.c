@@ -3308,8 +3308,8 @@ CHECK_FUNC(field_access, AstFieldAccess** pfield) {
 
     // A prior error already explains why this field is unresolved.
     // Reporting it here returns Check_Error, which resets the stall
-    // ladder before the pump can stop.
-    if (!context->cycle_detected && onyx_has_errors(context)) {
+    // ladder before the pump can stop. On the last stall, report it anyway.
+    if (!context->cycle_detected && onyx_has_errors(context) && context->cycle_almost_detected < 4) {
         return Check_Yield;
     }
 
@@ -3340,26 +3340,20 @@ CHECK_FUNC(field_access, AstFieldAccess** pfield) {
         return Check_Yield;
     }
 
-    if (context->cycle_detected || context->cycle_almost_detected >= 2) {
-        ERROR_(field->token->pos, "'%b' does not exist here. This is a bad error message.",
-            field->token->text,
-            field->token->length);
-    }
-
     char* type_name = (char *) node_get_type_name(context, field->expr);
     if (field->expr->type == context->types.basic[Basic_Kind_Type_Index]) {
         Type *actual_type = type_build_from_ast(context, (AstType *) field->expr);
         type_name = (char *) type_get_name(context, actual_type);
     }
+    if (!strcmp(type_name, "unknown") && (expr->kind == Ast_Kind_Struct_Type || expr->kind == Ast_Kind_Poly_Struct_Type) && ((AstStructType *) expr)->name)
+        type_name = ((AstStructType *) expr)->name;
 
-    if (!type_node) goto closest_not_found;
-
-    char* closest = find_closest_symbol_in_node(context, (AstNode *) type_node, field->field);
+    AstNode *hint = type_node ? (AstNode *) type_node : (AstNode *) expr;
+    char *closest = find_closest_symbol_in_node(context, hint, field->field);
     if (closest) {
         ERROR_(field->token->pos, "Field '%s' does not exist on '%s'. Did you mean '%s'?", field->field, type_name, closest);
     }
 
-  closest_not_found:
     ERROR_(field->token->pos, "Field '%s' does not exist on '%s'.", field->field, type_name);
 }
 
@@ -5998,9 +5992,10 @@ CHECK_FUNC(process_directive, AstNode* directive) {
         // We do not "properly" handle the check status of this function here, because
         // we actually don't care if it is completely done type checking. We only care
         // if we can get a scope from it. We are effectively just using this call as a
-        // means to resolve the symbols in the destination
+        // means to resolve the symbols in the destination.
         //
-        check_expression(context, &inject->dest);
+        CheckStatus dest_status = check_expression(context, &inject->dest);
+        if (dest_status == Check_Error || dest_status == Check_Failed) return dest_status;
 
         Scope *scope = get_scope_from_node_or_create(context, (AstNode *) inject->dest);
         if (scope == NULL) {
