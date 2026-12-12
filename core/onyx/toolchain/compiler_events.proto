@@ -129,6 +129,10 @@ message EventBinding {
   string documentation = 2;
   uint32 type_id = 3;
   repeated uint32 param_symbol_ids = 4;
+  // Written parameter types, aligned with param_symbol_ids (`$T`, `[] $T`, `i32`).
+  repeated string param_type_texts = 5;
+  // Written return type (`T`, `void`, `i32`). Empty when the procedure has none.
+  string return_type_text = 6;
 }
 
 enum TypeKind {

@@ -173,6 +173,10 @@ EventBinding :: struct {
     type_id: u32
     @protobuf.Field.{4, 13}
     param_symbol_ids: [..] u32
+    @protobuf.Field.{5, 9}
+    param_type_texts: [..] str
+    @protobuf.Field.{6, 9}
+    return_type_text: str
 }
 
 TypeKind :: enum {

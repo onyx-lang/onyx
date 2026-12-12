@@ -5349,6 +5349,8 @@ CHECK_FUNC(function_header, AstFunction* func) {
         }
 
         if (local->type_node != NULL) {
+            compilation_log_remember_type_text(context, (AstNode *) local, (AstNode *) local->type_node);
+
             // If the function has the no_error flag, then the type node should have it set too.
             // This allows for polymorphic structures with constraints to fail gracefully.
             local->type_node->flags |= (func->flags & Ast_Flag_Header_Check_No_Error);
@@ -5385,6 +5387,7 @@ CHECK_FUNC(function_header, AstFunction* func) {
         }
     }
 
+    compilation_log_remember_type_text(context, (AstNode *) func, (AstNode *) func->return_type);
     CHECK(type, &func->return_type);
 
     if (func->constraints.constraints != NULL && func->constraints.constraints_met == 0) {
