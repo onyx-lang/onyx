@@ -582,6 +582,33 @@ void scope_clear(Scope* scope) {
     if (scope->symbols.hashes) bh_imap_clear(&scope->symbols);
 }
 
+static void reparent_poly_type_scope(AstNode *value, Scope *parent) {
+    if (!value || !parent) return;
+
+    Scope **slot = NULL;
+    if (value->kind == Ast_Kind_Struct_Type) slot = &((AstStructType *) value)->scope;
+    else if (value->kind == Ast_Kind_Union_Type) slot = &((AstUnionType *) value)->scope;
+    else if (value->kind == Ast_Kind_Enum_Type) slot = &((AstEnumType *) value)->scope;
+    else if (value->kind == Ast_Kind_Distinct_Type) slot = &((AstDistinctType *) value)->scope;
+    else if (value->kind == Ast_Kind_Poly_Struct_Type) slot = &((AstPolyStructType *) value)->scope;
+    else if (value->kind == Ast_Kind_Poly_Union_Type) slot = &((AstPolyUnionType *) value)->scope;
+    if (slot && *slot) (*slot)->parent = parent;
+}
+
+void introduce_deferred_poly_bindings(Context *context, bh_arr(AstNode *) nodes, Scope *scope, Package *package) {
+    if (!scope) return;
+
+    bh_arr_each(AstNode *, node, nodes) {
+        if ((*node)->kind != Ast_Kind_Binding) continue;
+        AstNode *value = ((AstBinding *) *node)->node;
+        if (value && value->kind != Ast_Kind_Poly_Struct_Type && value->kind != Ast_Kind_Poly_Union_Type)
+            reparent_poly_type_scope(value, scope);
+        if (value && value->entity == NULL)
+            add_entities_for_node(&context->entities, NULL, value, scope, package);
+        add_entities_for_node(&context->entities, NULL, *node, scope, package);
+    }
+}
+
 // Polymorphic procedures are in their own file to clean up this file.
 #include "polymorph.h"
 
@@ -1377,6 +1404,9 @@ void expand_macro(Context *context, AstCall** pcall, AstFunction* template) {
     bh_arr_new(context->gp_alloc, nodes_that_need_entities, 4);
 
     AstBlock* expansion = (AstBlock *) ast_clone_with_captured_entities(context, template->body, &nodes_that_need_entities);
+    context->cloner.captured_entities = nodes_that_need_entities;
+    clone_deferred_poly_entities(context, &nodes_that_need_entities, template);
+    context->cloner.captured_entities = NULL;
     expansion->rules = Block_Rule_Macro;
     expansion->scope = NULL;
     expansion->next = call->next;
@@ -1503,8 +1533,24 @@ void expand_macro(Context *context, AstCall** pcall, AstFunction* template) {
                     scope = scope_create(context, scope, static_if->token->pos);
                     scope_include(context, scope, template->poly_scope, static_if->token->pos);
                 }
+            } else if ((*node)->flags & Ast_Flag_Deferred_Poly_Entity) {
+                // The expansion looks names up in argument_scope, not in
+                // poly_scope. A binding introduced only there would be invisible.
+                scope = argument_scope;
             } else {
                 scope = template->poly_scope;
+            }
+
+            if ((*node)->kind == Ast_Kind_Binding) {
+                AstNode *value = ((AstBinding *) *node)->node;
+                Scope *value_scope = template->poly_scope ? template->poly_scope : argument_scope;
+                if (value && value->entity == NULL)
+                    add_entities_for_node(&context->entities, NULL, value, value_scope, macro->entity->package);
+                // The expansion looks names up in argument_scope. The value
+                // is checked in poly_scope, which does not contain this name,
+                // so `name :: name` still finds the outer symbol.
+                add_entities_for_node(&context->entities, NULL, *node, argument_scope, macro->entity->package);
+                continue;
             }
 
             add_entities_for_node(&context->entities, NULL, *node, scope, macro->entity->package);

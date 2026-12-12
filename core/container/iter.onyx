@@ -689,15 +689,15 @@ from_array :: (arr: [] $T) => generator(
 
 #local
 generic_dynamic_array_as_iter :: (x: &[..] $T, $access: Code, $return_type: type_expr) => {
-    Context :: struct (T: type_expr) {
+    Context :: struct {
         arr: &[..] T;
         current: u32;
     }
 
-    c := new_temp(Context(T));
+    c := new_temp(Context);
     c.arr = x;
 
-    next :: (use _: &Context($T), $access: Code) => {
+    next :: (use _: &Context, $access: Code) => {
         if current < arr.count {
             defer current += 1;
             return (#unquote access) |> Optional.make();
@@ -709,7 +709,7 @@ generic_dynamic_array_as_iter :: (x: &[..] $T, $access: Code, $return_type: type
 
     return return_type.{
         data  = c,
-        next  = #solidify next { T = T, access = access },
+        next  = #solidify next { access = access },
     };
 }
 

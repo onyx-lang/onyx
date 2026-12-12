@@ -4505,6 +4505,8 @@ static void emit_tags_once(Context *context, b32 *emitted, u32 target_id, b32 ta
 }
 
 CHECK_FUNC(polyproc, AstFunction* pp) {
+    flush_poly_proc_captured_entities(context, pp);
+
     pp->flags |= Ast_Flag_Comptime;
     pp->parent_scope_of_poly_proc = context->checker.current_scope;
 
@@ -4535,6 +4537,88 @@ CHECK_FUNC(polyproc, AstFunction* pp) {
     return Check_Complete;
 }
 
+static void attach_poly_type_scope(AstNode *value, Scope *parent) {
+    if (!value || !parent) return;
+
+    Scope **slot = NULL;
+    if (value->kind == Ast_Kind_Struct_Type) slot = &((AstStructType *) value)->scope;
+    else if (value->kind == Ast_Kind_Union_Type) slot = &((AstUnionType *) value)->scope;
+    else if (value->kind == Ast_Kind_Enum_Type) slot = &((AstEnumType *) value)->scope;
+    else if (value->kind == Ast_Kind_Distinct_Type) slot = &((AstDistinctType *) value)->scope;
+    if (slot && *slot) (*slot)->parent = parent;
+}
+
+static Scope *poly_binding_scope(Context *context, AstFunction *func) {
+    // Sibling bindings have to see each other, and $T. They must not be
+    // inserted into poly_scope: a macro expansion copies that scope and then
+    // introduces its own clone of each binding.
+    Scope *parent = context->checker.current_scope->parent;
+    if (func->poly_scope && parent && parent != func->poly_scope) return parent;
+
+    OnyxFilePos pos = { 0 };
+    if (func->token) pos = func->token->pos;
+    Scope *bindings = scope_create(context, parent, pos);
+    context->checker.current_scope->parent = bindings;
+    return bindings;
+}
+
+static void queue_cloned_function_entities(Context *context, AstFunction *func) {
+    if (func->flags & Ast_Flag_Incomplete_Body) return;
+    if (!func->nodes_that_need_entities_after_clone) return;
+    if (bh_arr_length(func->nodes_that_need_entities_after_clone) == 0) return;
+    if (!func->entity) return;
+    if (!context->checker.current_scope) return;
+
+    Scope *bindings = NULL;
+
+    bh_arr_each(AstNode *, node, func->nodes_that_need_entities_after_clone) {
+        // #if, #file_contents, and nested procedures are captured by cloning
+        // the body. A binding written in a polymorphic procedure is queued
+        // the same way, and so is the procedure or value it clones.
+        if (((*node)->flags & Ast_Flag_Deferred_Poly_Entity) == 0
+            && (*node)->kind != Ast_Kind_Function
+            && (*node)->kind != Ast_Kind_Polymorphic_Proc) {
+            assert((*node)->kind == Ast_Kind_Static_If || (*node)->kind == Ast_Kind_File_Contents);
+        }
+
+        // current_scope is the function body scope. Its parent is poly_scope
+        // for an instantiation, which is where a per-instantiation binding
+        // has to be introduced.
+        Scope *scope = context->checker.current_scope->parent;
+
+        if ((*node)->kind == Ast_Kind_Static_If) {
+            AstIf *static_if = (AstIf *) *node;
+            assert(static_if->defined_in_scope);
+            scope = static_if->defined_in_scope;
+
+            if (func->poly_scope) {
+                scope = scope_create(context, scope, static_if->token->pos);
+                scope_include(context, scope, func->poly_scope, static_if->token->pos);
+            }
+        }
+
+        if ((*node)->kind == Ast_Kind_Binding) {
+            // Checked and introduced beside the other bindings, under
+            // poly_scope, so `next` can name `Context` and still see $T.
+            // An alias hides itself while it is checked, so `name :: name`
+            // still finds the outer symbol.
+            if (!bindings) bindings = poly_binding_scope(context, func);
+            AstNode *value = ((AstBinding *) *node)->node;
+            attach_poly_type_scope(value, bindings);
+            if (value && value->entity == NULL)
+                add_entities_for_node(&context->entities, NULL, value, bindings, func->entity->package);
+            add_entities_for_node(&context->entities, NULL, *node, bindings, func->entity->package);
+            continue;
+        }
+
+        add_entities_for_node(&context->entities, NULL, *node, scope, func->entity->package);
+    }
+
+    // Leave the list in place. A macro expansion clones these bindings again
+    // into the expansion scope. add_entities_for_node ignores nodes that
+    // already have an entity, so a second flush is harmless.
+}
+
 CHECK_FUNC(function, AstFunction* func) {
     if (func->kind == Ast_Kind_Polymorphic_Proc) return Check_Complete;
     if (func->flags & Ast_Flag_Function_Is_Lambda_Inside_PolyProc) return Check_Complete;
@@ -4558,6 +4642,9 @@ CHECK_FUNC(function, AstFunction* func) {
     assert(func->scope);
 
     scope_enter(context, func->scope);
+    // Header-only instantiation checks before the body, and its capture list,
+    // exist. The body check is the one that sees bindings cloned with the body.
+    queue_cloned_function_entities(context, func);
 
     if ((func->flags & Ast_Flag_Has_Been_Symres) == 0) {
         bh_arr_each(AstParam, param, func->params) {
@@ -5285,33 +5372,7 @@ CHECK_FUNC(function_header, AstFunction* func) {
         }
     }
 
-    if (func->nodes_that_need_entities_after_clone && bh_arr_length(func->nodes_that_need_entities_after_clone) > 0 && func->entity) {
-        bh_arr_each(AstNode *, node, func->nodes_that_need_entities_after_clone) {
-            // This makes a lot of assumptions about how these nodes are being processed,
-            // and I don't want to start using this with other nodes without considering
-            // what the ramifications of that is.
-            assert((*node)->kind == Ast_Kind_Static_If || (*node)->kind == Ast_Kind_File_Contents
-                    || (*node)->kind == Ast_Kind_Function || (*node)->kind == Ast_Kind_Polymorphic_Proc);
-
-            // Need to use current_scope->parent because current_scope is the function body scope.
-            Scope *scope = context->checker.current_scope->parent;
-
-            if ((*node)->kind == Ast_Kind_Static_If) {
-                AstIf *static_if = (AstIf *) *node;
-                assert(static_if->defined_in_scope);
-                scope = static_if->defined_in_scope;
-
-                if (func->poly_scope) {
-                    scope = scope_create(context, scope, static_if->token->pos);
-                    scope_include(context, scope, func->poly_scope, static_if->token->pos);
-                }
-            }
-
-            add_entities_for_node(&context->entities, NULL, *node, scope, func->entity->package);
-        }
-
-        bh_arr_set_length(func->nodes_that_need_entities_after_clone, 0);
-    }
+    queue_cloned_function_entities(context, func);
 
     bh_arr_each(AstParam, param, func->params) {
         AstLocal* local = param->local;
@@ -5654,6 +5715,7 @@ CHECK_FUNC(type, AstType** ptype) {
 
         case Ast_Kind_Poly_Struct_Type: {
             AstPolyStructType* pst_node = (AstPolyStructType *) type;
+            flush_poly_captured_entities(context, &pst_node->poly_body_entities, &pst_node->deferred_bindings);
             assert(pst_node->scope);
 
             if (type == context->builtins.array_type) {
@@ -5665,6 +5727,7 @@ CHECK_FUNC(type, AstType** ptype) {
 
         case Ast_Kind_Poly_Union_Type: {
             AstPolyUnionType* put_node = (AstPolyUnionType *) type;
+            flush_poly_captured_entities(context, &put_node->poly_body_entities, &put_node->deferred_bindings);
             assert(put_node->scope);
             break;
         }

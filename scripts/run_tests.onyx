@@ -42,6 +42,7 @@ Test_Case :: struct {
     source_file   : str;
     expected_file : str;
     leak_check    := false;
+    done_hack     := false;
 }
 
 // Tests that opt into leak checking contain this marker in the source.
@@ -128,6 +129,93 @@ Settings :: struct {
     jit := false;
 }
 
+thread_worker :: (ctx) => {
+    for Iterator.from(&ctx.queue) {
+        if it.done_hack do return
+
+        cmd := os.command()
+            ->path(ctx.onyx_cmd);
+
+        check_leaks := ctx.leak_check || it.leak_check;
+
+        if ctx.compile_only {
+            printf("[{}]  Compiling test {}...\n", context.thread_id, it.source_file);
+            cmd->args(.["build", it.source_file]);
+        } else {
+            printf("[{}]  Running test {}...\n", context.thread_id, it.source_file);
+            args: [..] str
+            args << "run"
+            args << "--generate-method-info"
+            if check_leaks {
+                args << "--param"
+                args << "runtime.platform.Leak_Check=true"
+            }
+            if ctx.jit {
+                args << "--jit"
+            }
+            args << it.source_file
+            cmd->args(args);
+        }
+
+        output := cmd->output();
+        switch output {
+            case .Err as exit {
+                // Error running the test case
+                print_color(.Red, "[{}]  Error '{}' in test case {}.\n{}", context.thread_id, exit.result, it.source_file, exit.output);
+                ctx.at_least_one_test_failed = true;
+
+                sync.critical_section(&ctx.failed_tests_mutex) {
+                    Array.push(ctx.failed_tests, it.source_file);
+                }
+
+                continue;
+            }
+
+            case .Ok ---
+        }
+
+        if ctx.compile_only do continue;
+
+        program_output := output.Ok->unwrap();
+        clean_output, leak_count := strip_leak_reports(program_output);
+
+        use expected_file := os.File.open(it.expected_file)->unwrap();
+        use expected_reader := io.Reader.make(&expected_file);
+        expected_output := io.Reader.read_all(&expected_reader);
+
+        if it.leak_check && leak_count > 0 {
+            print_color(.Red, "[{}]  Leaked memory in {}.\n{}", context.thread_id, it.source_file, program_output);
+            ctx.at_least_one_test_failed = true;
+
+            sync.critical_section(&ctx.failed_tests_mutex) {
+                Array.push(ctx.failed_tests, it.source_file);
+            }
+
+        } elseif leak_count > 0 {
+            print_color(.Yellow, "[{}]  {} leaked (ignored).\n", context.thread_id, it.source_file);
+
+            sync.critical_section(&ctx.failed_tests_mutex) {
+                Array.push(ctx.leaked_tests, it.source_file);
+            }
+        }
+
+        // Windows text-mode stdout writes \r\n. Expected files use \n.
+        normalized_output := str.replace(clean_output, "\r", "");
+        normalized_expected := str.replace(expected_output, "\r", "");
+
+        if normalized_output != normalized_expected {
+            print_color(.Red, "[{}]  Output did not match for {}.\n", context.thread_id, it.source_file);
+            printf("Expected:\n{}\n", normalized_expected);
+            printf("Got:\n{}\n", normalized_output);
+            ctx.at_least_one_test_failed = true;
+
+            sync.critical_section(&ctx.failed_tests_mutex) {
+                Array.push(ctx.failed_tests, it.source_file);
+            }
+        }
+    }
+}
+
 main :: (args) => {
     arg_parse.arg_parse(args, &settings);
     printf("Using {p*}\n", &settings);
@@ -139,6 +227,8 @@ main :: (args) => {
         compile_only := false;   // @Bug // why is this necessary? why is settings.compile_only false when in the thread code?
         leak_check := false;
         jit := false;
+
+        queue: sync.Channel(Test_Case)
 
         failed_tests: &[..] str;
         leaked_tests: &[..] str;
@@ -166,92 +256,17 @@ main :: (args) => {
     cases := Array.make(Test_Case, capacity=256);
     find_onyx_files(settings.test_folder, &cases);
 
-    iter.parallel_for(cases, settings.threads, &exec_context) {
-        // Weird macros mean I have to forward external names
-        use core {*}
-        print_color :: print_color;
-        strip_leak_reports :: strip_leak_reports;
+    exec_context.queue = sync.Channel.make(Test_Case)
+    for c in cases do sync.Channel.send(&exec_context.queue, c)
+    for settings.threads+1 do sync.Channel.send(&exec_context.queue, .{done_hack=true})
 
-        cmd := os.command()
-            ->path(thread_data.onyx_cmd);
-
-        check_leaks := thread_data.leak_check || it.leak_check;
-
-        if thread_data.compile_only {
-            printf("[{}]  Compiling test {}...\n", context.thread_id, it.source_file);
-            cmd->args(.["build", it.source_file]);
-        } else {
-            printf("[{}]  Running test {}...\n", context.thread_id, it.source_file);
-            args: [..] str
-            args << "run"
-            args << "--generate-method-info"
-            if check_leaks {
-                args << "--param"
-                args << "runtime.platform.Leak_Check=true"
-            }
-            if thread_data.jit {
-                args << "--jit"
-            }
-            args << it.source_file
-            cmd->args(args);
-        }
-
-        output := cmd->output();
-        switch output {
-            case .Err as exit {
-                // Error running the test case
-                print_color(.Red, "[{}]  Error '{}' in test case {}.\n{}", context.thread_id, exit.result, it.source_file, exit.output);
-                thread_data.at_least_one_test_failed = true;
-
-                sync.critical_section(&thread_data.failed_tests_mutex) {
-                    Array.push(thread_data.failed_tests, it.source_file);
-                }
-
-                continue;
-            }
-
-            case .Ok ---
-        }
-
-        if thread_data.compile_only do continue;
-
-        program_output := output.Ok->unwrap();
-        clean_output, leak_count := strip_leak_reports(program_output);
-
-        use expected_file := os.File.open(it.expected_file)->unwrap();
-        use expected_reader := io.Reader.make(&expected_file);
-        expected_output := io.Reader.read_all(&expected_reader);
-
-        if it.leak_check && leak_count > 0 {
-            print_color(.Red, "[{}]  Leaked memory in {}.\n{}", context.thread_id, it.source_file, program_output);
-            thread_data.at_least_one_test_failed = true;
-
-            sync.critical_section(&thread_data.failed_tests_mutex) {
-                Array.push(thread_data.failed_tests, it.source_file);
-            }
-
-        } elseif leak_count > 0 {
-            print_color(.Yellow, "[{}]  {} leaked (ignored).\n", context.thread_id, it.source_file);
-
-            sync.critical_section(&thread_data.failed_tests_mutex) {
-                Array.push(thread_data.leaked_tests, it.source_file);
-            }
-        }
-
-        // Windows text-mode stdout writes \r\n. Expected files use \n.
-        normalized_output := str.replace(clean_output, "\r", "");
-        normalized_expected := str.replace(expected_output, "\r", "");
-
-        if normalized_output != normalized_expected {
-            print_color(.Red, "[{}]  Output did not match for {}.\n", context.thread_id, it.source_file);
-            printf("Expected:\n{}\n", normalized_expected);
-            printf("Got:\n{}\n", normalized_output);
-            thread_data.at_least_one_test_failed = true;
-
-            sync.critical_section(&thread_data.failed_tests_mutex) {
-                Array.push(thread_data.failed_tests, it.source_file);
-            }
-        }
+    threads := make([] thread.Thread, settings.threads)
+    for& t in threads {
+        thread.spawn(t, &exec_context, thread_worker)
+    }
+    thread_worker(&exec_context)
+    for& t in threads {
+        thread.join(t)
     }
 
     if leaked_tests.count > 0 {

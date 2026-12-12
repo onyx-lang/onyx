@@ -344,6 +344,10 @@ typedef enum AstFlags {
     Ast_Flag_Constraint_Is_Expression = BH_BIT(28),
 
     Ast_Flag_Has_Been_Scheduled_For_Emit = BH_BIT(29),
+
+    // A binding, or the value of a binding, written in a polymorphic
+    // procedure body. Cloned and checked once per instantiation.
+    Ast_Flag_Deferred_Poly_Entity  = BH_BIT(30),
 } AstFlags;
 
 typedef enum UnaryOp {
@@ -1128,6 +1132,11 @@ struct AstPolyStructType {
     Table(AstStructType *) concrete_structs;
 
     AstStructType* base_struct;
+
+    // Entities from bindings written directly in the body, then the ones
+    // cloned onto each concrete type.
+    bh_arr(struct Entity *) poly_body_entities;
+    bh_arr(AstNode *) deferred_bindings;
 };
 struct AstPolyCallType {
     AstType_base;
@@ -1188,6 +1197,9 @@ struct AstPolyUnionType {
     Table(AstUnionType *) concrete_unions;
 
     AstUnionType* base_union;
+
+    bh_arr(struct Entity *) poly_body_entities;
+    bh_arr(AstNode *) deferred_bindings;
 };
 struct AstEnumType {
     AstType_base;
@@ -1573,6 +1585,11 @@ struct AstFunction {
     bh_arr(PolyArgumentLookup *) argument_return_lookups;
 
     bh_arr(AstNode *) nodes_that_need_entities_after_clone;
+
+    // Entities submitted while parsing this polymorphic procedure's body.
+    // They stay off the global heap until check_polyproc submits the ones
+    // that are not cloned per instantiation.
+    bh_arr(struct Entity *) poly_body_entities;
 
     AstBinding *original_binding_to_node;
 
@@ -2054,6 +2071,10 @@ typedef struct EntityHeap {
 
 void entity_heap_init(bh_allocator a, EntityHeap* entities);
 void entity_heap_insert_existing(EntityHeap* entities, Entity* e);
+void flush_poly_proc_captured_entities(struct Context *context, struct AstFunction *pp);
+void flush_poly_captured_entities(struct Context *context, bh_arr(struct Entity *) *captured, bh_arr(AstNode *) *deferred);
+void clone_deferred_poly_bindings(struct Context *context, bh_arr(AstNode *) *dest, bh_arr(AstNode *) source);
+void introduce_deferred_poly_bindings(struct Context *context, bh_arr(AstNode *) nodes, struct Scope *scope, struct Package *package);
 // Move every yielded pre-codegen entity back to attempt 0. Used after
 // package-parameter defaults flush a package, so work that was waiting
 // can run again before the new entities form a cycle.
@@ -2179,6 +2200,10 @@ typedef struct ClonerData {
     u32 clone_depth;
     b32 dont_copy_structs;
     b32 cloning_code_block; // HACK
+    b32 cloning_deferred_poly_entity;
+    b32 clone_root_poly_type;
+
+    u32 poly_clone_id;
 
     bh_arr(AstNode *) captured_entities;
 } ClonerData;
@@ -2682,6 +2707,7 @@ void introduce_build_options(Context *context);
 AstTyped* ast_reduce(Context *context, AstTyped* node);
 AstNode* ast_clone(Context *context, void* n);
 AstNode* ast_clone_with_captured_entities(Context *context, void* n, bh_arr(AstNode *)* ents);
+void clone_deferred_poly_entities(Context *context, bh_arr(AstNode *) *dest, AstFunction *source);
 AstFunction* clone_function_header(Context *context, AstFunction* func);
 void clone_function_body(Context *context, AstFunction* dest, AstFunction* source);
 
