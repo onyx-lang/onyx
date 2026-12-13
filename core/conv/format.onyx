@@ -6,8 +6,10 @@ use core.io
 use runtime
 
 #package {
-    custom_formatters: Map(type_expr, #type (&Format_Output, &Format, rawptr) -> void);
-    custom_parsers   : Map(type_expr, #type (rawptr, str, Allocator) -> bool);
+    custom_formatters  : Map(type_expr, #type (&Format_Output, &Format, rawptr) -> void);
+    custom_parsers     : Map(type_expr, #type (rawptr, str, Allocator) -> bool);
+    no_formatter_cache : Set(type_expr)
+    no_parser_cache    : Set(type_expr)
 }
 
 /// This procedure is run before main() as it is an #init procedure.
@@ -16,27 +18,11 @@ use runtime
 custom_formatters_initialized :: #init () {
     Map.init(&custom_formatters);
     Map.init(&custom_parsers);
+    Set.init(&no_formatter_cache);
+    Set.init(&no_parser_cache);
 
     #if Enable_Custom_Formatters {
         use runtime.info {*};
-
-        for type_idx in type_table.count {
-            type := type_table[type_idx].info;
-            if type.kind != .Struct do continue;
-
-            s_info := cast(&Type_Info_Struct) type;
-            for s_info.tags {
-                if it.type == Custom_Format {
-                    custom_format := cast(&Custom_Format) it.data;
-                    custom_formatters[type_table[type_idx].type] = custom_format.format;
-                }
-
-                if it.type == Custom_Parse {
-                    custom_parse := cast(&Custom_Parse) it.data;
-                    custom_parsers[type_table[type_idx].type] = custom_parse.parse;
-                }
-            } 
-        }
 
         format_procedures := get_procedures_with_tag(Custom_Format_Proc);
         defer delete(&format_procedures);
@@ -193,12 +179,12 @@ format :: #match {}
 
 #overload
 format :: (buffer: [] u8, format: str, va: ..any) -> str {
-    return format_va(buffer, format, ~~va); 
+    return format_va(buffer, format, ~~va);
 }
 
 #overload
 format :: (output: &Format_Output, format: str, va: ..any) -> str {
-    return format_va(output, format, ~~va); 
+    return format_va(output, format, ~~va);
 }
 
 #overload
@@ -273,7 +259,7 @@ format_va :: (output: &Format_Output, format: str, va: [] any) -> str {
                 if i >= format.length {
                     break;
                 }
-                
+
                 format_piece.length += 1;
 
                 ch = format[i];
@@ -391,6 +377,42 @@ format_va :: (output: &Format_Output, format: str, va: [] any) -> str {
     return .{ output.data, output.count };
 }
 
+#local
+type_tags :: (t: type_expr) -> [] any {
+    info := t->info()
+    if info == null do return .[]
+
+    return switch info.kind {
+        case .Struct => info->as_struct().tags
+        case .Union => info->as_union().tags
+        case _ => .[]
+    }
+}
+
+// Tag payload for a custom formatter or parser, or null when this type has none.
+// A miss is cached so later calls do not walk the tags again. A null Type_Info
+// (type info disabled) is a miss, not a crash.
+find_conv_tag :: (t: type_expr, tag_type: type_expr, misses: &Set(type_expr)) -> rawptr {
+    if misses->has(t) do return null
+
+    if Slice.find_opt(type_tags(t), [v](v.type == tag_type)) as tag {
+        return tag.data
+    }
+
+    misses->insert(t)
+    return null
+}
+
+#local
+try_populate_custom_formatter :: (t: type_expr) {
+    if custom_formatters->has(t) do return
+
+    data := find_conv_tag(t, Custom_Format, &no_formatter_cache)
+    if data == null do return
+
+    formatter := cast(&Custom_Format) data
+    custom_formatters[t] = formatter.format
+}
 
 /// This procedure converts any value into a string, using the type information system.
 /// If a custom formatter is specified for the type, that is used instead.
@@ -417,6 +439,8 @@ format_any :: (output: &Format_Output, formatting: &Format, v: any) {
     //
     // Use a custom formatter, if one is registered for the type.
     if formatting.custom_format {
+        try_populate_custom_formatter(v.type)
+
         if custom_formatters->get(v.type) as formatter {
             formatter(output, formatting, v.data);
             return;
@@ -518,7 +542,7 @@ format_any :: (output: &Format_Output, formatting: &Format, v: any) {
         case type_expr {
             value := *(cast(&type_expr) v.data);
 
-            buf : [256] u8;          
+            buf : [256] u8;
 
             // This is a little gross but the only way to output the type name for a type_expr
             // is through a io.Writer. That should maybe be changed in the future? Also, I think
@@ -559,7 +583,7 @@ format_any :: (output: &Format_Output, formatting: &Format, v: any) {
                     if format.pretty_printing {
                         format.indentation += 4;
                     }
-                    
+
                     for &member in s.members {
                         if member != s.members.data do output->write(", ");
 
@@ -574,12 +598,12 @@ format_any :: (output: &Format_Output, formatting: &Format, v: any) {
                         format_any(output, &format, .{ cast([&] u8) v.data + member.offset, member.type });
                     }
                 }
-                
+
                 if formatting.pretty_printing {
                     output->write('\n');
                     for i in formatting.indentation do output->write(' ');
                     output->write("}");
-                    
+
                 } else {
                     output->write(" }");
                 }

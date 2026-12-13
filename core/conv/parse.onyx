@@ -14,6 +14,8 @@ parse_any :: macro (v: &$T, to_parse: str, string_allocator := context.allocator
 
 #overload
 parse_any :: (target: rawptr, data_type: type_expr, to_parse: str, string_allocator := context.allocator) -> bool {
+    try_populate_custom_parser(data_type)
+
     if custom_parsers->get(data_type) as parser {
         return parser(target, to_parse, string_allocator);
     }
@@ -64,7 +66,7 @@ parse_any :: (target: rawptr, data_type: type_expr, to_parse: str, string_alloca
             if to_parse.count == 0 do return false;
 
             dest := cast(&str) target;
-            
+
             // If the string does *look* like a quoted string,
             // simply return a copy of the whole string.
             if to_parse[0] != '"' {
@@ -83,7 +85,7 @@ parse_any :: (target: rawptr, data_type: type_expr, to_parse: str, string_alloca
         case _ {
             if info.kind == .Enum {
                 val := parse_int(to_parse);
-                
+
                 einfo := info->as_enum();
                 switch einfo.backing_type {
                     case i8,  u8  do *cast(&u8)  target = ~~val;
@@ -137,3 +139,13 @@ parse_with_allocator :: ($T: type_expr, to_parse: str, allocator: Allocator) -> 
     }
 }
 
+#local
+try_populate_custom_parser :: (t: type_expr) {
+    if custom_parsers->has(t) do return
+
+    data := find_conv_tag(t, Custom_Parse, &no_parser_cache)
+    if data == null do return
+
+    parser := cast(&Custom_Parse) data
+    custom_parsers[t] = parser.parse
+}

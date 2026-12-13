@@ -233,6 +233,7 @@ struct AstCompound;
 struct AstStructLiteral;
 
 void types_init(struct Context *context);
+void type_expr_set_is_info_pointer(struct Context *context, b32 enabled);
 void types_dump_type_info(struct Context *context);
 Type* type_lookup_by_id(struct Context *context, u32 id);
 

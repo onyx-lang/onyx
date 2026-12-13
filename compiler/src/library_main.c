@@ -130,6 +130,7 @@ onyx_context_t *onyx_context_create() {
     context->options.use_post_mvp_features = 1;
     context->options.enable_optional_semicolons = 1;
     context->options.generate_type_info = 1;
+    type_expr_set_is_info_pointer(context, 1);
 
     OnyxFilePos internal_location = { 0 };
     internal_location.filename = "<compiler internal>";
@@ -869,7 +870,10 @@ int32_t onyx_set_option_int(onyx_context_t *ctx, onyx_option_t opt, int32_t valu
     case ONYX_OPTION_POST_MVP_FEATURES:      ctx->context.options.use_post_mvp_features = value; return 1;
     case ONYX_OPTION_MULTI_THREADING:        ctx->context.options.use_multi_threading = value;  return 1;
     case ONYX_OPTION_GENERATE_FOREIGN_INFO:  ctx->context.options.generate_foreign_info = value; return 1;
-    case ONYX_OPTION_GENERATE_TYPE_INFO:     ctx->context.options.generate_type_info = value; return 1;
+    case ONYX_OPTION_GENERATE_TYPE_INFO:
+        ctx->context.options.generate_type_info = value;
+        type_expr_set_is_info_pointer(&ctx->context, value);
+        return 1;
     case ONYX_OPTION_GENERATE_METHOD_INFO:   ctx->context.options.generate_method_info = value; return 1;
     case ONYX_OPTION_GENERATE_DEBUG_INFO:    ctx->context.options.debug_info_enabled = value; return 1;
     case ONYX_OPTION_GENERATE_STACK_TRACE:   ctx->context.options.stack_trace_enabled = value; return 1;

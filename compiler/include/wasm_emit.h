@@ -833,10 +833,9 @@ typedef struct OnyxWasmModule {
     CallingConvention curr_cc;
     i32 null_proc_func_idx;
 
-    i32 global_type_table_data_id;
     i32 type_info_size;
-    i32 *type_info_entry_count;
     bh_arr(i32) types_enqueued_for_info;
+    bh_imap type_info_data_ids;
 
     b32 has_stack_locals : 1;
     b32 doing_linking : 1;
@@ -872,6 +871,7 @@ typedef struct OnyxWasmLinkOptions {
 b32 onyx_wasm_build_link_options_from_node(Context *context, OnyxWasmLinkOptions *opts, struct AstTyped *node);
 
 void onyx_wasm_module_initialize(Context *context, OnyxWasmModule *module);
+void onyx_wasm_finalize_type_info(OnyxWasmModule *module);
 void onyx_wasm_module_link(Context *context, OnyxWasmModule *module, OnyxWasmLinkOptions *options);
 b32 onyx_wasm_prepare_object(OnyxWasmModule *module);
 void onyx_wasm_module_write_object(OnyxWasmModule *module, bh_buffer *buffer);

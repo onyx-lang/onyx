@@ -2346,7 +2346,7 @@ struct CompilerBuiltins {
     AstType  *stack_trace_type;
     AstType  *slice_type;
     AstType  *array_type;
-    AstTyped *type_table_node;
+    AstType  *type_info_type;
     AstTyped *foreign_blocks_node;
     AstType  *foreign_block_type;
     AstTyped *tagged_procedures_node;

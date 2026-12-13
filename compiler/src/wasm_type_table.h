@@ -37,9 +37,63 @@ struct TypeBuilderContext {
     bh_buffer_write_u32(&ctx->buffer, count);
 
 
+// A type_expr is either a type id or, when type info is enabled, the address
+// of that type's Type_Info. The blob is laid out so the header is at byte 0.
+// Callers store a 0 and a data relocation; linking fills in the address.
+static b32 type_expr_is_pointer(OnyxWasmModule *module) {
+    Type *type_expr = module->context->types.basic[Basic_Kind_Type_Index];
+    return (type_expr->Basic.flags & Basic_Flag_Pointer) != 0;
+}
+
+static u32 reserve_type_info_data(OnyxWasmModule *module, Type *type) {
+    assert(type);
+    assert(type->id);
+
+    u64 existing = 0;
+    if (bh_imap_try_get(&module->type_info_data_ids, type->id, &existing)) {
+        return (u32) existing;
+    }
+
+    WasmDatum datum = {
+        .alignment = 8,
+        .length = 0,
+        .data = NULL,
+    };
+    u32 id = emit_data_entry(module, &datum);
+    bh_imap_put(&module->type_info_data_ids, type->id, id);
+    ensure_type_has_been_submitted_for_emission(module, type);
+    return id;
+}
+
+static void patch_type_expr_at(OnyxWasmModule *module, u32 data_id, u32 location, Type *type) {
+    assert(type);
+    if (!type_expr_is_pointer(module)) return;
+
+    u32 info_id = reserve_type_info_data(module, type);
+    DatumPatchInfo patch = {0};
+    patch.kind = Datum_Patch_Data;
+    patch.data_id = info_id;
+    patch.offset = 0;
+    patch.index = data_id;
+    patch.location = location;
+    bh_arr_push_unsafe(module->data_patches, patch);
+}
+
+static void write_type_expr_in_buffer(OnyxWasmModule *module, bh_buffer *buffer, u32 data_id, Type *type) {
+    assert(type);
+    u32 location = buffer->length;
+
+    if (!type_expr_is_pointer(module)) {
+        bh_buffer_write_u32(buffer, type->id);
+        return;
+    }
+
+    bh_buffer_write_u32(buffer, 0);
+    patch_type_expr_at(module, data_id, location, type);
+}
+
 static void write_type_idx(struct TypeBuilderContext *ctx, Type *type) {
-    bh_buffer_write_u32(&ctx->buffer, type->id);
-    ensure_type_has_been_submitted_for_emission(ctx->module, type);
+    write_type_expr_in_buffer(ctx->module, &ctx->buffer, ctx->constexpr_ctx.data_id, type);
 }
 
 static u32 build_constexpr(
@@ -84,9 +138,7 @@ static void build_polymorphic_solutions_array(
 
         switch (sln->kind) {
             case PSK_Type: {
-                // NOTE: This assumes a little endian compiler (which is assumed in other part of the code too)
-                bh_buffer_append(table_buffer, &sln->type->id, 4);
-                ensure_type_has_been_submitted_for_emission(constexpr_ctx->module, sln->type);
+                write_type_expr_in_buffer(constexpr_ctx->module, table_buffer, constexpr_ctx->data_id, sln->type);
                 break;
             }
 
@@ -459,10 +511,8 @@ static i32 build_type_info_for_struct(struct TypeBuilderContext *ctx, Type *type
     write_type_info_header(ctx, type);
 
     if (type->Struct.constructed_from != NULL) {
-        bh_buffer_write_u32(&ctx->buffer, type->Struct.constructed_from->type_id);
-
         Type *constructed_from = type_lookup_by_id(ctx->context, type->Struct.constructed_from->type_id);
-        ensure_type_has_been_submitted_for_emission(ctx->module, constructed_from);
+        write_type_idx(ctx, constructed_from);
     } else {
         bh_buffer_write_u32(&ctx->buffer, 0);
     }
@@ -641,10 +691,8 @@ static i32 build_type_info_for_union(struct TypeBuilderContext *ctx, Type *type)
     write_type_info_header(ctx, type);
 
     if (type->Union.constructed_from != NULL) {
-        bh_buffer_write_u32(&ctx->buffer, type->Union.constructed_from->type_id);
-
         Type *constructed_from = type_lookup_by_id(ctx->context, type->Union.constructed_from->type_id);
-        ensure_type_has_been_submitted_for_emission(ctx->module, constructed_from);
+        write_type_idx(ctx, constructed_from);
     } else {
         bh_buffer_write_u32(&ctx->buffer, 0);
     }
@@ -705,9 +753,67 @@ static i32 build_type_info_for_polyunion(struct TypeBuilderContext *ctx, Type *t
 #undef BH_INTERNAL_ALLOCATOR
 #define BH_INTERNAL_ALLOCATOR (ctx.context->gp_alloc)
 
-static void build_type_info_for_type(OnyxWasmModule *module, Type *type) {
-    bh_buffer buffer;
+static void finish_data_entry(OnyxWasmModule *module, u32 id, u32 alignment, u32 length, void *data) {
+    WasmDatum *slot = &module->data[id - 1];
+    assert(slot->id == id);
+    slot->alignment = alignment;
+    slot->length = length;
+    slot->data = data;
+}
 
+// Builders write the variable payload first and the Type_Info struct after it.
+// External relocations always use offset 0, so the struct has to occupy byte 0.
+// Shift the payload up by a multiple of 8 so its alignment is unchanged.
+static u32 type_info_moved_offset(u32 old, u32 payload_len, u32 shift) {
+    if (old < payload_len) return old + shift;
+    return old - payload_len;
+}
+
+static void place_type_info_header_first(struct TypeBuilderContext *ctx, u32 data_id, i32 header_at) {
+    if (header_at <= 0) return;
+
+    u32 payload_len = (u32) header_at;
+    if (payload_len >= (u32) ctx->buffer.length) return;
+
+    u32 header_size = (u32) ctx->buffer.length - payload_len;
+    u32 shift = (header_size + 7u) & ~7u;
+    u32 new_len = shift + payload_len;
+
+    bh_arr_each(u32, ploc, ctx->patches) {
+        u32 old = *ploc;
+        u32 *slot = (u32 *) (ctx->buffer.data + old);
+        u32 value = *slot;
+        *slot = value < payload_len ? value + shift : value - payload_len;
+        *ploc = type_info_moved_offset(old, payload_len, shift);
+    }
+
+    // These patches name a byte in this datum. The bytes move with the
+    // memcpy below; the recorded offsets have to move with them.
+    // String lengths are filled in later from Code_Patch_String_Length_In_Data,
+    // so leaving that offset behind writes the length into the header.
+    bh_arr_each(DatumPatchInfo, patch, ctx->module->data_patches) {
+        if (patch->index != data_id) continue;
+        if (patch->kind != Datum_Patch_Data && patch->kind != Datum_Patch_Table_Index) continue;
+        patch->location = type_info_moved_offset(patch->location, payload_len, shift);
+    }
+
+    bh_arr_each(CodePatchInfo, patch, ctx->module->code_patches) {
+        if (patch->kind != Code_Patch_String_Length_In_Data || patch->func_idx != data_id) continue;
+        patch->instr = type_info_moved_offset(patch->instr, payload_len, shift);
+    }
+
+    u8 *fresh = bh_alloc(ctx->buffer.allocator, new_len);
+    memset(fresh, 0, new_len);
+    memcpy(fresh, ctx->buffer.data + payload_len, header_size);
+    memcpy(fresh + shift, ctx->buffer.data, payload_len);
+
+    bh_free(ctx->buffer.allocator, ctx->buffer.data);
+    ctx->buffer.data = fresh;
+    ctx->buffer.length = (i32) new_len;
+    ctx->buffer.capacity = (i32) new_len;
+}
+
+static void build_type_info_for_type(OnyxWasmModule *module, Type *type) {
     struct TypeBuilderContext ctx = {0};
     ctx.module = module;
     ctx.context = module->context;
@@ -715,69 +821,50 @@ static void build_type_info_for_type(OnyxWasmModule *module, Type *type) {
     bh_buffer_init(&ctx.buffer, ctx.context->gp_alloc, 512);
     bh_arr_new(ctx.context->gp_alloc, ctx.patches, 16);
 
-    u32 type_table_info_data_id = NEXT_DATA_ID(module);
+    // Claim the datum before nested type_expr slots reserve their own.
+    u32 data_id = reserve_type_info_data(module, type);
 
     ctx.constexpr_ctx.module = module;
-    ctx.constexpr_ctx.data_id = type_table_info_data_id;
+    ctx.constexpr_ctx.data_id = data_id;
 
-    i32 offset = 0;
+    i32 header_offset = 0;
 
     switch (type->kind) {
-        case Type_Kind_Basic:            offset = build_type_info_for_basic(&ctx, type); break;
-        case Type_Kind_Pointer:          offset = build_type_info_for_pointer(&ctx, type); break;
-        case Type_Kind_MultiPointer:     offset = build_type_info_for_multipointer(&ctx, type); break;
-        case Type_Kind_Array:            offset = build_type_info_for_array(&ctx, type); break;
-        case Type_Kind_Slice:            offset = build_type_info_for_slice(&ctx, type); break;
-        case Type_Kind_DynArray:         offset = build_type_info_for_dynarray(&ctx, type); break;
-        case Type_Kind_VarArgs:          offset = build_type_info_for_varargs(&ctx, type); break;
-        case Type_Kind_Compound:         offset = build_type_info_for_compound(&ctx, type); break;
-        case Type_Kind_Function:         offset = build_type_info_for_function(&ctx, type); break;
-        case Type_Kind_Enum:             offset = build_type_info_for_enum(&ctx, type); break;
-        case Type_Kind_Struct:           offset = build_type_info_for_struct(&ctx, type); break;
-        case Type_Kind_PolyStruct:       offset = build_type_info_for_polystruct(&ctx, type); break;
-        case Type_Kind_Distinct:         offset = build_type_info_for_distinct(&ctx, type); break;
-        case Type_Kind_Union:            offset = build_type_info_for_union(&ctx, type); break;
-        case Type_Kind_PolyUnion:        offset = build_type_info_for_polyunion(&ctx, type); break;
-    
+        case Type_Kind_Basic:            header_offset = build_type_info_for_basic(&ctx, type); break;
+        case Type_Kind_Pointer:          header_offset = build_type_info_for_pointer(&ctx, type); break;
+        case Type_Kind_MultiPointer:     header_offset = build_type_info_for_multipointer(&ctx, type); break;
+        case Type_Kind_Array:            header_offset = build_type_info_for_array(&ctx, type); break;
+        case Type_Kind_Slice:            header_offset = build_type_info_for_slice(&ctx, type); break;
+        case Type_Kind_DynArray:         header_offset = build_type_info_for_dynarray(&ctx, type); break;
+        case Type_Kind_VarArgs:          header_offset = build_type_info_for_varargs(&ctx, type); break;
+        case Type_Kind_Compound:         header_offset = build_type_info_for_compound(&ctx, type); break;
+        case Type_Kind_Function:         header_offset = build_type_info_for_function(&ctx, type); break;
+        case Type_Kind_Enum:             header_offset = build_type_info_for_enum(&ctx, type); break;
+        case Type_Kind_Struct:           header_offset = build_type_info_for_struct(&ctx, type); break;
+        case Type_Kind_PolyStruct:       header_offset = build_type_info_for_polystruct(&ctx, type); break;
+        case Type_Kind_Distinct:         header_offset = build_type_info_for_distinct(&ctx, type); break;
+        case Type_Kind_Union:            header_offset = build_type_info_for_union(&ctx, type); break;
+        case Type_Kind_PolyUnion:        header_offset = build_type_info_for_polyunion(&ctx, type); break;
+
         case Type_Kind_Invalid:
         case Type_Kind_Count:
             break;
     }
 
-    WasmDatum type_info_data = {
-        .alignment = 8,
-        .length = ctx.buffer.length,
-        .data = ctx.buffer.data,
-    };
-    emit_data_entry(module, &type_info_data);
-    assert(type_info_data.id == type_table_info_data_id);
+    place_type_info_header_first(&ctx, data_id, header_offset);
+    finish_data_entry(module, data_id, 8, ctx.buffer.length, ctx.buffer.data);
 
     bh_arr_each(u32, patch_loc, ctx.patches) {
         DatumPatchInfo patch;
         patch.kind = Datum_Patch_Relative;
-        patch.data_id = type_info_data.id;
+        patch.data_id = data_id;
         patch.offset = 0;
-        patch.index = type_info_data.id;
+        patch.index = data_id;
         patch.location = *patch_loc;
         bh_arr_push(module->data_patches, patch);
     }
 
-    WasmDatum *type_table_data = &module->data[module->global_type_table_data_id - 1];
-    i32 next_location = type_table_data->length;
-    type_table_data->length += 2 * POINTER_SIZE;
-    *(i32 *) &((u8 *) type_table_data->data)[next_location] = type->id;
-
-    DatumPatchInfo patch;
-    patch.kind = Datum_Patch_Data;
-    patch.data_id = type_info_data.id;
-    patch.offset = offset;
-    patch.index = module->global_type_table_data_id;
-    patch.location = next_location + POINTER_SIZE;
-    bh_arr_push(module->data_patches, patch);
-
-    *module->type_info_entry_count += 1;
-    module->type_info_size += type_info_data.length;
-    module->type_info_size += 8;
+    module->type_info_size += ctx.buffer.length;
 
     bh_arr_free(ctx.patches);
 }
@@ -785,47 +872,9 @@ static void build_type_info_for_type(OnyxWasmModule *module, Type *type) {
 #undef BH_INTERNAL_ALLOCATOR
 #define BH_INTERNAL_ALLOCATOR (module->context->gp_alloc)
 
-static u64 prepare_type_table(OnyxWasmModule* module) {
-    // This is the data behind the "type_table" slice in runtime/info/types.onyx
-    u32 type_count = bh_arr_length(module->context->types.type_map.entries) + 1;
-    void* table_info = bh_alloc_array(module->context->gp_alloc, u8, 2 * type_count * POINTER_SIZE);
-    memset(table_info, 0, 2 * type_count * POINTER_SIZE);
-
-    WasmDatum type_table_data = {
-        .alignment = POINTER_SIZE,
-        .length = 0,
-        .data = table_info,
-    };
-    emit_data_entry(module, &type_table_data);
-    module->global_type_table_data_id = type_table_data.id;
-
-    Table_Info_Type* tmp_data = bh_alloc(module->context->gp_alloc, 2 * POINTER_SIZE);
-
-    tmp_data[0] = 0;
-    tmp_data[1] = 0;
-    module->type_info_entry_count = &tmp_data[1];
-
-    WasmDatum type_table_global_data = {
-        .alignment = POINTER_SIZE,
-        .length = 2 * POINTER_SIZE,
-        .data = tmp_data,
-    };
-    emit_data_entry(module, &type_table_global_data);
-
-    DatumPatchInfo patch;
-    patch.kind = Datum_Patch_Data;
-    patch.data_id = type_table_data.id;
-    patch.offset = 0;
-    patch.index = type_table_global_data.id;
-    patch.location = 0;
-    bh_arr_push(module->data_patches, patch);
-
-    return type_table_global_data.id;
-
 #undef WRITE_SLICE
 #undef WRITE_PTR
 #undef PATCH
-}
 
 
 
@@ -848,7 +897,7 @@ static u64 build_foreign_blocks(OnyxWasmModule* module) {
     if (POINTER_SIZE == 4) bh_buffer_write_u32(&foreign_buffer, count); \
     if (POINTER_SIZE == 8) bh_buffer_write_u64(&foreign_buffer, count); 
 
-    // This is the data behind the "type_table" slice in type_info.onyx
+    // This is the data behind the "foreign_blocks" slice in runtime/info/foreign_blocks.onyx
     #if (POINTER_SIZE == 4)
         #define Foreign_Block_Type u32
     #else
@@ -861,7 +910,9 @@ static u64 build_foreign_blocks(OnyxWasmModule* module) {
     bh_buffer foreign_buffer;
     bh_buffer_init(&foreign_buffer, module->context->gp_alloc, 4096);
 
-    u32 foreign_info_data_id = NEXT_DATA_ID(module);
+    // Claim the id before type_expr slots reserve Type_Info datums.
+    WasmDatum foreign_info_placeholder = { .alignment = 8, .length = 0, .data = NULL };
+    u32 foreign_info_data_id = emit_data_entry(module, &foreign_info_placeholder);
 
     ConstExprContext constexpr_ctx;
     constexpr_ctx.module = module;
@@ -914,8 +965,8 @@ static u64 build_foreign_blocks(OnyxWasmModule* module) {
                     u32 size = type_size_of(tag->type);
                     bh_buffer_align(&foreign_buffer, type_alignment_of(tag->type));
                     tag_array[i * 2 + 0] = foreign_buffer.length;
-                    tag_array[i * 2 + 1] = tag->type->id;
-                    ensure_type_has_been_submitted_for_emission(module, tag->type);
+                    tag_array[i * 2 + 1] = type_expr_is_pointer(module) ? 0 : tag->type->id;
+                    patch_type_expr_at(module, foreign_info_data_id, tag_array_offset + (i * 2 + 1) * 4, tag->type);
                     PATCH_AT(tag_array_offset + i * POINTER_SIZE * 2);
                     
                     bh_buffer_grow(&foreign_buffer, foreign_buffer.length + size);
@@ -943,7 +994,7 @@ static u64 build_foreign_blocks(OnyxWasmModule* module) {
         fori (i, 0, (i64) funcs_length) {
             bh_buffer_align(&foreign_buffer, POINTER_SIZE);
             WRITE_SLICE(name_offsets[i], name_lengths[i]);
-            bh_buffer_write_u32(&foreign_buffer, func_types[i]);
+            write_type_expr_in_buffer(module, &foreign_buffer, foreign_info_data_id, type_lookup_by_id(module->context, func_types[i]));
             WRITE_SLICE(tag_offsets[i], tag_lengths[i]);
         }
 
@@ -959,20 +1010,14 @@ static u64 build_foreign_blocks(OnyxWasmModule* module) {
         index++;
     }
 
-    WasmDatum foreign_info_data = {
-        .alignment = 8,
-        .length = foreign_buffer.length,
-        .data = foreign_buffer.data,
-    };
-    emit_data_entry(module, &foreign_info_data);
-    assert(foreign_info_data.id == foreign_info_data_id);
+    finish_data_entry(module, foreign_info_data_id, 8, foreign_buffer.length, foreign_buffer.data);
 
     bh_arr_each(u32, patch_loc, base_patch_locations) {
         DatumPatchInfo patch;
         patch.kind = Datum_Patch_Relative;
-        patch.data_id = foreign_info_data.id;
+        patch.data_id = foreign_info_data_id;
         patch.offset = 0;
-        patch.index = foreign_info_data.id;
+        patch.index = foreign_info_data_id;
         patch.location = *patch_loc;
         bh_arr_push(module->data_patches, patch);
     }
@@ -987,7 +1032,7 @@ static u64 build_foreign_blocks(OnyxWasmModule* module) {
     fori (i, 0, block_count) {
         DatumPatchInfo patch;
         patch.kind = Datum_Patch_Data;
-        patch.data_id = foreign_info_data.id;
+        patch.data_id = foreign_info_data_id;
         patch.offset = foreign_info[i];
         patch.index = foreign_table_data.id;
         patch.location = i * POINTER_SIZE;
@@ -1050,7 +1095,8 @@ static u64 build_tagged_procedures(OnyxWasmModule *module) {
     bh_buffer tag_proc_buffer;
     bh_buffer_init(&tag_proc_buffer, module->context->gp_alloc, 4096);
 
-    u32 proc_info_data_id = NEXT_DATA_ID(module);
+    WasmDatum proc_info_placeholder = { .alignment = 8, .length = 0, .data = NULL };
+    u32 proc_info_data_id = emit_data_entry(module, &proc_info_placeholder);
 
     ConstExprContext constexpr_ctx;
     constexpr_ctx.module = module;
@@ -1092,7 +1138,7 @@ static u64 build_tagged_procedures(OnyxWasmModule *module) {
         fori (i, 0, tag_count) {
             PATCH;
             bh_buffer_write_u32(&tag_proc_buffer, tag_data_offsets[i]);
-            bh_buffer_write_u32(&tag_proc_buffer, tag_data_types[i]);
+            write_type_expr_in_buffer(module, &tag_proc_buffer, proc_info_data_id, type_lookup_by_id(module->context, tag_data_types[i]));
         }
 
         bh_buffer_align(&tag_proc_buffer, 4);
@@ -1102,26 +1148,19 @@ static u64 build_tagged_procedures(OnyxWasmModule *module) {
 
         bh_buffer_write_u32(&tag_proc_buffer, get_element_idx(module, func));
         bh_buffer_write_u32(&tag_proc_buffer, 0);
-        bh_buffer_write_u32(&tag_proc_buffer, func->type->id);
-        ensure_type_has_been_submitted_for_emission(module, func->type);
+        write_type_expr_in_buffer(module, &tag_proc_buffer, proc_info_data_id, func->type);
         WRITE_SLICE(tag_array_base, tag_count);
         bh_buffer_write_u32(&tag_proc_buffer, func->entity->package->id);
     }
 
-    WasmDatum proc_info_data = {
-        .alignment = 8,
-        .length = tag_proc_buffer.length,
-        .data = tag_proc_buffer.data,
-    };
-    emit_data_entry(module, &proc_info_data);
-    assert(proc_info_data.id == proc_info_data_id);
+    finish_data_entry(module, proc_info_data_id, 8, tag_proc_buffer.length, tag_proc_buffer.data);
 
     bh_arr_each(u32, patch_loc, base_patch_locations) {
         DatumPatchInfo patch;
         patch.kind = Datum_Patch_Relative;
-        patch.data_id = proc_info_data.id;
+        patch.data_id = proc_info_data_id;
         patch.location = *patch_loc;
-        patch.index = proc_info_data.id;
+        patch.index = proc_info_data_id;
         patch.offset = 0;
         bh_arr_push(module->data_patches, patch);
     }
@@ -1136,7 +1175,7 @@ static u64 build_tagged_procedures(OnyxWasmModule *module) {
     fori (i, 0, proc_count) {
         DatumPatchInfo patch;
         patch.kind = Datum_Patch_Data;
-        patch.data_id = proc_info_data.id;
+        patch.data_id = proc_info_data_id;
         patch.offset = tag_proc_info[i];
         patch.index = proc_table_data.id;
         patch.location = i * POINTER_SIZE;
@@ -1198,7 +1237,8 @@ static u64 build_tagged_globals(OnyxWasmModule *module) {
     bh_buffer tag_global_buffer;
     bh_buffer_init(&tag_global_buffer, module->context->gp_alloc, 4096);
 
-    u32 global_info_data_id = NEXT_DATA_ID(module);
+    WasmDatum global_info_placeholder = { .alignment = 8, .length = 0, .data = NULL };
+    u32 global_info_data_id = emit_data_entry(module, &global_info_placeholder);
 
     ConstExprContext constexpr_ctx;
     constexpr_ctx.module = module;
@@ -1240,7 +1280,7 @@ static u64 build_tagged_globals(OnyxWasmModule *module) {
         fori (i, 0, tag_count) {
             PATCH;
             bh_buffer_write_u32(&tag_global_buffer, tag_data_offsets[i]);
-            bh_buffer_write_u32(&tag_global_buffer, tag_data_types[i]);
+            write_type_expr_in_buffer(module, &tag_global_buffer, global_info_data_id, type_lookup_by_id(module->context, tag_data_types[i]));
         }
 
         bh_buffer_align(&tag_global_buffer, 4);
@@ -1258,26 +1298,19 @@ static u64 build_tagged_globals(OnyxWasmModule *module) {
         bh_arr_push(module->data_patches, patch);
 
         bh_buffer_write_u32(&tag_global_buffer, 0);
-        bh_buffer_write_u32(&tag_global_buffer, memres->type->id);
-        ensure_type_has_been_submitted_for_emission(module, memres->type);
+        write_type_expr_in_buffer(module, &tag_global_buffer, global_info_data_id, memres->type);
         WRITE_SLICE(tag_array_base, tag_count);
         bh_buffer_write_u32(&tag_global_buffer, memres->entity->package->id);
     }
 
-    WasmDatum global_info_data = {
-        .alignment = 8,
-        .length = tag_global_buffer.length,
-        .data = tag_global_buffer.data,
-    };
-    emit_data_entry(module, &global_info_data);
-    assert(global_info_data.id == global_info_data_id);
+    finish_data_entry(module, global_info_data_id, 8, tag_global_buffer.length, tag_global_buffer.data);
 
     bh_arr_each(u32, patch_loc, base_patch_locations) {
         DatumPatchInfo patch;
         patch.kind = Datum_Patch_Relative;
-        patch.data_id = global_info_data.id;
+        patch.data_id = global_info_data_id;
         patch.location = *patch_loc;
-        patch.index = global_info_data.id;
+        patch.index = global_info_data_id;
         patch.offset = 0;
         bh_arr_push(module->data_patches, patch);
     }
@@ -1292,7 +1325,7 @@ static u64 build_tagged_globals(OnyxWasmModule *module) {
     fori (i, 0, global_count) {
         DatumPatchInfo patch;
         patch.kind = Datum_Patch_Data;
-        patch.data_id = global_info_data.id;
+        patch.data_id = global_info_data_id;
         patch.offset = tag_global_info[i];
         patch.index = global_table_data.id;
         patch.location = i * POINTER_SIZE;
