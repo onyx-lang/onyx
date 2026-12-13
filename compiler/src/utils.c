@@ -599,6 +599,13 @@ void introduce_deferred_poly_bindings(Context *context, bh_arr(AstNode *) nodes,
     if (!scope) return;
 
     bh_arr_each(AstNode *, node, nodes) {
+        // An #init procedure is cloned with the directive and pushed here so
+        // its header and body are checked in this instantiation's scope.
+        if ((*node)->kind == Ast_Kind_Function || (*node)->kind == Ast_Kind_Polymorphic_Proc) {
+            if ((*node)->entity == NULL)
+                add_entities_for_node(&context->entities, NULL, *node, scope, package);
+            continue;
+        }
         if ((*node)->kind != Ast_Kind_Binding) continue;
         AstNode *value = ((AstBinding *) *node)->node;
         if (value && value->kind != Ast_Kind_Poly_Struct_Type && value->kind != Ast_Kind_Poly_Union_Type)

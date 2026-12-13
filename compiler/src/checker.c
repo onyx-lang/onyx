@@ -4135,6 +4135,16 @@ CHECK_FUNC(directive_solidify, AstDirectiveSolidify** psolid) {
         YIELD(solid->token->pos, "Waiting for solidification to finish.");
     }
 
+    // The cached procedure can be returned before its header has a type.
+    // Replacing the #solidify now would hand the caller an untyped argument.
+    if (solid->resolved_proc) {
+        AstTyped *resolved = (AstTyped *) strip_aliases(solid->resolved_proc);
+        if (resolved && resolved->kind == Ast_Kind_Function && resolved->type == NULL) {
+            solid->resolved_proc = NULL;
+            YIELD(solid->token->pos, "Waiting for solidified procedure type.");
+        }
+    }
+
     if (solid->resolved_proc && target &&
         (AstNode *) target != solid->resolved_proc) {
         OnyxToken *site = solid->token;

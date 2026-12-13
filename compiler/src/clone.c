@@ -121,6 +121,7 @@ static inline i32 ast_kind_to_size(AstNode* node) {
         case Ast_Kind_Switch: return sizeof(AstSwitch);
         case Ast_Kind_Switch_Case: return sizeof(AstSwitchCase);
         case Ast_Kind_Directive_Solidify: return sizeof(AstDirectiveSolidify);
+        case Ast_Kind_Directive_Init: return sizeof(AstDirectiveInit);
         case Ast_Kind_Compound: return sizeof(AstCompound);
         case Ast_Kind_Named_Value: return sizeof(AstNamedValue);
         case Ast_Kind_Call_Site: return sizeof(AstCallSite);
@@ -694,6 +695,22 @@ AstNode* ast_clone(Context *context, void* n) {
             break;
         }
 
+        case Ast_Kind_Directive_Init: {
+            AstDirectiveInit *di = (AstDirectiveInit *) nn;
+            AstDirectiveInit *si = (AstDirectiveInit *) node;
+
+            di->init_proc = (AstTyped *) ast_clone(context, (AstNode *) si->init_proc);
+            di->entity = NULL;
+            di->dependencies = NULL;
+            if (si->dependencies) {
+                bh_arr_new(context->gp_alloc, di->dependencies, bh_arr_length(si->dependencies));
+                bh_arr_each(AstDirectiveInit *, dep, si->dependencies) {
+                    bh_arr_push(di->dependencies, (AstDirectiveInit *) ast_clone(context, (AstNode *) *dep));
+                }
+            }
+            break;
+        }
+
         case Ast_Kind_Directive_Solidify: {
             AstDirectiveSolidify* dd = (AstDirectiveSolidify *) nn;
             AstDirectiveSolidify* sd = (AstDirectiveSolidify *) node;
@@ -892,13 +909,17 @@ static void uniquify_poly_bound_node(Context *context, AstNode *node) {
     if (!node) return;
 
     u32 id = ++context->cloner.poly_clone_id;
+    if (node->kind == Ast_Kind_Directive_Init) {
+        uniquify_poly_bound_node(context, (AstNode *) ((AstDirectiveInit *) node)->init_proc);
+        return;
+    }
+
     if (node->kind == Ast_Kind_Function || node->kind == Ast_Kind_Polymorphic_Proc) {
         AstFunction *fn = (AstFunction *) node;
         char *base = fn->assembly_name ? fn->assembly_name : fn->name;
-        if (base) {
-            fn->assembly_name = bh_aprintf(context->ast_alloc, "%s..%d", base, id);
-            fn->name = fn->assembly_name;
-        }
+        if (!base) base = "init";
+        fn->assembly_name = bh_aprintf(context->ast_alloc, "%s..%d", base, id);
+        fn->name = fn->assembly_name;
         return;
     }
 
