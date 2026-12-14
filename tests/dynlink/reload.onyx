@@ -1,0 +1,129 @@
+package main
+
+#load "core:onyx/toolchain/module"
+#load "core:onyx/ovm"
+
+use core {*}
+use onyx.toolchain {*}
+use onyx.ovm {*}
+
+// Two implementations of the same export, written to one path. Loading that
+// path a second time must read the new file, not a cached copy of the first.
+v1 :: """
+answer :: (n: i32) -> i32 {
+    return n + 1;
+}
+#export "answer" answer
+"""
+
+v2 :: """
+answer :: (n: i32) -> i32 {
+    return n * 10;
+}
+#export "answer" answer
+"""
+
+plugin_path :: "/tmp/onyx-dynlink-reload.wasm"
+
+compile_plugin :: (source: str) -> bool {
+    b := Builder.make();
+    defer b->destroy();
+
+    core_root := os.env("ONYX_PATH") ?? "";
+    defer str.free(core_root);
+    if core_root == "" {
+        println("fail: ONYX_PATH");
+        return false;
+    }
+
+    b->map_dir("core", tprintf("{}/core", core_root));
+    b->set_platform(.ONYX);
+    b->enable(.MULTI_THREADING);
+    b->enable(.EMIT_WASM_DYLIB);
+    b->inject_source(source);
+    b->compile();
+
+    if b->has_errors() {
+        println("fail: plugin compile");
+        for err in b->get_errors() {
+            println(err.message);
+        }
+        return false;
+    }
+
+    wasm := b->generate_output(.WASM);
+    switch wasm {
+        case .None {
+            println("fail: no wasm");
+            return false;
+        }
+        case .Some as bytes {
+            if !os.File.write_contents(plugin_path, bytes) {
+                println("fail: plugin was not written");
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+main :: () {
+    if !compile_plugin(v1) do return;
+
+    first := load_library(plugin_path);
+    if first == 0 {
+        println("fail: first load");
+        println(last_error());
+        return;
+    }
+
+    old := lookup_function(first, "answer", #type (i32) -> i32);
+    if old.__funcidx == 0 {
+        println("fail: first answer missing");
+        println(last_error());
+        return;
+    }
+    if old(4) != 5 {
+        println("fail: first implementation");
+        println(old(4));
+        return;
+    }
+
+    if !compile_plugin(v2) do return;
+
+    second := load_library(plugin_path);
+    if second == 0 {
+        println("fail: second load");
+        println(last_error());
+        return;
+    }
+    if second == first {
+        println("fail: second load returned the first handle");
+        return;
+    }
+
+    fresh := lookup_function(second, "answer", #type (i32) -> i32);
+    if fresh.__funcidx == 0 {
+        println("fail: second answer missing");
+        println(last_error());
+        return;
+    }
+    if fresh.__funcidx == old.__funcidx {
+        println("fail: second load reused the first function");
+        return;
+    }
+    if fresh(4) != 40 {
+        println("fail: reloaded implementation");
+        println(fresh(4));
+        return;
+    }
+
+    // The first load stays resident. Hot reload is a new load of the same path.
+    if old(4) != 5 {
+        println("fail: first implementation changed");
+        println(old(4));
+        return;
+    }
+
+    println("ok");
+}
