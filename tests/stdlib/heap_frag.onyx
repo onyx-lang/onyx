@@ -1,0 +1,240 @@
+use core {*}
+use core.alloc.heap { heap_pkg :: package }
+use core.alloc.sbrk
+
+// Adversarial alloc/free against a private size-class heap.
+//
+// A small page only ever holds one block size, and a free slot is pushed
+// straight back onto that page's free list. Checkerboarding a full page
+// cannot strand space: the next alloc of that size has to pop a hole, not
+// ask sbrk for a new page. Empty pages collapse the same way. The first
+// one stays cached for the class and the rest go back to sbrk, which
+// coalesces them. After every object is freed, another alloc of that size
+// is served from a page already under the old break.
+
+PAGE :: 65536
+
+// (PAGE - 1024) / class size, times the number of pages filled.
+// 32 → 2016, 256 → 252, 1024 → 63, 4096 → 15, 16384 → 3.
+// Each capacity is at least 3 and divisible by 3, so the patterns below
+// always leave a live slot on every page.
+N32   :: 2016 * 2
+N256  :: 252 * 3
+N1K   :: 63 * 3
+N4K   :: 15 * 3
+N16K  :: 3 * 3
+NLARGE :: 8
+
+s32:    [N32] rawptr;
+s256:   [N256] rawptr;
+s1k:    [N1K] rawptr;
+s4k:    [N4K] rawptr;
+s16k:   [N16K] rawptr;
+slarge: [NLARGE] rawptr;
+
+Seen :: struct {
+    bases: [64] u32;
+    n: i32;
+}
+
+Pattern :: enum {
+    Evens;
+    Odds;
+    KeepThird;
+}
+
+page_of :: (p: rawptr) -> u32 {
+    addr := cast(u32) p;
+    return addr - (addr % PAGE);
+}
+
+token :: (i: i32) -> u32 {
+    return 0xA5000000 + cast(u32) i;
+}
+
+tail_byte :: (p: rawptr, size: u32) -> &u8 {
+    return cast(&u8) ((cast(u32) p) + size - 1);
+}
+
+stamp :: (p: rawptr, size: u32, i: i32) {
+    value := token(i);
+    *cast(&u32) p = value;
+    *tail_byte(p, size) = cast(u8) (value & 0xFF);
+}
+
+check_slot :: (p: rawptr, size: u32, i: i32) {
+    value := token(i);
+    assert(*cast(&u32) p == value, "head overwritten");
+    assert(*tail_byte(p, size) == cast(u8) (value & 0xFF), "tail overwritten");
+}
+
+note :: (seen: &Seen, p: rawptr) {
+    base := page_of(p);
+    for i in 0 .. seen.n {
+        if seen.bases[i] == base do return;
+    }
+    assert(seen.n < 64, "page table");
+    seen.bases[seen.n] = base;
+    seen.n += 1;
+}
+
+known :: (seen: &Seen, p: rawptr) -> bool {
+    base := page_of(p);
+    for i in 0 .. seen.n {
+        if seen.bases[i] == base do return true;
+    }
+    return false;
+}
+
+chosen :: (pattern: Pattern, i: i32) -> bool {
+    if pattern == .Evens do return i % 2 == 0;
+    if pattern == .Odds do return i % 2 == 1;
+    return i % 3 != 0;
+}
+
+fill :: (a: Allocator, slots: [] rawptr, size: u32, seen: &Seen) {
+    for i in 0 .. slots.count {
+        p := raw_alloc(a, size);
+        assert(p != null, "fill");
+        stamp(p, size, i);
+        slots[i] = p;
+        note(seen, p);
+    }
+}
+
+// Free the chosen slots, then allocate the same number back. The break and
+// the sbrk free list must be unchanged: every hole was usable.
+cycle :: (a: Allocator, slots: [] rawptr, size: u32, pattern: Pattern, seen: &Seen, mark: u32, holes: u32) {
+    for i in 0 .. slots.count {
+        if !chosen(pattern, i) do continue;
+        check_slot(slots[i], size, i);
+        raw_free(a, slots[i]);
+        slots[i] = null;
+    }
+
+    for i in 0 .. slots.count {
+        if slots[i] != null do continue;
+        p := raw_alloc(a, size);
+        assert(p != null, "cycle alloc");
+        assert(known(seen, p), "cycle used a new page");
+        stamp(p, size, i);
+        slots[i] = p;
+    }
+
+    assert(sbrk.break_address() == mark, "cycle moved the break");
+    assert(sbrk.freed_bytes() == holes, "cycle took a backing span");
+
+    for i in 0 .. slots.count {
+        check_slot(slots[i], size, i);
+    }
+}
+
+exercise :: (a: Allocator, slots: [] rawptr, size: u32, seen: &Seen, mark: u32, holes: u32) {
+    round: i32 = 0;
+    while round < 8 {
+        cycle(a, slots, size, .Evens, seen, mark, holes);
+        cycle(a, slots, size, .Odds, seen, mark, holes);
+        round += 1;
+    }
+    while round < 12 {
+        cycle(a, slots, size, .KeepThird, seen, mark, holes);
+        round += 1;
+    }
+}
+
+free_all :: (a: Allocator, slots: [] rawptr, size: u32) {
+    i := slots.count;
+    while i > 0 {
+        i -= 1;
+        check_slot(slots[i], size, i);
+        raw_free(a, slots[i]);
+        slots[i] = null;
+    }
+}
+
+settled :: (p: rawptr, bound: u32) {
+    assert(p != null, "reuse");
+    assert(page_of(p) < bound, "reuse landed on a fresh page");
+    assert(sbrk.break_address() <= bound, "reuse moved past the old break");
+}
+
+main :: () {
+    h := heap_pkg.Heap.make(sbrk.allocator());
+    a := h->as_allocator();
+
+    // Large spans are whole pages in sbrk. Same-size holes have to be
+    // reused, and freeing every span has to coalesce: a bigger request
+    // must still fit under the first wave's break.
+    large_seen: Seen;
+    high: u32 = 0;
+    round: i32 = 0;
+    while round < 8 {
+        fill(a, slarge[0 .. NLARGE], 100000, &large_seen);
+        mark := sbrk.break_address();
+        holes := sbrk.freed_bytes();
+        if round == 0 do high = mark;
+        assert(mark <= high, "large fill grew past the first wave");
+        assert(large_seen.n == NLARGE, "large pages");
+
+        exercise(a, slarge[0 .. NLARGE], 100000, &large_seen, mark, holes);
+        free_all(a, slarge[0 .. NLARGE], 100000);
+
+        big := raw_alloc(a, 180000);
+        settled(big, high);
+        stamp(big, 180000, 0);
+        check_slot(big, 180000, 0);
+        raw_free(a, big);
+        round += 1;
+    }
+
+    // Size classes. Page count is exact, so a pattern that leaves one live
+    // slot cannot return a page to sbrk.
+    small: Seen;
+    fill(a, s32[0 .. N32], 32, &small);
+    fill(a, s256[0 .. N256], 256, &small);
+    fill(a, s1k[0 .. N1K], 1024, &small);
+    fill(a, s4k[0 .. N4K], 4096, &small);
+    fill(a, s16k[0 .. N16K], 16384, &small);
+    assert(small.n == 14, "small pages");
+
+    mark := sbrk.break_address();
+    holes := sbrk.freed_bytes();
+    assert(mark <= high, "small pages did not reuse the large span");
+
+    exercise(a, s32[0 .. N32], 32, &small, mark, holes);
+    exercise(a, s256[0 .. N256], 256, &small, mark, holes);
+    exercise(a, s1k[0 .. N1K], 1024, &small, mark, holes);
+    exercise(a, s4k[0 .. N4K], 4096, &small, mark, holes);
+    exercise(a, s16k[0 .. N16K], 16384, &small, mark, holes);
+
+    free_all(a, s32[0 .. N32], 32);
+    free_all(a, s256[0 .. N256], 256);
+    free_all(a, s1k[0 .. N1K], 1024);
+    free_all(a, s4k[0 .. N4K], 4096);
+    free_all(a, s16k[0 .. N16K], 16384);
+
+    // One cached empty page per class, everything else coalesced. The next
+    // block of each size is already inside the high-water break.
+    rest := sbrk.break_address();
+    assert(rest <= mark, "free-all raised the break");
+
+    again32 := raw_alloc(a, 32);
+    again256 := raw_alloc(a, 256);
+    again1k := raw_alloc(a, 1024);
+    again4k := raw_alloc(a, 4096);
+    again16k := raw_alloc(a, 16384);
+    settled(again32, rest);
+    settled(again256, rest);
+    settled(again1k, rest);
+    settled(again4k, rest);
+    settled(again16k, rest);
+    assert(sbrk.break_address() == rest, "free-all alloc grew the break");
+
+    raw_free(a, again32);
+    raw_free(a, again256);
+    raw_free(a, again1k);
+    raw_free(a, again4k);
+    raw_free(a, again16k);
+
+    println("ok");
+}

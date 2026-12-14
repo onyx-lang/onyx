@@ -392,7 +392,7 @@ type_tags :: (t: type_expr) -> [] any {
 // Tag payload for a custom formatter or parser, or null when this type has none.
 // A miss is cached so later calls do not walk the tags again. A null Type_Info
 // (type info disabled) is a miss, not a crash.
-find_conv_tag :: (t: type_expr, tag_type: type_expr, misses: &Set(type_expr)) -> rawptr {
+#package find_conv_tag :: (t: type_expr, tag_type: type_expr, misses: &Set(type_expr)) -> rawptr {
     if misses->has(t) do return null
 
     if Slice.find_opt(type_tags(t), [v](v.type == tag_type)) as tag {

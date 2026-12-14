@@ -327,11 +327,12 @@ __for_expansion :: macro (map: &Map($K, $V), $flags: __For_Expansion_Flags, $bod
         hash        : u32 = 0;
     }
 
-    lookup :: (use map: &Map, key: map.Key_Type) -> MapLookupResult {
+    lookup :: (use map: &Map($K, $V), key: map.Key_Type) -> MapLookupResult {
         if hashes.data == null do Map.init(map);
         lr := MapLookupResult.{};
 
-        hash_value: u32 = Map.Key_Operations(map.Key_Type).hash(key);
+        Ops :: Map.Key_Operations(K)
+        hash_value: u32 = Ops.hash(key);
         lr.hash = hash_value;
 
         lr.hash_index = hash_value % hashes.count;
@@ -339,7 +340,7 @@ __for_expansion :: macro (map: &Map($K, $V), $flags: __For_Expansion_Flags, $bod
 
         while lr.entry_index >= 0 {
             if entries[lr.entry_index].hash == hash_value {
-                if Map.Key_Operations(map.Key_Type).eq(entries[lr.entry_index].key, key) do return lr;
+                if Ops.eq(entries[lr.entry_index].key, key) do return lr;
             }
 
             lr.entry_prev = lr.entry_index;
