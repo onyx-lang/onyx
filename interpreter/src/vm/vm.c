@@ -104,10 +104,18 @@ ovm_program_t *ovm_program_new(ovm_store_t *store) {
     program->static_data  = NULL;
     program->jit_exec = NULL;
     program->jit_exec_size = 0;
+    program->func_table = NULL;
+    program->dynsyms = NULL;
+    program->dylibs = NULL;
+    program->jit_extra = NULL;
     bh_arr_new(store->heap_allocator, program->funcs, 16);
     bh_arr_new(store->heap_allocator, program->code, 1024);
     bh_arr_new(store->heap_allocator, program->static_integers, 128);
     bh_arr_new(store->heap_allocator, program->static_data, 128);
+    bh_arr_new(store->heap_allocator, program->func_table, 16);
+    bh_arr_new(store->heap_allocator, program->dynsyms, 8);
+    bh_arr_new(store->heap_allocator, program->dylibs, 2);
+    bh_arr_new(store->heap_allocator, program->jit_extra, 2);
 
     return program;
 }
@@ -122,7 +130,24 @@ void ovm_program_delete(ovm_program_t *program) {
         program->jit_exec = NULL;
     }
 
+    for (i32 i = 0; i < bh_arr_length(program->jit_extra); i++) {
+        ovm_jit_span_t span = program->jit_extra[i];
+        if (!span.mem || span.size <= 0) continue;
+#if defined(_BH_WINDOWS)
+        VirtualFree(span.mem, 0, MEM_RELEASE);
+#else
+        munmap(span.mem, (size_t) span.size);
+#endif
+    }
+    for (i32 i = 0; i < bh_arr_length(program->dylibs); i++) {
+        bh_arr_free(program->dylibs[i].exports);
+    }
+
     bh_arr_free(program->funcs);
+    bh_arr_free(program->func_table);
+    bh_arr_free(program->dynsyms);
+    bh_arr_free(program->dylibs);
+    bh_arr_free(program->jit_extra);
     bh_arr_free(program->code);
     bh_arr_free(program->static_integers);
     bh_arr_free(program->static_data);

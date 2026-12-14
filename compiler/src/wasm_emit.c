@@ -4826,6 +4826,26 @@ static void emit_global(OnyxWasmModule* mod, AstGlobal* global) {
 
     if (global == &mod->context->builtins.tls_image)
         mod->tls_image_ptr = &mod->globals[global_idx].initial_value[0].data.i1;
+
+    bh_arr_push(mod->emitted_globals, global);
+
+    if (global->foreign.module_name && global->foreign.module_name->token) {
+        OnyxToken *mt = global->foreign.module_name->token;
+        char *modname = bh_alloc_array(mod->context->gp_alloc, char, mt->length + 1);
+        i32 n = string_process_escape_seqs(modname, mt->text, mt->length);
+        modname[n] = 0;
+
+        OnyxToken *it = global->token;
+        if (global->foreign.import_name && global->foreign.import_name->token)
+            it = global->foreign.import_name->token;
+        char *iname = it ? bh_strdup_len(mod->context->gp_alloc, it->text, it->length) : bh_strdup(mod->context->gp_alloc, "");
+
+        DynGlobalImport di;
+        di.global_idx = (u32) global_idx;
+        di.module_name = modname;
+        di.import_name = iname;
+        bh_arr_push(mod->dyn_global_imports, di);
+    }
 }
 
 // Register and emit the compiler-created runtime globals. These used to
@@ -5189,6 +5209,7 @@ static void emit_memory_reservation(OnyxWasmModule* mod, AstMemRes* memres) {
 
     } else {
         memres->data_id = emit_initialized_global_value(mod, effective_type, memres->initial_value);
+        if (memres->data_id) bh_arr_push(mod->emitted_memres, memres);
     }
 }
 
@@ -5438,6 +5459,9 @@ void onyx_wasm_module_initialize(Context *context, OnyxWasmModule *module) {
     bh_arr_new(context->gp_alloc, module->procedures_with_tags, 4);
     bh_arr_new(context->gp_alloc, module->globals_with_tags, 4);
     bh_arr_new(context->gp_alloc, module->all_procedures, 4);
+    bh_arr_new(context->gp_alloc, module->emitted_memres, 8);
+    bh_arr_new(context->gp_alloc, module->emitted_globals, 8);
+    bh_arr_new(context->gp_alloc, module->dyn_global_imports, 4);
     bh_arr_new(context->gp_alloc, module->data_patches, 4);
     bh_arr_new(context->gp_alloc, module->code_patches, 4);
     bh_arr_new(context->gp_alloc, module->link_emit_queue, 8);
@@ -5688,6 +5712,111 @@ static void merge_adjacent_data_segments(OnyxWasmModule *module) {
     module->data = merged;
 }
 
+static void dynsym_put_name(bh_buffer *b, const char *s) {
+    u32 n = s ? (u32) strlen(s) : 0;
+    i32 len = 0;
+    u8 *p = uint_to_uleb128(n, &len);
+    bh_buffer_append(b, p, len);
+    if (n) bh_buffer_append(b, (void *) s, (i32) n);
+}
+
+static void dynsym_put_u32(bh_buffer *b, u32 v) {
+    u8 p[4];
+    p[0] = (u8) v;
+    p[1] = (u8) (v >> 8);
+    p[2] = (u8) (v >> 16);
+    p[3] = (u8) (v >> 24);
+    bh_buffer_append(b, p, 4);
+}
+
+static void dynsym_record(bh_buffer *b, const char *name, u8 kind, u32 value) {
+    dynsym_put_name(b, name);
+    bh_buffer_write_byte(b, kind);
+    dynsym_put_u32(b, value);
+}
+
+// Parent symbol table consumed by the in-process loader. Addresses are the
+// absolute data offsets assigned above, before adjacent segments are merged.
+static void emit_onyx_dynsym(OnyxWasmModule *module) {
+    if (module->context->options.runtime != Runtime_Onyx) return;
+
+    bh_allocator alloc = module->context->gp_alloc;
+    bh_buffer body;
+    bh_buffer_init(&body, alloc, 256);
+    bh_buffer recs;
+    bh_buffer_init(&recs, alloc, 256);
+    u32 count = 0;
+
+    for (i32 i = 0; i < shlen(module->exports); i++) {
+        WasmExport ex = module->exports[i].value;
+        u8 kind = 0;
+        if (ex.kind == WASM_FOREIGN_FUNCTION) kind = 1;
+        else if (ex.kind == WASM_FOREIGN_GLOBAL) kind = 3;
+        else continue;
+        dynsym_record(&recs, module->exports[i].key, kind, (u32) ex.idx);
+        count++;
+    }
+
+    if (bh_imap_has(&module->index_map, (u64) &module->context->builtins.stack_top)) {
+        dynsym_record(&recs, "__stack_pointer", 3,
+            (u32) bh_imap_get(&module->index_map, (u64) &module->context->builtins.stack_top));
+        count++;
+    }
+    if (bh_imap_has(&module->index_map, (u64) &module->context->builtins.tls_base)) {
+        dynsym_record(&recs, "__tls_base", 3,
+            (u32) bh_imap_get(&module->index_map, (u64) &module->context->builtins.tls_base));
+        count++;
+    }
+
+    bh_arr_each(AstGlobal *, pg, module->emitted_globals) {
+        AstGlobal *g = *pg;
+        if (!g || !g->entity || !g->entity->package) continue;
+        if (g->foreign.module_name) continue;
+        if (!g->entity->package->shared_for_dylib) continue;
+        if (!g->token || !bh_imap_has(&module->index_map, (u64) g)) continue;
+        char *name = bh_aprintf(alloc, "%s.%b", g->entity->package->name, g->token->text, g->token->length);
+        dynsym_record(&recs, name, 3, (u32) bh_imap_get(&module->index_map, (u64) g));
+        count++;
+    }
+
+    bh_arr_each(AstMemRes *, pm, module->emitted_memres) {
+        AstMemRes *mem = *pm;
+        if (!mem || mem->threadlocal || mem->data_id == 0) continue;
+        if (!mem->entity || !mem->entity->package) continue;
+        if (!mem->entity->package->shared_for_dylib) continue;
+        if ((i32) mem->data_id > bh_arr_length(module->data)) continue;
+        if (!mem->token) continue;
+        WasmDatum *datum = &module->data[mem->data_id - 1];
+        char *name = bh_aprintf(alloc, "%s.%b", mem->entity->package->name, mem->token->text, mem->token->length);
+        dynsym_record(&recs, name, 2, datum->offset_);
+        count++;
+    }
+
+    bh_arr_each(bh__imap_entry, ent, module->type_info_data_ids.entries) {
+        Type *ty = type_lookup_by_id(module->context, (u32) ent->key);
+        if (!ty || ty->kind != Type_Kind_Basic || !ty->Basic.name) continue;
+        u32 id = (u32) ent->value;
+        if (id == 0 || (i32) id > bh_arr_length(module->data)) continue;
+        char *name = bh_aprintf(alloc, "typeinfo.%s", ty->Basic.name);
+        dynsym_record(&recs, name, 2, module->data[id - 1].offset_);
+        count++;
+    }
+
+    dynsym_put_u32(&body, 1);
+    dynsym_put_u32(&body, count);
+    if (recs.length) bh_buffer_append(&body, recs.data, recs.length);
+
+    WasmCustomSection sec;
+    sec.name = "onyx.dynsym";
+    sec.len = (u32) body.length;
+    sec.contents = bh_alloc_array(alloc, char, body.length ? body.length : 1);
+    if (body.length) memcpy(sec.contents, body.data, body.length);
+    shput(module->custom_sections, "onyx.dynsym", sec);
+
+    bh_buffer_free(&body);
+    bh_buffer_free(&recs);
+}
+
 void onyx_wasm_module_link(Context *context, OnyxWasmModule *module, OnyxWasmLinkOptions *options) {
     // If the pointer size is going to change,
     // the code will probably need to be altered.
@@ -5729,17 +5858,19 @@ void onyx_wasm_module_link(Context *context, OnyxWasmModule *module, OnyxWasmLin
             }
 
             case Code_Patch_Export: {
-                assert(bh_imap_has(&module->index_map, (u64) patch->node_related_to_patch));
-                u64 func_idx = (u64) bh_imap_get(&module->index_map, (u64) patch->node_related_to_patch);
-                if (!func->is_foreign) {
-                    func_idx += module->next_foreign_func_idx;
-                }
+                AstNode *exp_node = patch->node_related_to_patch;
+                assert(bh_imap_has(&module->index_map, (u64) exp_node));
+                u64 exp_idx = (u64) bh_imap_get(&module->index_map, (u64) exp_node);
 
                 token_toggle_end(patch->token_related_to_patch);
                 i32 export_idx = shgeti(module->exports, patch->token_related_to_patch->text);
                 token_toggle_end(patch->token_related_to_patch);
 
-                module->exports[export_idx].value.idx = (i32) func_idx;
+                if (exp_node->kind != Ast_Kind_Global && !func->is_foreign) {
+                    exp_idx += module->next_foreign_func_idx;
+                }
+
+                module->exports[export_idx].value.idx = (i32) exp_idx;
                 break;
             }
 
@@ -5923,8 +6054,10 @@ void onyx_wasm_module_link(Context *context, OnyxWasmModule *module, OnyxWasmLin
         }
     }
 
-    // Addresses are already assigned. Collapse nearby segments so
-    // __initialize_data_segments emits one memory.init per run, not per symbol.
+    // Addresses are already assigned. The dynamic symbol table records them
+    // before nearby segments collapse into one copy.
+    emit_onyx_dynsym(module);
+
     merge_adjacent_data_segments(module);
     emit_function(module, context->builtins.initialize_data_segments);
 

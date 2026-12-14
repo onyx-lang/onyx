@@ -32,6 +32,9 @@ onyx_option_t :: enum {
     COLLECT_PERF :: 18
     PLATFORM :: 19
     PARSE_ONLY :: 20
+    JIT :: 21
+    EMIT_WASM_OBJECT :: 22
+    EMIT_WASM_DYLIB :: 23
 }
 
 onyx_pump_t :: enum {

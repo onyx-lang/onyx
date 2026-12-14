@@ -1,0 +1,44 @@
+package plugin
+
+use core {*}
+
+add :: (a: i32, b: i32) -> i32 {
+    return a + b;
+}
+#export "add" add
+
+alloc_block :: () -> rawptr {
+    p := raw_alloc(alloc.heap_allocator, 20000, 16);
+    if p == null do return null;
+    (cast([&] u32) p)[0] = 0xD1A4C0DE;
+    return p;
+}
+#export "alloc_block" alloc_block
+
+Plugin_Struct :: struct { n: i32; }
+
+type_i32 :: () -> rawptr {
+    t: type_expr = i32;
+    return cast(rawptr) t;
+}
+#export "type_i32" type_i32
+
+type_plugin :: () -> rawptr {
+    t: type_expr = Plugin_Struct;
+    return cast(rawptr) t;
+}
+#export "type_plugin" type_plugin
+
+#foreign "dyn" {
+    shared_value :: #wasm_global i32
+    init_hits :: #wasm_global i32
+}
+
+read_shared :: () -> i32 {
+    return shared_value;
+}
+#export "read_shared" read_shared
+
+#init () {
+    init_hits = init_hits + 1;
+}

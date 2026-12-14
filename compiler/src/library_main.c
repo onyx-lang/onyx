@@ -645,7 +645,15 @@ onyx_pump_t onyx_pump(onyx_context_t *ctx) {
         // Once the module has been linked, we are all done and ready to say everything compiled successfully!
         if (context->wasm_module_linked) return pump_return(context, ONYX_PUMP_DONE);
 
-        if (context->options.emit_wasm_object) {
+        if (context->options.emit_wasm_object || context->options.emit_wasm_dylib) {
+            if (context->options.emit_wasm_object && context->options.emit_wasm_dylib) {
+                ONYX_ERROR((OnyxFilePos) {0}, Error_Critical, "--emit-wasm-dylib and --emit-wasm-object cannot be used together.");
+                return pump_return(context, ONYX_PUMP_ERRORED);
+            }
+            if (context->options.emit_wasm_dylib && context->options.runtime != Runtime_Onyx) {
+                ONYX_ERROR((OnyxFilePos) {0}, Error_Critical, "--emit-wasm-dylib is only supported for the Onyx runtime.");
+                return pump_return(context, ONYX_PUMP_ERRORED);
+            }
             if (!context->wasm_module || !onyx_wasm_prepare_object(context->wasm_module)) {
                 return pump_return(context, ONYX_PUMP_ERRORED);
             }
@@ -888,6 +896,7 @@ int32_t onyx_set_option_int(onyx_context_t *ctx, onyx_option_t opt, int32_t valu
     case ONYX_OPTION_PARSE_ONLY:             ctx->context.options.parse_only = value; return 1;
     case ONYX_OPTION_JIT:                    ctx->context.options.enable_jit = value; return 1;
     case ONYX_OPTION_EMIT_WASM_OBJECT:       ctx->context.options.emit_wasm_object = value; return 1;
+    case ONYX_OPTION_EMIT_WASM_DYLIB:        ctx->context.options.emit_wasm_dylib = value; return 1;
 
     default:
         break;

@@ -118,7 +118,39 @@ struct ovm_program_t {
 
     void *jit_exec;
     i64   jit_exec_size;
+
+    // Indirect-call table. Slot 0 stays empty. dlopen appends new slots.
+    bh_arr(i32) func_table;
+
+    bh_arr(struct ovm_dynsym_t) dynsyms;
+    bh_arr(struct ovm_dylib_t) dylibs;
+    bh_arr(struct ovm_jit_span_t) jit_extra;
 };
+
+typedef struct ovm_dynsym_t {
+    char *name;
+    u8 kind;
+    u32 value;
+} ovm_dynsym_t;
+
+typedef struct ovm_dl_export_t {
+    char *name;
+    u8 kind;
+    u32 value;
+    i32 table_slot;
+} ovm_dl_export_t;
+
+typedef struct ovm_dylib_t {
+    char *path;
+    u32 load_base;
+    u32 load_size;
+    bh_arr(ovm_dl_export_t) exports;
+} ovm_dylib_t;
+
+typedef struct ovm_jit_span_t {
+    void *mem;
+    i64 size;
+} ovm_jit_span_t;
 
 ovm_program_t *ovm_program_new(ovm_store_t *store);
 void ovm_program_delete(ovm_program_t *program);
@@ -429,6 +461,7 @@ struct ovm_instr_t {
 #define OVMI_BR_GT_S           0x60
 #define OVMI_BR_GE             0x61
 #define OVMI_BR_GE_S           0x62
+#define OVMI_IDX_TABLE         0x63   // %r = func_table[%b]
 
 //
 // OVM_TYPED_INSTR(OVMI_ADD, OVM_TYPE_I32) == instruction for adding i32s

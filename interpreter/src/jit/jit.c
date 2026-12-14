@@ -266,6 +266,13 @@ void ovm_jit_slow(ovm_state_t *state, ovm_instr_t *instr) {
             }
             break;
         }
+        case OVMI_IDX_TABLE: {
+            u32 idx = V(instr->b).u32;
+            if (idx < (u32) bh_arr_length(state->program->func_table)) {
+                V(instr->r).i32 = state->program->func_table[idx];
+            }
+            break;
+        }
         case OVMI_CMPXCHG: {
             ovm_mutex_lock(&state->engine->atomic_mutex);
             if (ty == OVM_TYPE_I32) {
@@ -481,6 +488,100 @@ void ovm_jit_compile_program(ovm_engine_t *engine, ovm_program_t *program) {
     program->jit_exec_size = map_size;
 
     for (i32 fi = 0; fi < nfuncs; fi++) {
+        if (func_off[fi] < 0) continue;
+        u8 *base = (u8 *) mem + func_off[fi];
+        program->funcs[fi].native_entry = (ovm_jit_fn_t) base;
+        program->funcs[fi].native_body = (ovm_jit_fn_t) (base + body_off[fi]);
+    }
+
+    free(func_off);
+    free(body_off);
+    ovm_emit_free(&buf);
+}
+
+void ovm_jit_compile_added(ovm_engine_t *engine, ovm_program_t *program, i32 begin, i32 end) {
+    if (!engine || !program) return;
+    if (!engine->jit_enabled) return;
+    if (engine->debug) return;
+    if (begin >= end) return;
+
+#if !defined(__aarch64__) && !defined(__arm64__) && !defined(__x86_64__)
+    return;
+#endif
+
+    i32 nfuncs = bh_arr_length(program->funcs);
+    if (nfuncs <= 0 || bh_arr_length(program->code) <= 0) return;
+    if (begin < 0) begin = 0;
+    if (end > nfuncs) end = nfuncs;
+
+    ovm_emit_buf_t buf;
+    ovm_emit_init(&buf);
+
+    i32 *func_off = malloc((size_t) nfuncs * sizeof(i32));
+    i32 *body_off = malloc((size_t) nfuncs * sizeof(i32));
+    if (!func_off || !body_off) {
+        free(func_off);
+        free(body_off);
+        ovm_emit_free(&buf);
+        return;
+    }
+    for (i32 i = 0; i < nfuncs; i++) {
+        func_off[i] = -1;
+        body_off[i] = -1;
+    }
+
+    if (!ovm_jit_emit_functions_span(program, &buf, func_off, body_off, begin, end)) {
+        free(func_off);
+        free(body_off);
+        ovm_emit_free(&buf);
+        return;
+    }
+
+    i64 map_size = page_align(buf.len);
+#if defined(_WIN32)
+    void *mem = VirtualAlloc(NULL, (size_t) map_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (mem == NULL) {
+#else
+    void *mem = mmap(NULL, (size_t) map_size, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mem == MAP_FAILED) {
+#endif
+        free(func_off);
+        free(body_off);
+        ovm_emit_free(&buf);
+        return;
+    }
+
+    memcpy(mem, buf.data, (size_t) buf.len);
+
+#if defined(__GNUC__) || defined(__clang__)
+    __builtin___clear_cache((char *) mem, (char *) mem + buf.len);
+#endif
+#if defined(__APPLE__)
+    sys_icache_invalidate(mem, (size_t) buf.len);
+#endif
+
+#if defined(_WIN32)
+    DWORD old_protect = 0;
+    if (!VirtualProtect(mem, (size_t) map_size, PAGE_EXECUTE_READ, &old_protect)) {
+        VirtualFree(mem, 0, MEM_RELEASE);
+#else
+    if (mprotect(mem, (size_t) map_size, PROT_READ | PROT_EXEC) != 0) {
+        munmap(mem, (size_t) map_size);
+#endif
+        free(func_off);
+        free(body_off);
+        ovm_emit_free(&buf);
+        return;
+    }
+
+    if (!program->jit_extra) bh_arr_new(program->store->heap_allocator, program->jit_extra, 2);
+    ovm_jit_span_t span;
+    span.mem = mem;
+    span.size = map_size;
+    bh_arr_push(program->jit_extra, span);
+
+    for (i32 fi = begin; fi < end; fi++) {
         if (func_off[fi] < 0) continue;
         u8 *base = (u8 *) mem + func_off[fi];
         program->funcs[fi].native_entry = (ovm_jit_fn_t) base;

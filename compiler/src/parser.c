@@ -5685,16 +5685,27 @@ void onyx_parse(OnyxParser *parser) {
     parser->file_scope = scope_create(parser->context, parser->package->private_scope, parser->tokenizer->tokens[0].pos);
     parser->current_scope = parser->file_scope;
 
-    consume_token_if_next(parser, ';');
+    // Package directives sit after `package`, before any other statement.
+    // Either may appear, in either order, with optional semicolons.
+    for (;;) {
+        consume_token_if_next(parser, ';');
 
-    if (parse_possible_directive(parser, "allow_stale_code")
-        && !parser->package->is_included_somewhere
-        && !parser->context->options.no_stale_code) {
-        bh_arr_new(parser->context->gp_alloc, parser->package->buffered_entities, 32);
-        bh_arr_push(parser->alternate_entity_placement_stack, &parser->package->buffered_entities);
+        if (parse_possible_directive(parser, "allow_stale_code")) {
+            if (!parser->package->is_included_somewhere
+                && !parser->context->options.no_stale_code) {
+                bh_arr_new(parser->context->gp_alloc, parser->package->buffered_entities, 32);
+                bh_arr_push(parser->alternate_entity_placement_stack, &parser->package->buffered_entities);
+            }
+            continue;
+        }
+
+        if (parse_possible_directive(parser, "shared_for_dylib")) {
+            parser->package->shared_for_dylib = 1;
+            continue;
+        }
+
+        break;
     }
-
-    consume_token_if_next(parser, ';');
 
     while (parse_possible_directive(parser, "package_doc")) {
         OnyxToken *doc_string = expect_token(parser, Token_Type_Literal_String);

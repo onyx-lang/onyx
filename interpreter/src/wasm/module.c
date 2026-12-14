@@ -12,6 +12,17 @@
 
 #include "./module_parsing.h"
 
+#if defined(__GNUC__) || defined(__clang__)
+#define OVM_USED __attribute__((used))
+#else
+#define OVM_USED
+#endif
+
+struct OnyxRuntime;
+struct WasmFuncDefinition;
+extern struct WasmFuncDefinition **onyx_library_ovm(struct OnyxRuntime *);
+OVM_USED static struct WasmFuncDefinition **(*const ovm_keep_dl_library)(struct OnyxRuntime *) = onyx_library_ovm;
+
 static bool module_build(wasm_module_t *module, const wasm_byte_vec_t *binary) {
     if (!binary || !binary->data || binary->size < 8) return false;
     if (memcmp(binary->data, "\0asm", 4) != 0) return false;
@@ -62,9 +73,13 @@ static bool module_build(wasm_module_t *module, const wasm_byte_vec_t *binary) {
         printf("Program instruction count: %d\n", bh_arr_length(module->program->code));
     #endif
 
-    ovm_aot_image_t *aot = ovm_jit_get_aot_image();
-    if (aot) ovm_jit_bind_aot(module->program, aot);
-    else ovm_jit_compile_program(engine->engine, module->program);
+    ovm_load_dynsym(module);
+
+    if (!module->store->defer_jit) {
+        ovm_aot_image_t *aot = ovm_jit_get_aot_image();
+        if (aot) ovm_jit_bind_aot(module->program, aot);
+        else ovm_jit_compile_program(engine->engine, module->program);
+    }
 
     return true;
 }
@@ -102,6 +117,8 @@ WASM_MODULE_INDEX(global, WASM_EXTERN_GLOBAL)
 
 
 wasm_module_t *wasm_module_new(wasm_store_t *store, const wasm_byte_vec_t *binary) {
+    (void) ovm_keep_dl_library;
+
     wasm_module_t *module = bh_alloc(store->engine->store->arena_allocator, sizeof(*module));
     memset(module, 0, sizeof(*module));
     module->store = store;

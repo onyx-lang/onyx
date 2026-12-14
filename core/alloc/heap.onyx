@@ -11,6 +11,7 @@
 /// break. `Heap.make` can sit on any other allocator that honors alignment
 /// and can free a whole span from the pointer alone.
 package core.alloc.heap
+#shared_for_dylib
 
 /// Check block headers, double-frees, and cross-heap frees.
 #package_parameters(

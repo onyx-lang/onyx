@@ -9,6 +9,7 @@
 
 #include "wasm_emit.h"
 #include "errors.h"
+#include "utils.h"
 
 #define WASM_TYPE_INT32   0x7F
 #define WASM_TYPE_INT64   0x7E
@@ -59,9 +60,22 @@ typedef struct OutRel {
 typedef struct ForeignSym {
     AstFunction *fn;
     char *name;
+    char *module;
     i32 type_idx;
     i32 sym;
 } ForeignSym;
+
+typedef struct ExtraGlobalImport {
+    char *module;
+    char *name;
+    u8 type;
+} ExtraGlobalImport;
+
+typedef struct LoweredGlobal {
+    u32 size;
+    u32 align;
+    u8 bytes[8];
+} LoweredGlobal;
 
 typedef struct ObjImage {
     OnyxWasmModule *module;
@@ -108,6 +122,14 @@ typedef struct ObjImage {
     bh_arr(OutSym) syms;
     bh_arr(OutRel) code_relocs;
     bh_arr(OutRel) data_relocs;
+
+    b32 dylib;
+    u8 *global_import;
+    char **global_import_module;
+    char **global_import_name;
+    char **global_export_name;
+    bh_arr(ExtraGlobalImport) extra_global_imports;
+    bh_arr(LoweredGlobal) lowered;
 } ObjImage;
 
 static OnyxFilePos fallback_pos(OnyxWasmModule *module) {
@@ -342,6 +364,14 @@ static void add_foreign(ObjImage *img, AstFunction *fn) {
     ForeignSym fs = { 0 };
     fs.fn = fn;
     fs.name = name;
+    fs.module = "env";
+    if (img->dylib && fn->foreign.module_name && fn->foreign.module_name->token) {
+        OnyxToken *mt = fn->foreign.module_name->token;
+        char *modname = bh_alloc_array(img->module->context->gp_alloc, char, mt->length + 1);
+        i32 n = string_process_escape_seqs(modname, mt->text, mt->length);
+        modname[n] = 0;
+        if (modname[0]) fs.module = modname;
+    }
     fs.type_idx = type_idx;
     fs.sym = -1;
     bh_arr_push(img->foreigns, fs);
@@ -498,6 +528,33 @@ static void scan_function(ObjImage *img, i32 func_idx, i32 *queue, i32 *qt) {
     }
 }
 
+static b32 pkg_is_shared(Package *pkg) {
+    return pkg && pkg->shared_for_dylib;
+}
+
+static AstGlobal *global_by_index(OnyxWasmModule *module, i32 idx) {
+    bh_arr_each(AstGlobal *, pg, module->emitted_globals) {
+        AstGlobal *g = *pg;
+        if (!g || !bh_imap_has(&module->index_map, (u64) g)) continue;
+        if ((i32) bh_imap_get(&module->index_map, (u64) g) == idx) return g;
+    }
+    return NULL;
+}
+
+static DynGlobalImport *dyn_import_by_index(OnyxWasmModule *module, i32 idx) {
+    bh_arr_each(DynGlobalImport, d, module->dyn_global_imports) {
+        if ((i32) d->global_idx == idx) return d;
+    }
+    return NULL;
+}
+
+static char *stable_node_name(bh_allocator alloc, AstNode *node) {
+    if (!node || !node->token || node->token->length <= 0) return NULL;
+    Package *pkg = node->entity ? node->entity->package : NULL;
+    const char *pn = pkg && pkg->name ? pkg->name : "global";
+    return bh_aprintf(alloc, "%s.%b", pn, node->token->text, node->token->length);
+}
+
 static void collect_image(ObjImage *img) {
     OnyxWasmModule *module = img->module;
     bh_allocator alloc = module->context->gp_alloc;
@@ -524,6 +581,12 @@ static void collect_image(ObjImage *img) {
         img->sym_of_global = bh_alloc_array(alloc, i32, img->nglobals);
         img->defined_globals = bh_alloc_array(alloc, i32, img->nglobals);
         for (i32 i = 0; i < img->nglobals; i++) img->sym_of_global[i] = -1;
+        if (img->dylib) {
+            img->global_import = bh_alloc_array(alloc, u8, img->nglobals);
+            img->global_import_module = bh_alloc_array(alloc, char *, img->nglobals);
+            img->global_import_name = bh_alloc_array(alloc, char *, img->nglobals);
+            img->global_export_name = bh_alloc_array(alloc, char *, img->nglobals);
+        }
     }
     if (img->ndata > 0) {
         img->live_data = bh_alloc_array(alloc, u8, img->ndata + 1);
@@ -542,6 +605,21 @@ static void collect_image(ObjImage *img) {
         any_export = 1;
         AstNode *node = patch->node_related_to_patch;
         OnyxFilePos pos = patch->token_related_to_patch ? patch->token_related_to_patch->pos : fallback_pos(module);
+        if (node && node->kind == Ast_Kind_Global && img->dylib) {
+            AstGlobal *g = (AstGlobal *) node;
+            if (!bh_imap_has(&module->index_map, (u64) g)) {
+                werr(img, pos, "Export '%s' was not generated.", copy_token(alloc, patch->token_related_to_patch));
+                continue;
+            }
+            i32 gidx = (i32) bh_imap_get(&module->index_map, (u64) g);
+            if (gidx < 0 || gidx >= img->nglobals) {
+                werr(img, pos, "Export '%s' was not generated.", copy_token(alloc, patch->token_related_to_patch));
+                continue;
+            }
+            img->global_export_name[gidx] = copy_token(alloc, patch->token_related_to_patch);
+            img->global_needed[gidx] = 1;
+            continue;
+        }
         if (!node || node->kind != Ast_Kind_Function) {
             werr(img, pos, "Only functions can be exported from a wasm object.");
             continue;
@@ -631,6 +709,10 @@ static void collect_image(ObjImage *img) {
         bh_free(alloc, more);
     }
 
+    if (img->dylib && img->need_tls_data) {
+        werr(img, fallback_pos(module), "A wasm dylib cannot define thread-local data.");
+    }
+
     if (img->need_tls_data) img->need_tls = 1;
     if (img->need_stack || img->need_tls_data) img->need_memory = 1;
     if (img->live_data) {
@@ -642,6 +724,28 @@ static void collect_image(ObjImage *img) {
         if (img->have_tls && img->tls_g < (u64) img->nglobals) img->global_needed[img->tls_g] = 0;
         for (i32 i = 0; i < img->nglobals; i++) {
             if (!img->global_needed[i]) continue;
+            if (img->dylib) {
+                DynGlobalImport *di = dyn_import_by_index(module, i);
+                AstGlobal *gnode = global_by_index(module, i);
+                b32 shared = gnode && gnode->entity && gnode->entity->package
+                    && pkg_is_shared(gnode->entity->package)
+                    && !gnode->foreign.module_name;
+                if (di || shared) {
+                    img->global_import[i] = 1;
+                    if (di) {
+                        img->global_import_module[i] = di->module_name ? di->module_name : "dyn";
+                        img->global_import_name[i] = di->import_name;
+                    } else {
+                        img->global_import_module[i] = "env";
+                        img->global_import_name[i] = stable_node_name(alloc, (AstNode *) gnode);
+                    }
+                    if (!img->global_import_name[i]) {
+                        werr(img, fallback_pos(module), "A shared global has no name.");
+                        break;
+                    }
+                    continue;
+                }
+            }
             WasmGlobal *g = &module->globals[i];
             if (g->type != WASM_TYPE_INT32 && g->type != WASM_TYPE_INT64
                 && g->type != WASM_TYPE_FLOAT32 && g->type != WASM_TYPE_FLOAT64) {
@@ -655,6 +759,67 @@ static void collect_image(ObjImage *img) {
 
 static void push_sym(ObjImage *img, OutSym sym) {
     bh_arr_push(img->syms, sym);
+}
+
+static void externalize_dylib_data(ObjImage *img) {
+    if (!img->dylib || !img->live_data) return;
+    OnyxWasmModule *module = img->module;
+    bh_allocator alloc = module->context->gp_alloc;
+
+    bh_arr_each(AstMemRes *, pm, module->emitted_memres) {
+        AstMemRes *mem = *pm;
+        if (!mem || mem->threadlocal || mem->data_id == 0) continue;
+        if ((i32) mem->data_id > img->ndata) continue;
+        if (!img->live_data[mem->data_id]) continue;
+        if (!mem->entity || !mem->entity->package || !pkg_is_shared(mem->entity->package)) continue;
+        char *name = stable_node_name(alloc, (AstNode *) mem);
+        if (!name) continue;
+        img->live_data[mem->data_id] = 0;
+        OutSym sym = { 0 };
+        sym.kind = SYM_DATA;
+        sym.flags = SYM_UNDEFINED;
+        sym.name = name;
+        img->sym_of_datum[mem->data_id] = bh_arr_length(img->syms);
+        push_sym(img, sym);
+    }
+
+    bh_arr_each(bh__imap_entry, ent, module->type_info_data_ids.entries) {
+        Type *ty = type_lookup_by_id(module->context, (u32) ent->key);
+        if (!ty || ty->kind != Type_Kind_Basic || !ty->Basic.name) continue;
+        u32 id = (u32) ent->value;
+        if (id == 0 || (i32) id > img->ndata) continue;
+        if (!img->live_data[id]) continue;
+        img->live_data[id] = 0;
+        OutSym sym = { 0 };
+        sym.kind = SYM_DATA;
+        sym.flags = SYM_UNDEFINED;
+        sym.name = bh_aprintf(alloc, "typeinfo.%s", ty->Basic.name);
+        img->sym_of_datum[id] = bh_arr_length(img->syms);
+        push_sym(img, sym);
+    }
+}
+
+static void fill_lowered_global(WasmGlobal *g, LoweredGlobal *lg) {
+    u32 sz = 4;
+    if (g->type == WASM_TYPE_INT64 || g->type == WASM_TYPE_FLOAT64) sz = 8;
+    lg->size = sz;
+    lg->align = sz;
+    memset(lg->bytes, 0, sizeof lg->bytes);
+    WasmInstruction instr = { 0 };
+    if (g->initial_value && bh_arr_length(g->initial_value) > 0) instr = g->initial_value[0];
+    if (g->type == WASM_TYPE_INT32) {
+        i32 v = instr.data.i1;
+        memcpy(lg->bytes, &v, 4);
+    } else if (g->type == WASM_TYPE_INT64) {
+        i64 v = instr.data.l;
+        memcpy(lg->bytes, &v, 8);
+    } else if (g->type == WASM_TYPE_FLOAT32) {
+        float v = instr.data.f;
+        memcpy(lg->bytes, &v, 4);
+    } else if (g->type == WASM_TYPE_FLOAT64) {
+        double v = instr.data.d;
+        memcpy(lg->bytes, &v, 8);
+    }
 }
 
 static void build_symbols(ObjImage *img) {
@@ -718,16 +883,39 @@ static void build_symbols(ObjImage *img) {
         push_sym(img, sym);
     }
 
-    for (i32 i = 0; i < img->ndefined_globals; i++) {
-        i32 g = img->defined_globals[i];
-        OutSym sym = { 0 };
-        sym.kind = SYM_GLOBAL;
-        sym.flags = SYM_BINDING_LOCAL;
-        sym.index = imported_globals++;
-        sym.name = bh_aprintf(alloc, ".global.%d", g);
-        img->sym_of_global[g] = bh_arr_length(img->syms);
-        push_sym(img, sym);
+    if (img->global_import) {
+        for (i32 i = 0; i < img->nglobals; i++) {
+            if (!img->global_import[i]) continue;
+            OutSym sym = { 0 };
+            sym.kind = SYM_GLOBAL;
+            sym.flags = SYM_UNDEFINED;
+            sym.index = imported_globals++;
+            img->sym_of_global[i] = bh_arr_length(img->syms);
+            push_sym(img, sym);
+
+            ExtraGlobalImport eg;
+            eg.module = img->global_import_module[i] ? img->global_import_module[i] : "env";
+            eg.name = img->global_import_name[i];
+            eg.type = module->globals[i].type;
+            if (!img->extra_global_imports) bh_arr_new(alloc, img->extra_global_imports, 4);
+            bh_arr_push(img->extra_global_imports, eg);
+        }
     }
+
+    if (!img->dylib) {
+        for (i32 i = 0; i < img->ndefined_globals; i++) {
+            i32 g = img->defined_globals[i];
+            OutSym sym = { 0 };
+            sym.kind = SYM_GLOBAL;
+            sym.flags = SYM_BINDING_LOCAL;
+            sym.index = imported_globals++;
+            sym.name = bh_aprintf(alloc, ".global.%d", g);
+            img->sym_of_global[g] = bh_arr_length(img->syms);
+            push_sym(img, sym);
+        }
+    }
+
+    externalize_dylib_data(img);
 
     u32 seg = 0;
     if (img->live_data) {
@@ -746,6 +934,32 @@ static void build_symbols(ObjImage *img) {
             push_sym(img, sym);
             seg++;
         }
+    }
+
+    if (img->dylib) {
+        for (i32 i = 0; i < img->ndefined_globals; i++) {
+            i32 g = img->defined_globals[i];
+            LoweredGlobal lg;
+            fill_lowered_global(&module->globals[g], &lg);
+            if (!img->lowered) bh_arr_new(alloc, img->lowered, 4);
+            bh_arr_push(img->lowered, lg);
+
+            OutSym sym = { 0 };
+            sym.kind = SYM_DATA;
+            sym.flags = SYM_BINDING_LOCAL;
+            sym.index = seg++;
+            sym.offset = 0;
+            sym.size = lg.size;
+            if (img->global_export_name && img->global_export_name[g]) {
+                sym.flags = SYM_EXPORTED;
+                sym.name = img->global_export_name[g];
+            } else {
+                sym.name = bh_aprintf(alloc, ".global.%d", g);
+            }
+            img->sym_of_global[g] = bh_arr_length(img->syms);
+            push_sym(img, sym);
+        }
+        img->ndefined_globals = 0;
     }
 
     if (img->need_tls_data) {
@@ -924,8 +1138,71 @@ static i32 symbol_for_global(ObjImage *img, u64 g) {
     return -1;
 }
 
+static i32 scratch_local(ObjImage *img, WasmFunc *func, u32 group) {
+    i32 idx = 0;
+    if (func->type_idx >= 0 && func->type_idx < bh_arr_length(img->module->types) && img->module->types[func->type_idx])
+        idx = img->module->types[func->type_idx]->param_count;
+    for (u32 g = 0; g < group && g < 4; g++) idx += (i32) func->locals.allocated[g];
+    if (group < 4) idx += (i32) func->locals.allocated[group] - 1;
+    return idx;
+}
+
+static i32 global_index_for_sym(ObjImage *img, i32 symi) {
+    if (!img->sym_of_global) return -1;
+    for (i32 i = 0; i < img->nglobals; i++) {
+        if (img->sym_of_global[i] == symi) return i;
+    }
+    return -1;
+}
+
+static void write_global_as_data(ObjImage *img, WasmFunc *func, i32 symi, b32 is_set, bh_buffer *body, bh_arr(OutRel) *body_relocs) {
+    WasmType ty = WASM_TYPE_INT32;
+    i32 gidx = global_index_for_sym(img, symi);
+    if (gidx >= 0) ty = img->module->globals[gidx].type;
+
+    u8 load = WI_I32_LOAD;
+    u8 store = WI_I32_STORE;
+    u32 align = 2;
+    u32 group = 0;
+    if (ty == WASM_TYPE_INT64) { load = WI_I64_LOAD; store = WI_I64_STORE; align = 3; group = 1; }
+    else if (ty == WASM_TYPE_FLOAT32) { load = WI_F32_LOAD; store = WI_F32_STORE; align = 2; group = 2; }
+    else if (ty == WASM_TYPE_FLOAT64) { load = WI_F64_LOAD; store = WI_F64_STORE; align = 3; group = 3; }
+
+    if (is_set) {
+        i32 scratch = scratch_local(img, func, group);
+        bh_buffer_write_byte(body, WI_LOCAL_SET);
+        buf_uleb(body, (u64) scratch);
+        bh_buffer_write_byte(body, WI_I32_CONST);
+        u32 at = (u32) body->length;
+        buf_sleb5(body, 0);
+        record_reloc(img, body_relocs, RELOC_MEMORY_ADDR_SLEB, at, (u32) symi, 0);
+        bh_buffer_write_byte(body, WI_LOCAL_GET);
+        buf_uleb(body, (u64) scratch);
+        bh_buffer_write_byte(body, store);
+        buf_uleb(body, align);
+        buf_uleb(body, 0);
+        return;
+    }
+
+    bh_buffer_write_byte(body, WI_I32_CONST);
+    u32 at = (u32) body->length;
+    buf_sleb5(body, 0);
+    record_reloc(img, body_relocs, RELOC_MEMORY_ADDR_SLEB, at, (u32) symi, 0);
+    bh_buffer_write_byte(body, load);
+    buf_uleb(body, align);
+    buf_uleb(body, 0);
+}
+
 static void write_instr(ObjImage *img, WasmFunc *func, i32 func_idx, WasmInstruction *instr, i32 instr_index, bh_buffer *body, bh_arr(OutRel) *body_relocs) {
     if (instr->type == WI_NOP) return;
+
+    if ((instr->type == WI_GLOBAL_GET || instr->type == WI_GLOBAL_SET) && img->dylib) {
+        i32 symi = symbol_for_global(img, (u64) instr->data.l);
+        if (symi >= 0 && img->syms && symi < bh_arr_length(img->syms) && img->syms[symi].kind == SYM_DATA) {
+            write_global_as_data(img, func, symi, instr->type == WI_GLOBAL_SET, body, body_relocs);
+            return;
+        }
+    }
 
     if (instr->type & SIMD_INSTR_MASK) {
         bh_buffer_write_byte(body, 0xFD);
@@ -1072,9 +1349,10 @@ static void encode_object(ObjImage *img, bh_buffer *out) {
         }
     }
 
-    b32 has_import = img->need_memory || bh_arr_length(img->foreigns) || img->need_table || img->need_stack || img->need_tls;
+    i32 nextra_globals = bh_arr_length(img->extra_global_imports);
+    b32 has_import = img->need_memory || bh_arr_length(img->foreigns) || img->need_table || img->need_stack || img->need_tls || nextra_globals;
     if (has_import) {
-        i32 count = (img->need_memory ? 1 : 0) + bh_arr_length(img->foreigns) + (img->need_table ? 1 : 0) + (img->need_stack ? 1 : 0) + (img->need_tls ? 1 : 0);
+        i32 count = (img->need_memory ? 1 : 0) + bh_arr_length(img->foreigns) + (img->need_table ? 1 : 0) + (img->need_stack ? 1 : 0) + (img->need_tls ? 1 : 0) + nextra_globals;
         buf_uleb(&imports, (u64) count);
         if (img->need_memory) {
             write_wasm_name(&imports, "env");
@@ -1084,7 +1362,7 @@ static void encode_object(ObjImage *img, bh_buffer *out) {
             buf_uleb(&imports, 0);
         }
         for (i32 i = 0; i < bh_arr_length(img->foreigns); i++) {
-            write_wasm_name(&imports, "env");
+            write_wasm_name(&imports, img->foreigns[i].module ? img->foreigns[i].module : "env");
             write_wasm_name(&imports, img->foreigns[i].name);
             bh_buffer_write_byte(&imports, 0x00);
             buf_uleb(&imports, (u64) img->foreigns[i].type_idx);
@@ -1109,6 +1387,14 @@ static void encode_object(ObjImage *img, bh_buffer *out) {
             write_wasm_name(&imports, "__tls_base");
             bh_buffer_write_byte(&imports, 0x03);
             bh_buffer_write_byte(&imports, WASM_TYPE_INT32);
+            bh_buffer_write_byte(&imports, 0x01);
+        }
+        for (i32 i = 0; i < nextra_globals; i++) {
+            ExtraGlobalImport eg = img->extra_global_imports[i];
+            write_wasm_name(&imports, eg.module ? eg.module : "env");
+            write_wasm_name(&imports, eg.name ? eg.name : "");
+            bh_buffer_write_byte(&imports, 0x03);
+            bh_buffer_write_byte(&imports, eg.type ? eg.type : WASM_TYPE_INT32);
             bh_buffer_write_byte(&imports, 0x01);
         }
     }
@@ -1140,6 +1426,14 @@ static void encode_object(ObjImage *img, bh_buffer *out) {
         bh_arr(OutRel) body_relocs = NULL;
         bh_arr_new(alloc, body_relocs, 4);
 
+        LocalAllocator saved_locals = func->locals;
+        if (img->dylib && bh_arr_length(img->lowered) > 0) {
+            func->locals.allocated[0]++;
+            func->locals.allocated[1]++;
+            func->locals.allocated[2]++;
+            func->locals.allocated[3]++;
+        }
+
         write_locals(func, &body);
         for (i32 ii = 0; ii < bh_arr_length(func->code); ii++) {
             write_instr(img, func, fi, &func->code[ii], ii, &body, &body_relocs);
@@ -1156,9 +1450,11 @@ static void encode_object(ObjImage *img, bh_buffer *out) {
         if (body.length) bh_buffer_append(&code, body.data, body.length);
         bh_arr_free(body_relocs);
         bh_buffer_free(&body);
+        func->locals = saved_locals;
     }
 
-    i32 nsegments = img->ndata_segs + (img->need_tls_data ? 1 : 0);
+    i32 nlowered = bh_arr_length(img->lowered);
+    i32 nsegments = img->ndata_segs + nlowered + (img->need_tls_data ? 1 : 0);
     if (nsegments) {
         buf_uleb(&data, (u64) nsegments);
         for (i32 s = 0; s < img->ndata_segs; s++) {
@@ -1202,6 +1498,15 @@ static void encode_object(ObjImage *img, bh_buffer *out) {
             if (datum->length) bh_buffer_append(&data, bytes, (i32) datum->length);
             bh_free(alloc, bytes);
         }
+        for (i32 s = 0; s < nlowered; s++) {
+            LoweredGlobal lg = img->lowered[s];
+            bh_buffer_write_byte(&data, 0x00);
+            bh_buffer_write_byte(&data, 0x41);
+            bh_buffer_write_byte(&data, 0x00);
+            bh_buffer_write_byte(&data, 0x0b);
+            buf_uleb(&data, lg.size);
+            if (lg.size) bh_buffer_append(&data, lg.bytes, (i32) lg.size);
+        }
         if (img->need_tls_data) {
             bh_buffer_write_byte(&data, 0x00);
             bh_buffer_write_byte(&data, 0x41);
@@ -1226,6 +1531,12 @@ static void encode_object(ObjImage *img, bh_buffer *out) {
             WasmDatum *datum = &module->data[img->data_ids[s] - 1];
             write_wasm_name(&sub, ".data");
             buf_uleb(&sub, align_log2(datum->alignment ? datum->alignment : 1));
+            buf_uleb(&sub, 0);
+        }
+        for (i32 s = 0; s < nlowered; s++) {
+            LoweredGlobal lg = img->lowered[s];
+            write_wasm_name(&sub, ".data");
+            buf_uleb(&sub, align_log2(lg.align ? lg.align : 1));
             buf_uleb(&sub, 0);
         }
         if (img->need_tls_data) {
@@ -1341,6 +1652,16 @@ static void encode_object(ObjImage *img, bh_buffer *out) {
     }
     append_custom(out, "target_features", &features);
 
+    if (img->dylib) {
+        bh_buffer dy;
+        bh_buffer_init(&dy, alloc, 16);
+        buf_uleb(&dy, 1);
+        buf_uleb(&dy, (u64) img->ninit);
+        for (i32 i = 0; i < img->ninit; i++) buf_uleb(&dy, (u64) img->init_syms[i]);
+        append_custom(out, "onyx.dylib", &dy);
+        bh_buffer_free(&dy);
+    }
+
     bh_buffer_free(&types);
     bh_buffer_free(&imports);
     bh_buffer_free(&funcs);
@@ -1367,6 +1688,12 @@ static void free_image(ObjImage *img) {
     bh_arr_free(img->syms);
     bh_arr_free(img->code_relocs);
     bh_arr_free(img->data_relocs);
+    bh_free(alloc, img->global_import);
+    bh_free(alloc, img->global_import_module);
+    bh_free(alloc, img->global_import_name);
+    bh_free(alloc, img->global_export_name);
+    bh_arr_free(img->extra_global_imports);
+    bh_arr_free(img->lowered);
 }
 
 static b32 emit_object(OnyxWasmModule *module, bh_buffer *out) {
@@ -1376,8 +1703,29 @@ static b32 emit_object(OnyxWasmModule *module, bh_buffer *out) {
     img.stack_sym = -1;
     img.tls_sym = -1;
     img.tls_data_sym = -1;
+    img.dylib = module->context->options.emit_wasm_dylib;
 
     apply_object_fixups(module);
+
+    // #init procedures are checked, then finalized without code generation
+    // until something emits a call. A dylib never emits __run_init_procedures,
+    // so emit the library's own inits here. Core inits stay with the parent:
+    // several of them touch thread-local context, which a dylib cannot define.
+    module->doing_linking = 1;
+    if (module->context->builtins.init_procedures) {
+        bh_arr_each(AstFunction *, pinit, module->context->builtins.init_procedures) {
+            AstFunction *fn = *pinit;
+            const char *file;
+            if (!fn || fn->is_foreign || fn->is_object_link) continue;
+            if (bh_imap_has(&module->index_map, (u64) fn)) continue;
+            if (!fn->entity_body) continue;
+            file = fn->token && fn->token->pos.filename ? fn->token->pos.filename : "";
+            if (strstr(file, "/core/") || strstr(file, "\\core\\")) continue;
+            onyx_wasm_ensure_emitted(module, (AstNode *) fn);
+        }
+    }
+    module->doing_linking = 0;
+
     collect_image(&img);
     if (!img.failed) build_symbols(&img);
     if (!img.failed && out) encode_object(&img, out);

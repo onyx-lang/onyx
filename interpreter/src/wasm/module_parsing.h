@@ -418,6 +418,9 @@ static void parse_elem_section(build_context *ctx) {
     }
 
     ctx->func_table_arr_idx = ovm_program_register_static_ints(ctx->program, entry_count, (int *)ctx->module->elem_entries);
+    fori (i, 0, (int) entry_count) {
+        bh_arr_push(ctx->program->func_table, (i32) ctx->module->elem_entries[i]);
+    }
 
     if (ctx->module->tabletypes.size != 1) parse_fail(ctx, "element segment requires one table");
     ctx->module->tabletypes.data[0]->type.table.static_arr = ctx->func_table_arr_idx;

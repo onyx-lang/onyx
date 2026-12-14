@@ -2130,6 +2130,10 @@ struct Package {
     b32 is_included_somewhere : 1;
     b32 parameters_blocking : 1;
     b32 parameters_ready : 1;
+
+    // Set by `#shared_for_dylib`. Globals and data in this package are
+    // published by the parent and imported by a wasm dylib.
+    b32 shared_for_dylib : 1;
     // b32 submitted_live_entity : 1;
 };
 
@@ -2301,6 +2305,7 @@ struct CompileOptions {
     b32 running_perf : 1;
     b32 enable_jit   : 1;
     b32 emit_wasm_object : 1;
+    b32 emit_wasm_dylib  : 1;
 
     Runtime runtime;
 

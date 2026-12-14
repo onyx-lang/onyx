@@ -1,4 +1,5 @@
 package core.alloc.gc
+#shared_for_dylib
 /// "Garbage collection" is not somthing Onyx has. Even things
 /// like reference counted pointers is not something Onyx can
 /// do, because of Onyx's simpler semantics. That being said,

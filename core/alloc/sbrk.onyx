@@ -9,6 +9,7 @@
 /// sbrk's own range. The bytes of a live span belong entirely to the caller;
 /// sizes live in a side table outside those spans.
 package core.alloc.sbrk
+#shared_for_dylib
 
 use runtime
 use core

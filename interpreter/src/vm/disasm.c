@@ -150,6 +150,7 @@ static instr_format_t instr_formats[] = {
     { "br_gt_s", instr_format_br_cmp },
     { "br_ge", instr_format_br_cmp },
     { "br_ge_s", instr_format_br_cmp },
+    { "idx_table", instr_format_idx_arr },
 };
 
 void ovm_disassemble(ovm_program_t *program, u32 instr_addr, bh_buffer *instr_text) {

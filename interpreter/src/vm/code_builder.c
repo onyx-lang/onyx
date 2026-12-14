@@ -814,10 +814,10 @@ void ovm_code_builder_add_call(ovm_code_builder_t *builder, i32 func_idx, i32 pa
 void ovm_code_builder_add_indirect_call(ovm_code_builder_t *builder, i32 param_count, bool has_return_value) {
     ovm_instr_t call_instrs[2] = {0};
 
-    // idxarr %k, table, %j
-    call_instrs[0].full_instr = OVM_TYPED_INSTR(OVMI_IDX_ARR, OVM_TYPE_NONE);
+    // idx_table %k, func_table[%j]
+    call_instrs[0].full_instr = OVM_TYPED_INSTR(OVMI_IDX_TABLE, OVM_TYPE_NONE);
     call_instrs[0].r = NEXT_VALUE(builder);
-    call_instrs[0].a = builder->func_table_arr_idx;
+    call_instrs[0].a = 0;
     call_instrs[0].b = POP_VALUE(builder);
 
     call_instrs[1].full_instr = OVM_TYPED_INSTR(OVMI_CALLI, OVM_TYPE_NONE);

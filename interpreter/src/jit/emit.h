@@ -71,6 +71,7 @@ b32  ovm_jit_should_compile(ovm_program_t *program, i32 start, i32 end);
 /* Emit all compile-worthy functions. func_off[i] = text offset or -1;
    body_off[i] = offset of native_body from that function's entry. */
 b32  ovm_jit_emit_functions(ovm_program_t *program, ovm_emit_buf_t *buf, i32 *func_off, i32 *body_off);
+b32  ovm_jit_emit_functions_span(ovm_program_t *program, ovm_emit_buf_t *buf, i32 *func_off, i32 *body_off, i32 begin, i32 end);
 
 #if defined(__aarch64__) || defined(__arm64__)
 void ovm_jit_emit_arm64(ovm_emit_buf_t *buf, ovm_program_t *program, i32 start, i32 end);

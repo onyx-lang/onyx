@@ -1,0 +1,152 @@
+package main
+
+#load "core:onyx/toolchain/module"
+
+use core {*}
+use core.alloc.sbrk
+use runtime
+use onyx.toolchain {*}
+
+shared_value :: #wasm_global i32
+#export "shared_value" shared_value
+
+init_hits :: #wasm_global i32
+#export "init_hits" init_hits
+
+main :: () {
+    shared_value = 41;
+
+    b := Builder.make();
+    defer b->destroy();
+
+    core_root := os.env("ONYX_PATH") ?? "";
+    defer str.free(core_root);
+    if core_root == "" {
+        println("fail: ONYX_PATH");
+        return;
+    }
+    b->map_dir("core", tprintf("{}/core", core_root));
+    b->set_platform(.ONYX);
+    b->enable(.MULTI_THREADING);
+    b->enable(.EMIT_WASM_DYLIB);
+    b->add_source("tests/dynlink/plugin.src");
+    b->compile();
+
+    if b->has_errors() {
+        println("fail: plugin compile");
+        for err in b->get_errors() {
+            println(err.message);
+        }
+        return;
+    }
+
+    wasm := b->generate_output(.WASM);
+    switch wasm {
+        case .None {
+            println("fail: no wasm");
+            return;
+        }
+        case .Some as bytes {
+            if !os.File.write_contents("/tmp/onyx-dynlink-plugin.wasm", bytes) {
+                println("fail: plugin was not written");
+                return;
+            }
+        }
+    }
+
+    missing := runtime.dlopen("tests/dynlink/no-such-plugin.wasm");
+    if missing != 0 {
+        println("fail: missing file opened");
+        return;
+    }
+    if runtime.dlerror().count == 0 {
+        println("fail: missing file had no error");
+        return;
+    }
+
+    h := runtime.dlopen("/tmp/onyx-dynlink-plugin.wasm");
+    if h == 0 {
+        println("fail: dlopen");
+        println(runtime.dlerror());
+        return;
+    }
+    if init_hits != 1 {
+        println("fail: init");
+        println(init_hits);
+        return;
+    }
+
+    add := runtime.dlsym_func(h, "add", #type (i32, i32) -> i32);
+    if add.__funcidx == 0 {
+        println("fail: add missing");
+        println(runtime.dlerror());
+        return;
+    }
+    if add(2, 3) != 5 {
+        println("fail: add result");
+        return;
+    }
+
+    alloc_block := runtime.dlsym_func(h, "alloc_block", #type () -> rawptr);
+    if alloc_block.__funcidx == 0 {
+        println("fail: alloc_block missing");
+        println(runtime.dlerror());
+        return;
+    }
+    before := sbrk.break_address();
+    block := alloc_block();
+    after := sbrk.break_address();
+    if block == null {
+        println("fail: alloc returned null");
+        return;
+    }
+    if after <= before {
+        println("fail: break did not move");
+        return;
+    }
+    if (cast([&] u32) block)[0] != 0xD1A4C0DE {
+        println("fail: magic");
+        return;
+    }
+
+    type_i32 := runtime.dlsym_func(h, "type_i32", #type () -> rawptr);
+    type_plugin := runtime.dlsym_func(h, "type_plugin", #type () -> rawptr);
+    if type_i32.__funcidx == 0 || type_plugin.__funcidx == 0 {
+        println("fail: type lookup");
+        println(runtime.dlerror());
+        return;
+    }
+    t: type_expr = i32;
+    if type_i32() != cast(rawptr) t {
+        println("fail: i32 type identity");
+        return;
+    }
+    tp := type_plugin();
+    if tp == null || cast(u32) tp >= sbrk.break_address() {
+        println("fail: plugin type info");
+        return;
+    }
+
+    read_shared := runtime.dlsym_func(h, "read_shared", #type () -> i32);
+    if read_shared.__funcidx == 0 {
+        println("fail: read_shared missing");
+        println(runtime.dlerror());
+        return;
+    }
+    if read_shared() != 41 {
+        println("fail: shared value");
+        println(read_shared());
+        return;
+    }
+
+    if runtime.dlsym(h, "not_a_symbol") != null {
+        println("fail: missing symbol was found");
+        return;
+    }
+    if runtime.dlerror().count == 0 {
+        println("fail: missing symbol had no error");
+        return;
+    }
+
+    println("ok");
+}

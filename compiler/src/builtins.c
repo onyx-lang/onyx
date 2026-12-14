@@ -591,7 +591,10 @@ void introduce_build_options(Context *context) {
         return;
     }
 
-    AstNumLit* target_type = make_int_literal(context, context->options.emit_wasm_object ? 1 : 0);
+    i32 target_type_value = 0;
+    if (context->options.emit_wasm_dylib) target_type_value = 2;
+    else if (context->options.emit_wasm_object) target_type_value = 1;
+    AstNumLit* target_type = make_int_literal(context, target_type_value);
     target_type->type_node = Target_Type;
     add_entities_for_node(&context->entities, NULL, (AstNode *) target_type, NULL, NULL);
     symbol_builtin_introduce(context, p->scope, "target_type", (AstNode *) target_type);

@@ -1155,7 +1155,7 @@ i32 output_custom_section(OnyxWasmModule *module, bh_buffer *buff, WasmCustomSec
 }
 
 void onyx_wasm_module_write_to_buffer(OnyxWasmModule* module, bh_buffer* buffer) {
-    if (module->context->options.emit_wasm_object) {
+    if (module->context->options.emit_wasm_object || module->context->options.emit_wasm_dylib) {
         onyx_wasm_module_write_object(module, buffer);
         return;
     }

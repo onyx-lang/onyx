@@ -153,6 +153,7 @@ static const void *OVMI_DISPATCH_NAME[] = {
     IROW_PARTIAL(br_gt_s)
     IROW_PARTIAL(br_ge)
     IROW_PARTIAL(br_ge_s)
+    IROW_UNTYPED(idx_table)
 #if defined(_MSC_VER) && !defined(__clang__)
     default: goto OVMI_LABEL(illegal);
 }
@@ -436,6 +437,19 @@ OVMI_INSTR_EXEC(idx_arr) {
     NEXT_OP;
 }
 
+OVMI_INSTR_EXEC(idx_table) {
+    u32 idx = VAL(instr->b).u32;
+    if (idx >= (u32) bh_arr_length(state->program->func_table)) {
+        OVMI_EXCEPTION_HOOK;
+        ovm_value_t bad_val;
+        bad_val.type = OVM_TYPE_ERR;
+        return bad_val;
+    }
+
+    VAL(instr->r).i32 = state->program->func_table[idx];
+    NEXT_OP;
+}
+
 
 //
 // Function calling
@@ -511,15 +525,19 @@ OVMI_INSTR_EXEC(return) {
             DISPATCH; \
         } \
     } else { \
+        i32 saved_pc = (i32)(instr - code); \
         ovm_external_func_t external_func = state->external_funcs[func->external_func_idx]; \
         external_func.native_func(external_func.userdata, &state->param_buf[extra_params], &state->__tmp_value); \
-        memory = state->engine->memory; \
         if (state->__tmp_value.type == OVM_TYPE_ERR) { \
             ovm__func_teardown_stack_frame(state); \
             return state->__tmp_value; \
         } \
 \
         ovm__func_teardown_stack_frame(state); \
+        code = state->program->code; \
+        instr = &code[saved_pc]; \
+        memory = state->engine->memory; \
+        values = state->__frame_values; \
 \
         if (instr->r >= 0) { \
             VAL(instr->r).u64 = state->__tmp_value.u64; \

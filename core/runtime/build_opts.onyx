@@ -13,6 +13,7 @@ Runtime :: enum {
 Target_Type :: enum {
     Executable :: 0;
     Object     :: 1;
+    Dylib      :: 2;
 }
 
 // compiler_os        This is set by the compiler. It is not called 'os' because that conflicts with the 'core.os' package.

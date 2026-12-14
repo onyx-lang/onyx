@@ -126,7 +126,7 @@ __args :: (allocator: Allocator) -> [] cstr {
     return args;
 }
 
-#if !#defined(runtime.vars.no_entrypoint) {
+#if runtime.target_type == .Executable && !#defined(runtime.vars.no_entrypoint) {
     use main
     #local MAIN_FUNCTION :: main.main
 

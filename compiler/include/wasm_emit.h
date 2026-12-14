@@ -600,6 +600,14 @@ typedef struct WasmCustomSection {
     u32 len;
 } WasmCustomSection;
 
+// A wasm global the dylib imports from the parent (`#foreign "dyn"`, or a
+// shared allocator scalar). The index is the module's global index.
+typedef struct DynGlobalImport {
+    u32 global_idx;
+    char *module_name;
+    char *import_name;
+} DynGlobalImport;
+
 typedef enum DatumPatchInfoKind {
     Datum_Patch_Instruction,
     Datum_Patch_Data,
@@ -777,6 +785,9 @@ typedef struct OnyxWasmModule {
     bh_arr(AstFunction *) procedures_with_tags;
     bh_arr(AstMemRes *)   globals_with_tags;
     bh_arr(AstFunction *) all_procedures;
+    bh_arr(AstMemRes *)   emitted_memres;
+    bh_arr(AstGlobal *)   emitted_globals;
+    bh_arr(DynGlobalImport) dyn_global_imports;
 
     // NOTE: Used internally as a map from strings that represent function types,
     // 0x7f 0x7f : 0x7f ( (i32, i32) -> i32 )

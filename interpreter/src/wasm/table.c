@@ -19,10 +19,10 @@ wasm_ref_t *wasm_table_get(const wasm_table_t *table, unsigned int index) {
     ovm_program_t *program = tab->program;
     ovm_engine_t  *engine  = tab->engine;
 
-    // TODO bounds checking
-    wasm_func_t *func = tab->instance->funcs[
-        program->static_integers[program->static_data[tab->static_arr].start_idx + index]
-    ];
+    if (!program || index >= (unsigned int) bh_arr_length(program->func_table)) return NULL;
+    i32 func_id = program->func_table[index];
+    if (!tab->instance || func_id < 0 || func_id >= bh_arr_length(tab->instance->funcs)) return NULL;
+    wasm_func_t *func = tab->instance->funcs[func_id];
 
     wasm_ref_t *new_ref = bh_alloc(engine->store->arena_allocator, sizeof(*new_ref));
     new_ref->stored_obj = wasm_ref_stored_obj_func;

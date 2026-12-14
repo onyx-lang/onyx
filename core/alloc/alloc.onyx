@@ -1,4 +1,5 @@
 package core.alloc
+#shared_for_dylib
 
 #load "./arena"
 #load "./atomic"

@@ -5,6 +5,7 @@
 
 void ovm_engine_set_jit_enabled(ovm_engine_t *engine, b32 enabled);
 void ovm_jit_compile_program(ovm_engine_t *engine, ovm_program_t *program);
+void ovm_jit_compile_added(ovm_engine_t *engine, ovm_program_t *program, i32 begin, i32 end);
 
 typedef u64 (*ovm_jit_fn_t)(ovm_engine_t *engine, ovm_state_t *state, ovm_program_t *program);
 

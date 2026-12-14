@@ -33,6 +33,10 @@ struct wasm_store_t {
     ovm_engine_t    *memory_engine;
     bool             owns_memory_engine;
     wasm_instance_t *instance;
+
+    // When set, module_build parses a program but does not JIT it.
+    // The dynamic loader sets this while it splices a dylib into the live program.
+    bool defer_jit;
 };
 
 
@@ -176,6 +180,8 @@ struct wasm_module_t {
 
     debug_info_t debug_info;
 };
+
+void ovm_load_dynsym(wasm_module_t *module);
 
 struct wasm_func_inner_t {
     bool env_present;

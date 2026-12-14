@@ -5969,7 +5969,7 @@ CHECK_FUNC(process_directive, AstNode* directive) {
         if (exported->entity && exported->entity->state <= Entity_State_Check_Types)
             YIELD(directive->token->pos, "Waiting for exported type to be known.");
 
-        if (exported->kind != Ast_Kind_Function) {
+        if (exported->kind != Ast_Kind_Function && exported->kind != Ast_Kind_Global) {
             ONYX_ERROR(export->token->pos, Error_Critical, "Cannot export something that is not a procedure.");
             ERROR(exported->token->pos, "Here is the thing being exported that is not a procedure.");
         }
@@ -5980,9 +5980,11 @@ CHECK_FUNC(process_directive, AstNode* directive) {
 
         export->export_name = export->export_name_expr->token;
 
-        AstFunction *exported_func = (AstFunction *) export->export;
-        if (exported_func->exported_name == NULL) {
-            exported_func->exported_name = export->export_name;
+        if (exported->kind == Ast_Kind_Function) {
+            AstFunction *exported_func = (AstFunction *) export->export;
+            if (exported_func->exported_name == NULL) {
+                exported_func->exported_name = export->export_name;
+            }
         }
 
         return Check_Success;
@@ -6910,7 +6912,20 @@ CHECK_FUNC(foreign_block, AstForeignBlock *fb) {
             continue;
         }
 
+        if (ent->type == Entity_Type_Global_Header) {
+            ent->global->foreign.module_name = fb->module_name;
+            ent->global->foreign.import_name = (AstTyped *) make_string_literal(context, ent->global->token);
+        }
+
         if (ent->type == Entity_Type_Binding) {
+            // #wasm_global's own token is the '#' directive. The binding
+            // name is the symbol the parent exports and the loader looks up.
+            if (ent->binding && ent->binding->node && ent->binding->node->kind == Ast_Kind_Global) {
+                AstGlobal *g = (AstGlobal *) ent->binding->node;
+                g->foreign.module_name = fb->module_name;
+                g->foreign.import_name = (AstTyped *) make_string_literal(context, ent->binding->token);
+            }
+
             AstBinding* new_binding = onyx_ast_node_new(context->ast_alloc, sizeof(AstBinding), Ast_Kind_Binding);
             new_binding->token = ent->binding->token;
             new_binding->node = ent->binding->node;
