@@ -2943,6 +2943,24 @@ static AstType* parse_type_impl(OnyxParser* parser) {
                     type_can_be_done = 1;
                     break;
                 }
+
+                if (parse_possible_directive(parser, "cproc")) {
+                    OnyxToken* cproc_token = peek_token(-1);
+                    AstType* ftype = parse_function_type(parser, cproc_token);
+                    if (ftype && ftype->kind == Ast_Kind_Function_Type) {
+                        ((AstFunctionType *) ftype)->is_cproc = 1;
+                        *next_insertion = ftype;
+                        next_insertion = NULL;
+                        type_can_be_done = 1;
+                    } else {
+                        if (!parser->hit_unexpected_token) {
+                            ONYX_ERROR(cproc_token->pos, Error_Critical, "#cproc must be followed by a function type.");
+                            parser->hit_unexpected_token = 1;
+                        }
+                        next_insertion = NULL;
+                    }
+                    break;
+                }
             }
 
             case '.': {

@@ -1,0 +1,39 @@
+package onyx.ovm
+
+use runtime
+
+#if runtime.runtime == .Onyx {
+    #foreign "ovm" {
+        __dlopen :: (path_data: rawptr, path_len: u32) -> u32 ---
+        __dlsym_data :: (handle: u32, name_data: rawptr, name_len: u32) -> rawptr ---
+        __dlsym_func :: (handle: u32, name_data: rawptr, name_len: u32) -> u32 ---
+        __dlerror :: (buf: rawptr, cap: u32) -> u32 ---
+    }
+
+    load_library :: (path: str) -> u32 {
+        return __dlopen(path.data, cast(u32) path.count);
+    }
+
+    lookup_symbol :: (handle: u32, name: str) -> rawptr {
+        return __dlsym_data(handle, name.data, cast(u32) name.count);
+    }
+
+    // A #cproc value is the function index alone. A normal procedure
+    // value is that index plus a null closure.
+    lookup_function :: (handle: u32, name: str, $T: type_expr) -> T {
+        idx := __dlsym_func(handle, name.data, cast(u32) name.count);
+
+        #if sizeof T == sizeof #cproc () -> void {
+            return T.{ idx };
+        } else {
+            return T.{ idx, null };
+        }
+    }
+
+    last_error :: () -> str {
+        #persist buf: [256] u8;
+        n := __dlerror(~~buf, 256);
+        if n > 256 do n = 256;
+        return buf[0 .. n];
+    }
+}

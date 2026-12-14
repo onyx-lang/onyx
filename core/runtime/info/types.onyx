@@ -90,6 +90,7 @@ Type_Info_Function :: struct {
     parameter_types: [] type_expr;
 
     is_variadic: bool;
+    is_cproc: u32;
 }
 
 Type_Info_Array :: struct {

@@ -1267,6 +1267,10 @@ static b32 c_wasm_type(Type *type, u8 *out) {
     type = unwrap_type(type);
     if (!type) return 0;
     if (type_get_param_pass(type) != Param_Pass_By_Value) return 0;
+    if (type_is_cproc(type)) {
+        *out = 0x7f;
+        return 1;
+    }
     if (type->kind == Type_Kind_Pointer || type->kind == Type_Kind_MultiPointer) {
         *out = 0x7f;
         return 1;

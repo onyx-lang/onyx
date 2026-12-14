@@ -1,11 +1,12 @@
 package main
 
 #load "core:onyx/toolchain/module"
+#load "core:onyx/ovm"
 
 use core {*}
 use core.alloc.sbrk
-use runtime
 use onyx.toolchain {*}
+use onyx.ovm {*}
 
 shared_value :: #wasm_global i32
 #export "shared_value" shared_value
@@ -54,20 +55,20 @@ main :: () {
         }
     }
 
-    missing := runtime.dlopen("tests/dynlink/no-such-plugin.wasm");
+    missing := load_library("tests/dynlink/no-such-plugin.wasm");
     if missing != 0 {
         println("fail: missing file opened");
         return;
     }
-    if runtime.dlerror().count == 0 {
+    if last_error().count == 0 {
         println("fail: missing file had no error");
         return;
     }
 
-    h := runtime.dlopen("/tmp/onyx-dynlink-plugin.wasm");
+    h := load_library("/tmp/onyx-dynlink-plugin.wasm");
     if h == 0 {
-        println("fail: dlopen");
-        println(runtime.dlerror());
+        println("fail: load_library");
+        println(last_error());
         return;
     }
     if init_hits != 1 {
@@ -76,10 +77,10 @@ main :: () {
         return;
     }
 
-    add := runtime.dlsym_func(h, "add", #type (i32, i32) -> i32);
+    add := lookup_function(h, "add", #type (i32, i32) -> i32);
     if add.__funcidx == 0 {
         println("fail: add missing");
-        println(runtime.dlerror());
+        println(last_error());
         return;
     }
     if add(2, 3) != 5 {
@@ -87,10 +88,21 @@ main :: () {
         return;
     }
 
-    alloc_block := runtime.dlsym_func(h, "alloc_block", #type () -> rawptr);
+    add_thin := lookup_function(h, "add", #type #cproc (i32, i32) -> i32);
+    if add_thin.__funcidx == 0 {
+        println("fail: thin add missing");
+        println(last_error());
+        return;
+    }
+    if add_thin(2, 3) != 5 {
+        println("fail: thin add result");
+        return;
+    }
+
+    alloc_block := lookup_function(h, "alloc_block", #type () -> rawptr);
     if alloc_block.__funcidx == 0 {
         println("fail: alloc_block missing");
-        println(runtime.dlerror());
+        println(last_error());
         return;
     }
     before := sbrk.break_address();
@@ -109,11 +121,11 @@ main :: () {
         return;
     }
 
-    type_i32 := runtime.dlsym_func(h, "type_i32", #type () -> rawptr);
-    type_plugin := runtime.dlsym_func(h, "type_plugin", #type () -> rawptr);
+    type_i32 := lookup_function(h, "type_i32", #type () -> rawptr);
+    type_plugin := lookup_function(h, "type_plugin", #type () -> rawptr);
     if type_i32.__funcidx == 0 || type_plugin.__funcidx == 0 {
         println("fail: type lookup");
-        println(runtime.dlerror());
+        println(last_error());
         return;
     }
     t: type_expr = i32;
@@ -127,10 +139,10 @@ main :: () {
         return;
     }
 
-    read_shared := runtime.dlsym_func(h, "read_shared", #type () -> i32);
+    read_shared := lookup_function(h, "read_shared", #type () -> i32);
     if read_shared.__funcidx == 0 {
         println("fail: read_shared missing");
-        println(runtime.dlerror());
+        println(last_error());
         return;
     }
     if read_shared() != 41 {
@@ -139,11 +151,11 @@ main :: () {
         return;
     }
 
-    if runtime.dlsym(h, "not_a_symbol") != null {
+    if lookup_symbol(h, "not_a_symbol") != null {
         println("fail: missing symbol was found");
         return;
     }
-    if runtime.dlerror().count == 0 {
+    if last_error().count == 0 {
         println("fail: missing symbol had no error");
         return;
     }

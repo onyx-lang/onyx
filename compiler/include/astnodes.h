@@ -1067,6 +1067,10 @@ struct AstFunctionType  {
     AstType* return_type;
 
     u64 param_count;
+
+    // Set for `#cproc`. The value is only a function index.
+    b32 is_cproc;
+
     AstType* params[];
 };
 struct AstStructType {
@@ -2979,6 +2983,10 @@ static inline CallingConvention type_function_get_cc(Type* type) {
 }
 
 static inline ParamPassType type_get_param_pass(Type* type) {
+    Type* base = type;
+    while (base && base->kind == Type_Kind_Distinct) base = base->Distinct.base_type;
+    if (type_is_cproc(base)) return Param_Pass_By_Value;
+
     if (type_should_be_passed_like_a_struct(type) && !type_struct_is_just_one_basic_value(type)) {
         if (type_structlike_is_simple(type)) return Param_Pass_By_Multiple_Values;
         else                                 return Param_Pass_By_Implicit_Pointer;

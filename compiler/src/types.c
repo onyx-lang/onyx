@@ -183,6 +183,7 @@ b32 types_are_compatible(Context *context, Type* t1, Type* t2) {
 
         case Type_Kind_Function: {
             if (t2->kind != Type_Kind_Function) return 0;
+            if ((t1->flags & Type_Flag_Cproc) != (t2->flags & Type_Flag_Cproc)) return 0;
             if (t1->Function.param_count != t2->Function.param_count) return 0;
 
             if (!types_are_compatible(context, t1->Function.return_type, t2->Function.return_type)) return 0;
@@ -242,6 +243,19 @@ b32 types_are_compatible(Context *context, Type* t1, Type* t2) {
     return 0;
 }
 
+b32 type_function_signatures_match(Context *context, Type* a, Type* b) {
+    if (a == NULL || b == NULL) return 0;
+    if (a->kind != Type_Kind_Function || b->kind != Type_Kind_Function) return 0;
+    if (a->Function.param_count != b->Function.param_count) return 0;
+    if (!types_are_compatible(context, a->Function.return_type, b->Function.return_type)) return 0;
+
+    fori (i, 0, a->Function.param_count) {
+        if (!types_are_compatible(context, a->Function.params[i], b->Function.params[i])) return 0;
+    }
+
+    return 1;
+}
+
 u32 type_size_of(Type* type) {
     if (type == NULL) return 0;
 
@@ -249,7 +263,7 @@ u32 type_size_of(Type* type) {
         case Type_Kind_Basic:    return type->Basic.size;
         case Type_Kind_MultiPointer:
         case Type_Kind_Pointer:  return POINTER_SIZE;
-        case Type_Kind_Function: return 2 * POINTER_SIZE;
+        case Type_Kind_Function: return type_is_cproc(type) ? POINTER_SIZE : 2 * POINTER_SIZE;
         case Type_Kind_Array:    return type->Array.size;
         case Type_Kind_Struct:   return type->Struct.size;
         case Type_Kind_Enum:     return type_size_of(type->Enum.backing);
@@ -321,6 +335,7 @@ static Type* type_build_from_ast_inner(Context *context, AstType* type_node, b32
 
             Type* func_type = type_create(context, Type_Kind_Function, param_count);
             func_type->ast_type = type_node;
+            if (ftype_node->is_cproc) func_type->flags |= Type_Flag_Cproc;
             func_type->Function.param_count = param_count;
             func_type->Function.needed_param_count = param_count;
             func_type->Function.vararg_arg_pos = -1;
@@ -1338,6 +1353,9 @@ const char* type_get_unique_name(Context *context, Type* type) {
             char buf[1024];
             memset(buf, 0, 1024);
 
+            if (type->flags & Type_Flag_Cproc)
+                strncat(buf, "#cproc ", 1023);
+
             strncat(buf, "(", 1023);
             fori (i, 0, type->Function.param_count) {
                 strncat(buf, type_get_unique_name(context, type->Function.params[i]), 1023);
@@ -1418,6 +1436,9 @@ const char* type_get_name(Context *context, Type* type) {
         case Type_Kind_Function: {
             char buf[512];
             fori (i, 0, 512) buf[i] = 0;
+
+            if (type->flags & Type_Flag_Cproc)
+                strncat(buf, "#cproc ", 511);
 
             strncat(buf, "(", 511);
             fori (i, 0, type->Function.param_count) {
@@ -1555,7 +1576,8 @@ b32 type_lookup_member(Context *context, Type* type, char* member, StructMember*
         }
 
         case Type_Kind_Function: {
-            fori (i, 0, (i64) (sizeof(func_members) / sizeof(StructMember))) {
+            i64 member_limit = type_is_cproc(type) ? 1 : (i64) (sizeof(func_members) / sizeof(StructMember));
+            fori (i, 0, member_limit) {
                 if (strcmp(func_members[i].name, member) == 0) {
                     *smem = func_members[i];
                     if (smem->idx == 0) smem->type = context->types.basic[Basic_Kind_U32];
@@ -1564,6 +1586,8 @@ b32 type_lookup_member(Context *context, Type* type, char* member, StructMember*
                     return 1;
                 }
             }
+
+            return 0;
         }
 
         case Type_Kind_Union: {
@@ -1619,7 +1643,9 @@ b32 type_lookup_member_by_idx(Context *context, Type* type, i32 idx, StructMembe
         }
 
         case Type_Kind_Function: {
-            if (idx > 1) return 0;
+            if (type_is_cproc(type)) {
+                if (idx != 0) return 0;
+            } else if (idx > 1) return 0;
 
             *smem = func_members[idx];
             if (idx == 0) smem->type = context->types.basic[Basic_Kind_U32];
@@ -1653,7 +1679,7 @@ i32 type_linear_member_count(Type* type) {
     switch (type->kind) {
         case Type_Kind_Slice:
         case Type_Kind_VarArgs:  return 2;
-        case Type_Kind_Function: return 2;
+        case Type_Kind_Function: return type_is_cproc(type) ? 1 : 2;
         case Type_Kind_Compound: return bh_arr_length(type->Compound.linear_members);
         case Type_Kind_Distinct: return type_linear_member_count(type->Distinct.base_type);
         default: return 1;
@@ -1704,12 +1730,14 @@ b32 type_linear_member_lookup(Context *context, Type* type, i32 idx, TypeWithOff
             if (idx == 0) {
                 two->type = context->types.basic[Basic_Kind_U32];
                 two->offset = 0;
+                return 1;
             }
-            if (idx == 1) {
+            if (idx == 1 && !type_is_cproc(type)) {
                 two->type = context->types.basic[Basic_Kind_Rawptr];
                 two->offset = POINTER_SIZE;
+                return 1;
             }
-            return 1;
+            return 0;
 
         default: {
             if (idx > 0) return 0;
@@ -1749,7 +1777,7 @@ i32 type_get_idx_of_linear_member_with_offset(Type* type, u32 offset) {
         }
         case Type_Kind_Function: {
             if (offset == 0) return 0;
-            if (offset == POINTER_SIZE) return 1;
+            if (!type_is_cproc(type) && offset == POINTER_SIZE) return 1;
             return -1;
         }
         default:
@@ -1898,7 +1926,7 @@ u32 type_structlike_mem_count(Type* type) {
         case Type_Kind_Struct:   return type->Struct.mem_count;
         case Type_Kind_Slice:    return 2;
         case Type_Kind_VarArgs:  return 2;
-        case Type_Kind_Function: return 2;
+        case Type_Kind_Function: return type_is_cproc(type) ? 1 : 2;
         case Type_Kind_DynArray: return 4;
         case Type_Kind_Distinct: return type_structlike_mem_count(type->Distinct.base_type);
         case Type_Kind_Union:    return 2;

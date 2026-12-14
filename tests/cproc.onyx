@@ -1,0 +1,96 @@
+use core {*}
+use runtime.info
+
+inc :: (x: i32) -> i32 {
+    return x + 1;
+}
+
+apply :: (f: #cproc (i32) -> i32, x: i32) -> i32 {
+    return f(x);
+}
+
+pick :: () -> #cproc (i32) -> i32 {
+    return inc;
+}
+
+Slot :: struct {
+    handler: #cproc (i32) -> i32;
+}
+
+read_idx :: (handler: #cproc (i32) -> i32) -> u32 {
+    return handler.__funcidx;
+}
+
+main :: () {
+    if sizeof #cproc () -> void != 4 {
+        println("fail size cproc");
+        return;
+    }
+    if sizeof () -> void != 8 {
+        println("fail size fat");
+        return;
+    }
+
+    thin: #cproc (i32) -> i32 = inc;
+    if thin(41) != 42 {
+        println("fail thin call");
+        return;
+    }
+    if thin.__funcidx == 0 || read_idx(thin) == 0 || read_idx(thin) != thin.__funcidx {
+        println("fail funcidx");
+        return;
+    }
+
+    fat: (i32) -> i32 = thin;
+    if fat(41) != 42 {
+        println("fail widen");
+        return;
+    }
+
+    stored: (i32) -> i32 = inc;
+    thin2 := cast(#cproc (i32) -> i32) stored;
+    if thin2(41) != 42 {
+        println("fail cast");
+        return;
+    }
+
+    if apply(inc, 41) != 42 {
+        println("fail param");
+        return;
+    }
+    if pick()(41) != 42 {
+        println("fail return");
+        return;
+    }
+
+    slot: Slot;
+    slot.handler = inc;
+    if sizeof Slot != 4 {
+        println("fail struct");
+        return;
+    }
+    if slot.handler(41) != 42 {
+        println("fail field");
+        return;
+    }
+
+    nothing: #cproc () -> void = null_proc;
+    bare: () -> void = null_proc;
+    if nothing.__funcidx != bare.__funcidx {
+        println("fail null");
+        return;
+    }
+
+    thin_info := cast(&info.Type_Info_Function) info.get_type_info(typeof thin);
+    fat_info := cast(&info.Type_Info_Function) info.get_type_info(typeof stored);
+    if thin_info.is_cproc == 0 {
+        println("fail info");
+        return;
+    }
+    if fat_info.is_cproc != 0 {
+        println("fail info fat");
+        return;
+    }
+
+    println("ok");
+}

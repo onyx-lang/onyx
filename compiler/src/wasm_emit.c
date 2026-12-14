@@ -62,7 +62,10 @@ static WasmType onyx_type_to_wasm_type(Type* type) {
     if (type->kind == Type_Kind_Distinct) return onyx_type_to_wasm_type(type->Distinct.base_type);
     if (type->kind == Type_Kind_Pointer)  return WASM_TYPE_PTR;
     if (type->kind == Type_Kind_Array)    return WASM_TYPE_PTR;
-    if (type->kind == Type_Kind_Function) return WASM_TYPE_VOID;
+    if (type->kind == Type_Kind_Function) {
+        if (type->flags & Type_Flag_Cproc) return WASM_TYPE_INT32;
+        return WASM_TYPE_VOID;
+    }
     if (type->kind == Type_Kind_MultiPointer) return WASM_TYPE_PTR;
 
     if (type->kind == Type_Kind_Basic) {
@@ -83,6 +86,10 @@ static WasmType onyx_type_to_wasm_type(Type* type) {
     }
 
     return WASM_TYPE_VOID;
+}
+
+static b32 function_drops_closure(Type *type) {
+    return type && type->kind == Type_Kind_Function && !type_is_cproc(type);
 }
 
 static b32 onyx_type_is_multiple_wasm_values(Type *type) {
@@ -1138,7 +1145,14 @@ EMIT_FUNC(store_instruction, Type* type, u32 offset) {
         return;
     }
 
-    if (type->kind == Type_Kind_Function) assert(5678 && 0);
+    if (type->kind == Type_Kind_Function) {
+        if (type_is_cproc(type)) {
+            WID(NULL, WI_I32_STORE, ((WasmInstructionData) { 2, offset }));
+            *pcode = code;
+            return;
+        }
+        assert(5678 && 0);
+    }
     if (type->kind == Type_Kind_Struct)   type = type_struct_is_just_one_basic_value(type);
     if (type->kind == Type_Kind_Enum)     type = type->Enum.backing;
 
@@ -1263,7 +1277,14 @@ EMIT_FUNC(load_instruction, Type* type, u32 offset) {
 
     if (type->kind == Type_Kind_Struct)   type = type_struct_is_just_one_basic_value(type);
     if (type->kind == Type_Kind_Enum)     type = type->Enum.backing;
-    if (type->kind == Type_Kind_Function) assert(1234 && 0);
+    if (type->kind == Type_Kind_Function) {
+        if (type_is_cproc(type)) {
+            WID(NULL, WI_I32_LOAD, ((WasmInstructionData) { 2, offset }));
+            *pcode = code;
+            return;
+        }
+        assert(1234 && 0);
+    }
 
     assert(type);
 
@@ -1901,7 +1922,7 @@ EMIT_FUNC(binop, AstBinaryOp* binop) {
         u64 tmp_local = local_raw_allocate(mod->local_alloc, WASM_TYPE_INT32);
 
         emit_expression(mod, &code, binop->left);
-        if (binop->left->type->kind == Type_Kind_Function) {
+        if (function_drops_closure(binop->left->type)) {
             WI(NULL, WI_DROP);
         }
 
@@ -1910,7 +1931,7 @@ EMIT_FUNC(binop, AstBinaryOp* binop) {
         WIL(NULL, WI_COND_JUMP, 0);
 
         emit_expression(mod, &code, binop->right);
-        if (binop->right->type->kind == Type_Kind_Function) {
+        if (function_drops_closure(binop->right->type)) {
             WI(NULL, WI_DROP);
         }
 
@@ -1930,7 +1951,7 @@ EMIT_FUNC(binop, AstBinaryOp* binop) {
         u64 tmp_local = local_raw_allocate(mod->local_alloc, WASM_TYPE_INT32);
 
         emit_expression(mod, &code, binop->left);
-        if (binop->left->type->kind == Type_Kind_Function) {
+        if (function_drops_closure(binop->left->type)) {
             WI(NULL, WI_DROP);
         }
 
@@ -1938,7 +1959,7 @@ EMIT_FUNC(binop, AstBinaryOp* binop) {
         WIL(NULL, WI_COND_JUMP, 0);
 
         emit_expression(mod, &code, binop->right);
-        if (binop->right->type->kind == Type_Kind_Function) {
+        if (function_drops_closure(binop->right->type)) {
             WI(NULL, WI_DROP);
         }
 
@@ -1982,12 +2003,12 @@ EMIT_FUNC(binop, AstBinaryOp* binop) {
     }
 
     emit_expression(mod, &code, binop->left);
-    if (binop->left->type->kind == Type_Kind_Function) {
+    if (function_drops_closure(binop->left->type)) {
         WI(NULL, WI_DROP);
     }
 
     emit_expression(mod, &code, binop->right);
-    if (binop->right->type->kind == Type_Kind_Function) {
+    if (function_drops_closure(binop->right->type)) {
         WI(NULL, WI_DROP);
     }
 
@@ -2329,8 +2350,10 @@ EMIT_FUNC(call, AstCall* call) {
     } else {
         emit_expression(mod, &code, call->callee);
 
-        u64 global_closure_base_idx = bh_imap_get(&mod->index_map, (u64) &mod->context->builtins.closure_base);
-        WIL(NULL, WI_GLOBAL_SET, global_closure_base_idx);
+        if (!type_is_cproc(call->callee->type)) {
+            u64 global_closure_base_idx = bh_imap_get(&mod->index_map, (u64) &mod->context->builtins.closure_base);
+            WIL(NULL, WI_GLOBAL_SET, global_closure_base_idx);
+        }
 
         i32 type_idx = generate_type_idx(mod, call->callee->type);
         WID(NULL, WI_CALL_INDIRECT, ((WasmInstructionData) { type_idx, 0x00 }));
@@ -3753,6 +3776,20 @@ EMIT_FUNC(expression, AstTyped* expr) {
                 WIL(NULL, WI_LOCAL_GET, localidx);
             }
 
+            // A #cproc parameter is the function index itself. Loading through
+            // that index would treat it as an address.
+            else if ((field->expr->kind == Ast_Kind_Param || field->expr->kind == Ast_Kind_Local)
+                     && type_is_cproc(field->expr->type)) {
+                u64 localidx = bh_imap_get(&mod->local_map, (u64) field->expr);
+                if (localidx & LOCAL_IS_WASM) {
+                    WIL(NULL, WI_LOCAL_GET, localidx);
+                } else {
+                    u64 offset = 0;
+                    emit_field_access_location(mod, &code, field, &offset);
+                    emit_load_instruction(mod, &code, field->type, offset);
+                }
+            }
+
             else if (field->is_union_variant_access) {
                 u64 intermediate_local = emit_local_allocation(mod, &code, (AstTyped *) field);
                 assert((intermediate_local & LOCAL_IS_WASM) == 0);
@@ -4090,8 +4127,20 @@ EMIT_FUNC(cast, AstUnaryOp* cast) {
         return;
     }
 
+    if (from->kind == Type_Kind_Function && to->kind == Type_Kind_Function) {
+        if (!type_is_cproc(from) && type_is_cproc(to)) {
+            WI(NULL, WI_DROP);
+        } else if (type_is_cproc(from) && !type_is_cproc(to)) {
+            WIL(NULL, WI_PTR_CONST, 0);
+        }
+        *pcode = code;
+        return;
+    }
+
     if (to->kind == Type_Kind_Basic && from->kind == Type_Kind_Function) {
-        WI(NULL, WI_DROP);
+        if (!type_is_cproc(from)) {
+            WI(NULL, WI_DROP);
+        }
         *pcode = code;
         return;
     }
@@ -4322,7 +4371,9 @@ EMIT_FUNC(zero_value_for_type, Type* type, OnyxToken* where, AstTyped *alloc_nod
     } else if (type->kind == Type_Kind_Function) {
         note_table_index(mod, code, function_at_element(mod, mod->null_proc_func_idx));
         WID(NULL, WI_I32_CONST, mod->null_proc_func_idx);
-        WIL(NULL, WI_I32_CONST, 0);
+        if (!type_is_cproc(type)) {
+            WIL(NULL, WI_I32_CONST, 0);
+        }
 
     } else if (type->kind == Type_Kind_Distinct) {
         emit_zero_value_for_type(mod, &code, type->Distinct.base_type, where, alloc_node);
@@ -5023,6 +5074,39 @@ static b32 emit_constexpr_(ConstExprContext *ctx, AstTyped *node, u32 offset) {
     case Ast_Kind_Enum_Value: {
         AstEnumValue* ev = (AstEnumValue *) node;
         retval &= emit_constexpr_(ctx, (AstTyped *) ev->value, offset);
+        break;
+    }
+
+    case Ast_Kind_Unary_Op: {
+        AstUnaryOp* unop = (AstUnaryOp *) node;
+        if (unop->operation != Unary_Op_Cast) return 0;
+
+        Type* from = unop->expr->type;
+        Type* to = node->type;
+        if (!from || !to || from->kind != Type_Kind_Function || to->kind != Type_Kind_Function) return 0;
+
+        if (!type_is_cproc(from) && type_is_cproc(to)) {
+            if (unop->expr->kind != Ast_Kind_Function) return 0;
+
+            AstFunction* func = (AstFunction *) unop->expr;
+            CE(u32, 0) = get_element_idx(ctx->module, func);
+
+            DatumPatchInfo table_patch = { 0 };
+            table_patch.kind = Datum_Patch_Table_Index;
+            table_patch.index = ctx->data_id;
+            table_patch.location = offset;
+            table_patch.node_to_use_if_data_id_is_null = (AstNode *) func;
+            bh_arr_push_unsafe(ctx->module->data_patches, table_patch);
+            break;
+        }
+
+        if (type_is_cproc(from) && !type_is_cproc(to)) {
+            if (!emit_constexpr_(ctx, unop->expr, offset)) return 0;
+            CE(u32, POINTER_SIZE) = 0;
+            break;
+        }
+
+        retval &= emit_constexpr_(ctx, unop->expr, offset);
         break;
     }
 

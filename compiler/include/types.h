@@ -205,7 +205,8 @@ typedef enum TypeKind {
 #undef TYPE_KIND
 
 enum TypeFlag {
-    Type_Flag_Default
+    Type_Flag_Default = 0,
+    Type_Flag_Cproc   = 1 << 0,
 };
 
 struct Type {
@@ -226,6 +227,12 @@ struct Type {
     };
 };
 
+static inline b32 type_is_cproc(Type* type) {
+    return type
+        && type->kind == Type_Kind_Function
+        && (type->flags & Type_Flag_Cproc) != 0;
+}
+
 struct Context;
 struct AstType;
 struct AstFunction;
@@ -238,6 +245,7 @@ void types_dump_type_info(struct Context *context);
 Type* type_lookup_by_id(struct Context *context, u32 id);
 
 b32 types_are_compatible(struct Context *context, Type* t1, Type* t2);
+b32 type_function_signatures_match(struct Context *context, Type* a, Type* b);
 u32 type_size_of(Type* type);
 u32 type_alignment_of(Type* type);
 Type* type_build_from_ast(struct Context *context, struct AstType* type_node);

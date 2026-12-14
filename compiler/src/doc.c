@@ -206,6 +206,9 @@ void type_node_write(Context *context, bh_buffer *buffer, void *vnode) {
             return;
 
         case Ast_Kind_Function_Type:
+            if (((AstFunctionType *) node)->is_cproc)
+                bh_buffer_write_string(buffer, "#cproc ");
+
             bh_buffer_write_byte(buffer, '(');
 
             fori (i, 0, (i64) ((AstFunctionType *) node)->param_count) {

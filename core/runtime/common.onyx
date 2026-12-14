@@ -76,34 +76,7 @@ __assert_handler :: (msg: str, site: CallSite) {
     #library "ovm"
 
     #foreign "ovm" {
-        __dlopen :: (path_data: rawptr, path_len: u32) -> u32 ---
-        __dlsym_data :: (handle: u32, name_data: rawptr, name_len: u32) -> rawptr ---
-        __dlsym_func :: (handle: u32, name_data: rawptr, name_len: u32) -> u32 ---
-        __dlerror :: (buf: rawptr, cap: u32) -> u32 ---
         __ovm_mark_ready :: () ---
-    }
-
-    dlopen :: (path: str) -> u32 {
-        return __dlopen(path.data, cast(u32) path.count);
-    }
-
-    dlsym :: (handle: u32, name: str) -> rawptr {
-        return __dlsym_data(handle, name.data, cast(u32) name.count);
-    }
-
-    dlsym_func :: (handle: u32, name: str, $T: type_expr) -> T {
-        idx := __dlsym_func(handle, name.data, cast(u32) name.count);
-        if idx == 0 {
-            return T.{ 0, null };
-        }
-        return T.{ idx, null };
-    }
-
-    dlerror :: () -> str {
-        #persist buf: [256] u8;
-        n := __dlerror(~~buf, 256);
-        if n > 256 do n = 256;
-        return buf[0 .. n];
     }
 }
 

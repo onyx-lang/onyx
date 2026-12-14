@@ -531,6 +531,7 @@ AstNode* ast_clone(Context *context, void* n) {
         case Ast_Kind_Function_Type:
             C(AstFunctionType, return_type);
             ((AstFunctionType *) nn)->param_count = ((AstFunctionType *) node)->param_count;
+            ((AstFunctionType *) nn)->is_cproc = ((AstFunctionType *) node)->is_cproc;
             fori (i, 0, (i64) ((AstFunctionType *) nn)->param_count) {
                 ((AstFunctionType *) nn)->params[i] = (AstType *) ast_clone(context, ((AstFunctionType *) node)->params[i]);
             }

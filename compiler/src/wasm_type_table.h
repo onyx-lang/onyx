@@ -342,6 +342,7 @@ static i32 build_type_info_for_function(struct TypeBuilderContext *ctx, Type *ty
     WRITE_SLICE(0, type->Function.param_count);
 
     bh_buffer_write_u32(&ctx->buffer, type->Function.vararg_arg_pos > 0 ? 1 : 0);
+    bh_buffer_write_u32(&ctx->buffer, (type->flags & Type_Flag_Cproc) ? 1 : 0);
 
     return offset;
 }

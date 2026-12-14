@@ -2418,8 +2418,13 @@ static void consider_closest_type(Context *context, Type *type, char *sym, char 
         }
 
         case Type_Kind_Function: {
-            const char *names[] = { "__funcidx", "closure" };
-            consider_closest_fixed_names(context, names, 2, sym, closest, best);
+            if (type_is_cproc(type)) {
+                const char *names[] = { "__funcidx" };
+                consider_closest_fixed_names(context, names, 1, sym, closest, best);
+            } else {
+                const char *names[] = { "__funcidx", "closure" };
+                consider_closest_fixed_names(context, names, 2, sym, closest, best);
+            }
             break;
         }
 

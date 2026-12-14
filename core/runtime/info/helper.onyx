@@ -123,6 +123,9 @@ write_type_name :: (writer: &io.Writer, t: type_expr) {
 
         case .Function {
             f := cast(&Type_Info_Function) info;
+            if f.is_cproc != 0 {
+                io.Writer.write_str(writer, "#cproc ");
+            }
             io.Writer.write_str(writer, "(");
 
             i := 0;
@@ -273,6 +276,7 @@ union_constructed_from :: (union_type: type_expr, base_type: type_expr) -> bool 
     if t1.parameter_types.count != t2.parameter_types.count do return false;
     if t1.return_type           != t2.return_type           do return false;
     if t1.is_variadic           != t2.is_variadic           do return false;
+    if t1.is_cproc              != t2.is_cproc              do return false;
 
     while i := 0; i < t1.parameter_types.count {
         // @Robustness // This does not handle nested procedure types

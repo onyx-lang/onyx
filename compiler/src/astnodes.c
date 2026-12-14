@@ -779,8 +779,15 @@ TypeMatch unify_node_and_type_(Context *context, AstTyped** pnode, Type* type, b
 
     // HACK: NullProcHack
     // The null_proc matches any procedure, and because of that, will cause a runtime error if you
-    // try to call it.
-    if (type->kind == Type_Kind_Function && (node->flags & Ast_Flag_Proc_Is_Null) != 0) return TYPE_MATCH_SUCCESS;
+    // try to call it. A thin destination still needs the cast so the closure word is dropped.
+    if (type->kind == Type_Kind_Function && (node->flags & Ast_Flag_Proc_Is_Null) != 0) {
+        if (permanent && type_is_cproc(type)) {
+            AstUnaryOp* cast_node = make_cast(context, node, type);
+            if (node->flags & Ast_Flag_Comptime) cast_node->flags |= Ast_Flag_Comptime;
+            *pnode = (AstTyped *) cast_node;
+        }
+        return TYPE_MATCH_SUCCESS;
+    }
 
     // The normal case where everything works perfectly.
     Type* node_type = get_expression_type(context, node);
@@ -1081,6 +1088,28 @@ TypeMatch unify_node_and_type_(Context *context, AstTyped** pnode, Type* type, b
 
         call->ignored_return_value_count = type_linear_member_count(node_type) - keep;
 
+        return TYPE_MATCH_SUCCESS;
+    }
+
+    // Fat and thin function values share a signature but not a representation.
+    // Thin to fat is implicit and pushes a null closure. Fat to thin drops the
+    // closure and is only implicit for a bare procedure with no captures.
+    if (node_type && node_type->kind == Type_Kind_Function && type->kind == Type_Kind_Function
+        && type_function_signatures_match(context, node_type, type)
+        && type_is_cproc(node_type) != type_is_cproc(type)) {
+
+        b32 allow = 1;
+        if (type_is_cproc(type)) {
+            allow = node->kind == Ast_Kind_Function && ((AstFunction *) node)->captures == NULL;
+        }
+
+        if (!allow) return TYPE_MATCH_FAILED;
+
+        if (permanent) {
+            AstUnaryOp* cast_node = make_cast(context, node, type);
+            if (node->flags & Ast_Flag_Comptime) cast_node->flags |= Ast_Flag_Comptime;
+            *pnode = (AstTyped *) cast_node;
+        }
         return TYPE_MATCH_SUCCESS;
     }
 
@@ -1497,6 +1526,13 @@ b32 cast_is_legal(Context *context, Type* from_, Type* to_, char** err_msg) {
 
     if (from->kind == Type_Kind_DynArray || to->kind == Type_Kind_DynArray) {
         *err_msg = "Cannot cast to or from a dynamic array.";
+        return 0;
+    }
+
+    if (from->kind == Type_Kind_Function && to->kind == Type_Kind_Function) {
+        if (type_function_signatures_match(context, from, to)) return 1;
+
+        *err_msg = "Cannot cast between these function types.";
         return 0;
     }
 
