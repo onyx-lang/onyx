@@ -1,0 +1,59 @@
+use core {*}
+use runtime
+use core.intrinsics.wasm { memory_grow }
+
+// Stack is 16 pages. A short reservation makes sbrk call memory.grow
+// without walking the default 64MB tail.
+runtime.vars.link_options :: Link_Options.{ memory_min_size = 32 }
+
+PAGE :: 65536
+
+sentinel_ok :: (addr: u32, pages: u32, byte: u8) -> bool {
+    bytes := cast([&] u8) addr;
+    n := pages * PAGE;
+    for i in 0 .. n {
+        if bytes[i] != byte do return false;
+    }
+    return true;
+}
+
+overlaps :: (ptr: rawptr, size: u32, foreign: u32, foreign_end: u32) -> bool {
+    lo := cast(u32) ptr;
+    if lo > ~cast(u32) 0 - size do return true;
+    hi := lo + size;
+    return lo < foreign_end && hi > foreign;
+}
+
+main :: () {
+    a := context.allocator;
+
+    warm := raw_alloc(a, 16);
+    assert(warm != null, "warm");
+    raw_free(a, warm);
+
+    prev := memory_grow(2);
+    assert(prev >= 0, "foreign grow");
+    foreign := (cast(u32) prev) << 16;
+    foreign_end := foreign + (2 * PAGE);
+    memory.set(cast(rawptr) foreign, 0x5A, 2 * PAGE);
+    assert(sentinel_ok(foreign, 2, 0x5A), "sentinel written");
+
+    big := raw_alloc(a, 3 << 20);
+    assert(big != null, "alloc");
+    assert(!overlaps(big, 3 << 20, foreign, foreign_end), "alloc outside foreign");
+    assert(sentinel_ok(foreign, 2, 0x5A), "sentinel after alloc");
+
+    grown := raw_resize(a, big, 4 << 20);
+    assert(grown != null, "resize");
+    assert(!overlaps(grown, 4 << 20, foreign, foreign_end), "resize outside foreign");
+    assert(sentinel_ok(foreign, 2, 0x5A), "sentinel after resize");
+
+    raw_free(a, grown);
+    again := raw_alloc(a, 3 << 20);
+    assert(again != null, "realloc");
+    assert(!overlaps(again, 3 << 20, foreign, foreign_end), "reuse outside foreign");
+    assert(sentinel_ok(foreign, 2, 0x5A), "sentinel after reuse");
+    raw_free(a, again);
+
+    println("ok");
+}

@@ -1,0 +1,34 @@
+use core {*}
+
+#package_parameters core.alloc.heap(Debug = true)
+
+main :: () {
+    default_log_level(.Critical);
+    a := context.allocator;
+
+    p := raw_alloc(a, 32);
+    assert(p != null, "alloc");
+    *cast(&u32) p = 1;
+    raw_free(a, p);
+    raw_free(a, p);
+
+    q := raw_alloc(a, 32);
+    other := raw_alloc(a, 32);
+    assert(q != null && other != null && q != other, "after double free");
+    *cast(&u32) q = 1234;
+    *cast(&u32) other = 5678;
+    assert(*cast(&u32) q == 1234 && *cast(&u32) other == 5678, "value");
+    raw_free(a, q);
+    raw_free(a, other);
+
+    local: u32 = 1;
+    raw_free(a, &local);
+
+    r := raw_alloc(a, 32);
+    assert(r != null, "after bad free");
+    *cast(&u32) r = 7;
+    assert(*cast(&u32) r == 7, "value after bad free");
+    raw_free(a, r);
+
+    println("ok");
+}
