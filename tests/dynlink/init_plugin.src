@@ -1,0 +1,29 @@
+package plugin
+
+use core {*}
+
+ready: i32
+
+#init () {
+    ready = 7
+}
+
+read_ready :: () -> i32 {
+    return ready
+}
+#export "read_ready" read_ready
+
+Widget :: struct {
+    n: i32
+}
+
+@conv.Custom_Format_Proc.{ Widget }
+(output: &conv.Format_Output, _: &conv.Format, w: &Widget) {
+    conv.format(output, "W{}", w.n)
+}
+
+formatted_custom :: () -> bool {
+    w := Widget.{ n = 4 }
+    return tprintf("{}", w) == "W4"
+}
+#export "formatted_custom" formatted_custom

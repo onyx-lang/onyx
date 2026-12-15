@@ -1772,18 +1772,15 @@ static b32 emit_object(OnyxWasmModule *module, bh_buffer *out) {
 
     // #init procedures are checked, then finalized without code generation
     // until something emits a call. A dylib never emits __run_init_procedures,
-    // so emit the library's own inits here. Core inits stay with the parent:
-    // several of them touch thread-locals other than #shared context, which a dylib cannot define.
+    // so emit every init in this image here. The loader calls that list when
+    // the library is loaded. Each image initializes its own data.
     module->doing_linking = 1;
     if (module->context->builtins.init_procedures) {
         bh_arr_each(AstFunction *, pinit, module->context->builtins.init_procedures) {
             AstFunction *fn = *pinit;
-            const char *file;
             if (!fn || fn->is_foreign || fn->is_object_link) continue;
             if (bh_imap_has(&module->index_map, (u64) fn)) continue;
             if (!fn->entity_body) continue;
-            file = fn->token && fn->token->pos.filename ? fn->token->pos.filename : "";
-            if (strstr(file, "/core/") || strstr(file, "\\core\\")) continue;
             onyx_wasm_ensure_emitted(module, (AstNode *) fn);
         }
     }

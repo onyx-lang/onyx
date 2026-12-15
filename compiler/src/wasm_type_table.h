@@ -1147,8 +1147,19 @@ static u64 build_tagged_procedures(OnyxWasmModule *module) {
 
         assert(func->entity && func->entity->package);
 
+        // The index is the dylib-local table slot. A dylib's table is appended
+        // to the parent's, so the object writer relocates this word. An
+        // executable ignores Datum_Patch_Table_Index and keeps the baked index.
+        u32 func_index_at = tag_proc_buffer.length;
         bh_buffer_write_u32(&tag_proc_buffer, get_element_idx(module, func));
         bh_buffer_write_u32(&tag_proc_buffer, 0);
+
+        DatumPatchInfo table_patch = { 0 };
+        table_patch.kind = Datum_Patch_Table_Index;
+        table_patch.index = proc_info_data_id;
+        table_patch.location = func_index_at;
+        table_patch.node_to_use_if_data_id_is_null = (AstNode *) func;
+        bh_arr_push(module->data_patches, table_patch);
         write_type_expr_in_buffer(module, &tag_proc_buffer, proc_info_data_id, func->type);
         WRITE_SLICE(tag_array_base, tag_count);
         bh_buffer_write_u32(&tag_proc_buffer, func->entity->package->id);

@@ -222,14 +222,13 @@ static void x64_call_helper(ovm_emit_buf_t *b, int helper, u64 jit_addr) {
 }
 
 static void x64_call_slow(ovm_emit_buf_t *b, ovm_program_t *program, i32 idx) {
+    (void) program;
+    // An index, not &program->code[idx]. Loading a dylib appends instructions
+    // and can reallocate that array, which would leave a baked pointer dangling.
     x64_mov_rr(b, RDI, R13);
-    if (b->aot) {
-        x64_mov_imm32(b, RSI, (u32) idx);
-        x64_call_helper(b, OVM_JIT_H_SLOW, 0);
-    } else {
-        x64_mov_imm64(b, RSI, (u64)(uintptr_t) &program->code[idx]);
-        x64_call_abs(b, (u64)(uintptr_t) ovm_jit_slow);
-    }
+    x64_mov_imm32(b, RSI, (u32) idx);
+    if (b->aot) x64_call_helper(b, OVM_JIT_H_SLOW, 0);
+    else        x64_call_abs(b, (u64)(uintptr_t) ovm_jit_slow_idx);
     x64_reload_pins(b);
 }
 

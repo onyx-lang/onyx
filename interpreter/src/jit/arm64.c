@@ -153,14 +153,13 @@ static void a64_blr_helper(ovm_emit_buf_t *b, int helper, u64 jit_addr) {
 }
 
 static void a64_call_slow(ovm_emit_buf_t *b, ovm_program_t *program, i32 idx) {
+    (void) program;
+    // An index, not &program->code[idx]. Loading a dylib appends instructions
+    // and can reallocate that array, which would leave a baked pointer dangling.
     a64_u32(b, 0xAA1503E0u); // mov x0, x21
-    if (b->aot) {
-        a64_mov64(b, X1, (u64)(u32) idx);
-        a64_blr_helper(b, OVM_JIT_H_SLOW, 0);
-    } else {
-        a64_mov64(b, X1, (u64)(uintptr_t) &program->code[idx]);
-        a64_blr_abs(b, (u64)(uintptr_t) ovm_jit_slow);
-    }
+    a64_mov64(b, X1, (u64)(u32) idx);
+    if (b->aot) a64_blr_helper(b, OVM_JIT_H_SLOW, 0);
+    else        a64_blr_abs(b, (u64)(uintptr_t) ovm_jit_slow_idx);
     a64_reload_pins(b);
 }
 
