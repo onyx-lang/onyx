@@ -2635,6 +2635,9 @@ struct Context {
 
     // NOTE: This is defined in wasm_emit.h
     struct OnyxWasmModule* wasm_module;
+
+    // Data a dylib may import even when this executable never takes its address.
+    bh_arr(struct AstMemRes *) shared_data_roots;
     bh_buffer generated_wasm_buffer;
     bh_buffer generated_js_buffer;
     bh_buffer generated_odoc_buffer;

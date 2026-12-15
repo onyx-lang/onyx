@@ -1,0 +1,77 @@
+package main
+
+#load "core:onyx/toolchain/module"
+#load "core:onyx/ovm"
+#load "./unused_pkg.src"
+
+use core {*}
+use onyx.toolchain {*}
+use onyx.ovm {*}
+
+compile_plugin :: (source: str, out_path: str) -> bool {
+    b := Builder.make();
+    defer b->destroy();
+
+    core_root := os.env("ONYX_PATH") ?? "";
+    defer str.free(core_root);
+    if core_root == "" {
+        println("fail: ONYX_PATH");
+        return false;
+    }
+
+    b->map_dir("core", tprintf("{}/core", core_root));
+    b->set_platform(.ONYX);
+    b->enable(.MULTI_THREADING);
+    b->enable(.EMIT_WASM_DYLIB);
+    b->add_source(source);
+    b->compile();
+
+    if b->has_errors() {
+        println("fail: plugin compile");
+        for err in b->get_errors() {
+            println(err.message);
+        }
+        return false;
+    }
+
+    wasm := b->generate_output(.WASM);
+    switch wasm {
+        case .None {
+            println("fail: no wasm");
+            return false;
+        }
+        case .Some as bytes {
+            if !os.File.write_contents(out_path, bytes) {
+                println("fail: plugin was not written");
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+main :: () {
+    if !compile_plugin("tests/dynlink/unused_plugin.src", "/tmp/onyx-dynlink-unused.wasm") do return;
+
+    h := load_library("/tmp/onyx-dynlink-unused.wasm");
+    if h == 0 {
+        println("fail: load");
+        println(last_error());
+        return;
+    }
+
+    poke := lookup_function(h, "poke", #type () -> i32);
+    if poke.__funcidx == 0 {
+        println("fail: lookup");
+        println(last_error());
+        return;
+    }
+
+    if poke() != 11 {
+        println("fail: value");
+        println(poke());
+        return;
+    }
+
+    println("ok");
+}

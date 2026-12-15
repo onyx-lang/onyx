@@ -500,6 +500,52 @@ static wasm_trap_t *__error_on_call(void *env, const wasm_val_vec_t *args, wasm_
     return NULL;
 }
 
+static wasm_func_t *wasm_func_from_definition(WasmFuncDefinition *cf) {
+    wasm_valtype_vec_t wasm_params;
+    wasm_valtype_vec_new_uninitialized(&wasm_params, cf->params->count);
+    fori (k, 0, cf->params->count) wasm_params.data[k] = wasm_valtype_new(cf->params->types[k]);
+
+    wasm_valtype_vec_t wasm_results;
+    wasm_valtype_vec_new_uninitialized(&wasm_results, cf->results->count);
+    fori (k, 0, cf->results->count) wasm_results.data[k] = wasm_valtype_new(cf->results->types[k]);
+
+    wasm_functype_t *wasm_functype = wasm_functype_new(&wasm_params, &wasm_results);
+    return wasm_func_new(wasm_store, wasm_functype, cf->func);
+}
+
+#ifdef USE_OVM_DEBUGGER
+extern int ovm_find_named_func(wasm_instance_t *instance, const char *qualified);
+extern int ovm_bind_named_host_func(wasm_instance_t *instance, const char *qualified, wasm_func_t *func);
+
+// link_wasm_imports only binds functions the host wasm referenced. A dylib
+// looks the rest up by "module.import", so publish every library function
+// under that name.
+static void publish_native_library_funcs(bh_arr(WasmFuncDefinition **) linkable_functions) {
+    bh_arr_each(WasmFuncDefinition **, library_funcs, linkable_functions) {
+        WasmFuncDefinition **pcurrent_function = *library_funcs;
+
+        while (*pcurrent_function != NULL) {
+            WasmFuncDefinition *cf = *pcurrent_function;
+            char qualified[1024];
+            int wrote;
+            wasm_func_t *func;
+
+            pcurrent_function += 1;
+            if (!cf->module_name || !cf->import_name) continue;
+            if (!cf->module_name[0] || !cf->import_name[0]) continue;
+
+            wrote = snprintf(qualified, sizeof qualified, "%s.%s", cf->module_name, cf->import_name);
+            if (wrote < 0 || wrote >= (int) sizeof qualified) continue;
+            if (ovm_find_named_func(wasm_instance, qualified) >= 0) continue;
+
+            func = wasm_func_from_definition(cf);
+            if (!func) continue;
+            ovm_bind_named_host_func(wasm_instance, qualified, func);
+        }
+    }
+}
+#endif
+
 //
 // This could be cleaned up a bit, as this function directly modifies various global variables.
 // Those being wasm_memory and wasm_imports.
@@ -565,17 +611,7 @@ static b32 link_wasm_imports(
             while (*pcurrent_function != NULL) {
                 WasmFuncDefinition *cf = *pcurrent_function;
                 if (wasm_name_equals_string(module_name, cf->module_name) && wasm_name_equals_string(import_name, cf->import_name)) {
-                    wasm_valtype_vec_t wasm_params;
-                    wasm_valtype_vec_new_uninitialized(&wasm_params, cf->params->count);
-                    fori (k, 0, cf->params->count) wasm_params.data[k] = wasm_valtype_new(cf->params->types[k]);
-
-                    wasm_valtype_vec_t wasm_results;
-                    wasm_valtype_vec_new_uninitialized(&wasm_results, cf->results->count);
-                    fori (k, 0, cf->results->count) wasm_results.data[k] = wasm_valtype_new(cf->results->types[k]);
-
-                    wasm_functype_t* wasm_functype = wasm_functype_new(&wasm_params, &wasm_results);
-
-                    wasm_func_t* wasm_func = wasm_func_new(wasm_store, wasm_functype, cf->func);
+                    wasm_func_t *wasm_func = wasm_func_from_definition(cf);
                     import = wasm_func_as_extern(wasm_func);
                     goto import_found;
                 }
@@ -721,6 +757,10 @@ b32 onyx_run_wasm_code(bh_buffer wasm_bytes, int argc, char *argv[]) {
         cleanup_wasm_objects();
         return 0;
     }
+
+#ifdef USE_OVM_DEBUGGER
+    publish_native_library_funcs(linkable_functions);
+#endif
 
     wasm_runtime.wasm_engine = wasm_engine;
     wasm_runtime.wasm_module = wasm_module;

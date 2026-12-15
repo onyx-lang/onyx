@@ -1,0 +1,16 @@
+package plugin
+
+#foreign "onyx_runtime" {
+    __time :: () -> u64 ---
+    __tty_leave_raw :: () -> bool ---
+}
+
+time_now :: () -> u64 {
+    return __time();
+}
+#export "time_now" time_now
+
+left_raw :: () -> bool {
+    return __tty_leave_raw();
+}
+#export "left_raw" left_raw

@@ -1,0 +1,12 @@
+package plugin
+
+#load "./unused_pkg.src"
+
+use dynlink.unused {*}
+
+poke :: () -> i32 {
+    slot = 4
+    plain = 7
+    return slot + plain
+}
+#export "poke" poke

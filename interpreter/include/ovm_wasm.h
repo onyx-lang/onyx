@@ -247,6 +247,12 @@ struct wasm_instance_t {
     ovm_state_t *state;
 };
 
+// A dylib resolves a native import as "module.import" through find_func_named.
+// These publish a library function under that name when the host wasm did not
+// import it. An existing name is left alone.
+int ovm_find_named_func(wasm_instance_t *instance, const char *qualified);
+int ovm_bind_named_host_func(wasm_instance_t *instance, const char *qualified, wasm_func_t *func);
+
 
 bool wasm_functype_equals(wasm_functype_t *a, wasm_functype_t *b);
 

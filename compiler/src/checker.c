@@ -5593,6 +5593,19 @@ CHECK_FUNC(memres, AstMemRes* memres) {
         return Check_Success;
     }
 
+    // A memres is only emitted when something takes its address. #shared and
+    // #shared_for_dylib still have to exist in the executable, because a
+    // dylib resolves them by name from onyx.dynsym.
+    if (context->options.runtime == Runtime_Onyx) {
+        Package *pkg = context->checker.current_entity ? context->checker.current_entity->package : NULL;
+        b32 keep = memres->shared || (pkg && pkg->shared_for_dylib && !memres->threadlocal);
+        if (keep) {
+            if (!context->shared_data_roots)
+                bh_arr_new(context->gp_alloc, context->shared_data_roots, 16);
+            bh_arr_push(context->shared_data_roots, memres);
+        }
+    }
+
     return Check_Complete;
 }
 

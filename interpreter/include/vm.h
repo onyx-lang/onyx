@@ -125,6 +125,10 @@ struct ovm_program_t {
     bh_arr(struct ovm_dynsym_t) dynsyms;
     bh_arr(struct ovm_dylib_t) dylibs;
     bh_arr(struct ovm_jit_span_t) jit_extra;
+
+    // Native library functions a dylib may import even when the host wasm
+    // never referenced them. Each entry is module.import.
+    bh_arr(struct ovm_host_binding_t) host_bindings;
 };
 
 typedef struct ovm_dynsym_t {
@@ -151,6 +155,13 @@ typedef struct ovm_jit_span_t {
     void *mem;
     i64 size;
 } ovm_jit_span_t;
+
+typedef struct ovm_host_binding_t {
+    i32 external_func_idx;
+    i32 param_count;
+    i32 result_count;
+    void *wasm_func;
+} ovm_host_binding_t;
 
 ovm_program_t *ovm_program_new(ovm_store_t *store);
 void ovm_program_delete(ovm_program_t *program);

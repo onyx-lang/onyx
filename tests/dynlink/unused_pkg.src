@@ -1,0 +1,6 @@
+package dynlink.unused
+
+#shared_for_dylib
+
+#shared slot: i32
+plain: i32

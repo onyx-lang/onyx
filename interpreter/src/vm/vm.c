@@ -108,6 +108,7 @@ ovm_program_t *ovm_program_new(ovm_store_t *store) {
     program->dynsyms = NULL;
     program->dylibs = NULL;
     program->jit_extra = NULL;
+    program->host_bindings = NULL;
     bh_arr_new(store->heap_allocator, program->funcs, 16);
     bh_arr_new(store->heap_allocator, program->code, 1024);
     bh_arr_new(store->heap_allocator, program->static_integers, 128);
@@ -116,6 +117,7 @@ ovm_program_t *ovm_program_new(ovm_store_t *store) {
     bh_arr_new(store->heap_allocator, program->dynsyms, 8);
     bh_arr_new(store->heap_allocator, program->dylibs, 2);
     bh_arr_new(store->heap_allocator, program->jit_extra, 2);
+    bh_arr_new(store->heap_allocator, program->host_bindings, 4);
 
     return program;
 }
@@ -148,6 +150,7 @@ void ovm_program_delete(ovm_program_t *program) {
     bh_arr_free(program->dynsyms);
     bh_arr_free(program->dylibs);
     bh_arr_free(program->jit_extra);
+    bh_arr_free(program->host_bindings);
     bh_arr_free(program->code);
     bh_arr_free(program->static_integers);
     bh_arr_free(program->static_data);

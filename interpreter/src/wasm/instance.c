@@ -172,6 +172,21 @@ static void ovm_to_wasm_func_call_binding(void *env, ovm_value_t* params, ovm_va
     }
 }
 
+static void install_host_binding(ovm_state_t *state, ovm_store_t *store, ovm_host_binding_t *hb) {
+    ovm_wasm_binding *binding = bh_alloc(store->arena_allocator, sizeof(*binding));
+    binding->param_count = hb->param_count;
+    binding->result_count = hb->result_count;
+    binding->func = (wasm_func_t *) hb->wasm_func;
+    binding->param_buffer.size = hb->param_count;
+    if (hb->param_count > 0) {
+        binding->param_buffer.data = bh_alloc(store->arena_allocator, sizeof(wasm_val_t) * (size_t) hb->param_count);
+    } else {
+        binding->param_buffer.data = NULL;
+    }
+
+    ovm_state_register_external_func(state, hb->external_func_idx, ovm_to_wasm_func_call_binding, binding);
+}
+
 static void wasm_memory_init(void *env, ovm_value_t* params, ovm_value_t *res) {
     wasm_instance_t *instr = (wasm_instance_t *) env;
     (void)res;
@@ -360,6 +375,12 @@ static const char *prepare_instance(wasm_instance_t *instance, const wasm_extern
         }
     }
 
+    // A thread's instance is built later, with an empty state. Replay native
+    // library functions that were published onto the shared program.
+    for (i32 hi = 0; hi < bh_arr_length(ovm_program->host_bindings); hi++) {
+        install_host_binding(ovm_state, ovm_store, &ovm_program->host_bindings[hi]);
+    }
+
     return NULL;
 }
 
@@ -460,4 +481,54 @@ void wasm_instance_delete(wasm_instance_t *instance) {
 
 void wasm_instance_exports(const wasm_instance_t *instance, wasm_extern_vec_t *out) {
     wasm_extern_vec_copy(out, &instance->exports);
+}
+
+int ovm_find_named_func(wasm_instance_t *instance, const char *qualified) {
+    ovm_program_t *program;
+    i32 i;
+
+    if (!instance || !instance->module || !qualified) return -1;
+    program = instance->module->program;
+    if (!program) return -1;
+
+    for (i = 0; i < bh_arr_length(program->funcs); i++) {
+        if (program->funcs[i].name && strcmp(program->funcs[i].name, qualified) == 0)
+            return i;
+    }
+    return -1;
+}
+
+int ovm_bind_named_host_func(wasm_instance_t *instance, const char *qualified, wasm_func_t *func) {
+    ovm_program_t *program;
+    ovm_store_t *store;
+    ovm_host_binding_t hb;
+    i32 existing;
+    i32 ext;
+    i32 i;
+    char *name;
+
+    existing = ovm_find_named_func(instance, qualified);
+    if (existing >= 0) return existing;
+    if (!func || !instance->module || !instance->module->program || !instance->state) return -1;
+
+    program = instance->module->program;
+    store = instance->store->engine->store;
+    ext = 0;
+    for (i = 0; i < bh_arr_length(program->funcs); i++) {
+        if (program->funcs[i].kind != OVM_FUNC_EXTERNAL) continue;
+        if (program->funcs[i].external_func_idx >= ext)
+            ext = program->funcs[i].external_func_idx + 1;
+    }
+
+    name = bh_aprintf(store->arena_allocator, "%s", qualified);
+    ovm_program_register_external_func(program, name, (i32) wasm_func_param_arity(func), ext);
+
+    hb.external_func_idx = ext;
+    hb.param_count = (i32) wasm_func_param_arity(func);
+    hb.result_count = (i32) wasm_func_result_arity(func);
+    hb.wasm_func = func;
+    bh_arr_push(program->host_bindings, hb);
+
+    install_host_binding(instance->state, store, &program->host_bindings[bh_arr_length(program->host_bindings) - 1]);
+    return bh_arr_length(program->funcs) - 1;
 }

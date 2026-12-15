@@ -5919,6 +5919,12 @@ void onyx_wasm_module_link(Context *context, OnyxWasmModule *module, OnyxWasmLin
 
     module->doing_linking = 1;
 
+    // Unreferenced #shared data was checked and then dropped. Emit it now so
+    // onyx.dynsym has an address for a dylib to link against.
+    bh_arr_each(AstMemRes *, pm, context->shared_data_roots) {
+        if (*pm) onyx_wasm_ensure_emitted(module, (AstNode *) *pm);
+    }
+
     // Object functions must be in the index map before call sites are patched.
     onyx_wasm_link_object_files(module);
     if (onyx_has_errors(context)) return;
