@@ -79,7 +79,6 @@ Set.copy :: (old: &Set, allocator := context.allocator) -> Set(old.Elem_Type) {
 }
 
 Set.insert :: (use set: &Set, value: set.Elem_Type) {
-    if hashes.data == null do Set.init(set);
     lr := lookup(set, value);
 
     if lr.entry_index >= 0 do return;
@@ -204,6 +203,8 @@ __for_expansion :: macro (set: &Set($T), $flags: __For_Expansion_Flags, $body: C
     }
 
     lookup :: (use set: &Set, value: set.Elem_Type) -> SetLookupResult {
+        // A zeroed set is empty. The first lookup builds the tables, the same way Map does.
+        if hashes.data == null do Set.init(set);
         lr := SetLookupResult.{};
 
         hash_value: u32 = hash.hash(value); // You cannot have a set of this type without defining a hash function.

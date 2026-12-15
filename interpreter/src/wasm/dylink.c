@@ -450,7 +450,7 @@ static int parse_symbols(Rd *r, DlSym **syms, i32 *nsyms) {
             set_error("unsupported symbol kind %u", kind);
             return -1;
         }
-        if (flags & SYM_TLS) {
+        if ((flags & SYM_TLS) && !sym.is_undef) {
             free(sym.name);
             set_error("dylib defines thread-local data");
             return -1;
@@ -679,6 +679,8 @@ static int resolve_symbols(ovm_program_t *parent, DlSym *syms, i32 nsyms,
             sym->has_resolved = 1;
         } else if (sym->kind == SYM_DATA) {
             u32 value;
+            // #shared thread-locals are kind 4 and patched in apply_relocs.
+            if (sym->flags & SYM_TLS) continue;
             if (dynsym_lookup(parent, sym->name, 2, &value) != 0) {
                 set_error("undefined symbol %s", sym->name ? sym->name : "");
                 return -1;
@@ -732,7 +734,7 @@ static int patch_immediate(u8 *base, u32 len, u32 type, u32 offset, u32 value) {
         return 0;
     }
     if (offset + 5 > len) return -1;
-    if (type == RELOC_MEMORY_ADDR_SLEB || type == RELOC_TABLE_INDEX_SLEB)
+    if (type == RELOC_MEMORY_ADDR_SLEB || type == RELOC_MEMORY_ADDR_TLS_SLEB || type == RELOC_TABLE_INDEX_SLEB)
         wr_sleb5(base + offset, (i32) value);
     else
         wr_uleb5(base + offset, value);
@@ -741,7 +743,7 @@ static int patch_immediate(u8 *base, u32 len, u32 type, u32 offset, u32 value) {
 
 static int apply_relocs(u8 *payload, u32 len, u8 *reloc, u32 reloc_len,
         DlSym *syms, i32 nsyms, DlSeg *segs, i32 nsegs, u32 load_base,
-        i32 *slot_of_sym, i32 *next_slot, int *any_slot) {
+        i32 *slot_of_sym, i32 *next_slot, int *any_slot, ovm_program_t *parent) {
     Rd r;
     u32 section_index, count, i;
     if (!reloc) return 0;
@@ -757,10 +759,28 @@ static int apply_relocs(u8 *payload, u32 len, u8 *reloc, u32 reloc_len,
             return -1;
         if (reloc_has_addend(type) && rd_sleb(&r, &addend) != 0) return -1;
         if (type == RELOC_MEMORY_ADDR_TLS_SLEB) {
-            set_error("dylib uses thread-local data");
-            return -1;
-        }
-        if (type == RELOC_TYPE_INDEX_LEB) {
+            u32 off;
+            i64 final;
+            if (index >= (u32) nsyms) {
+                set_error("relocation symbol is out of range");
+                return -1;
+            }
+            sym = &syms[index];
+            if (!sym->is_undef || !sym->name) {
+                set_error("dylib defines thread-local data");
+                return -1;
+            }
+            if (dynsym_lookup(parent, sym->name, 4, &off) != 0) {
+                set_error("undefined symbol %s", sym->name);
+                return -1;
+            }
+            final = (i64) off + (i64) addend;
+            if (final < 0 || final > 0xffffffffll) {
+                set_error("data relocation is out of range");
+                return -1;
+            }
+            value = (u32) final;
+        } else if (type == RELOC_TYPE_INDEX_LEB) {
             value = index;
         } else if (type == RELOC_TABLE_NUMBER_LEB) {
             value = 0;
@@ -1084,12 +1104,12 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
     if (next_slot == 0) next_slot = 1;
 
     if (apply_relocs(sec.code, sec.code_len, sec.reloc_code, sec.reloc_code_len,
-            syms, nsyms, segs, nsegs, load_base, slot_of_sym, &next_slot, &any_slot) != 0) {
+            syms, nsyms, segs, nsegs, load_base, slot_of_sym, &next_slot, &any_slot, parent) != 0) {
         if (!dl_error[0]) set_error("failed to apply code relocations");
         goto fail;
     }
     if (apply_relocs(sec.data, sec.data_len, sec.reloc_data, sec.reloc_data_len,
-            syms, nsyms, segs, nsegs, load_base, slot_of_sym, &next_slot, &any_slot) != 0) {
+            syms, nsyms, segs, nsegs, load_base, slot_of_sym, &next_slot, &any_slot, parent) != 0) {
         if (!dl_error[0]) set_error("failed to apply data relocations");
         goto fail;
     }

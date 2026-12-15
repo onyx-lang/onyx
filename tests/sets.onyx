@@ -17,4 +17,11 @@ main :: (args: [] cstr) {
     set.Set.remove(&S, 5);
     for entry in S.entries do println(entry.value);
     println(set.Set.has(&S, 5));
+
+    z: set.Set(i32);
+    println(set.Set.has(&z, 1));
+    set.Set.insert(&z, 1);
+    println(set.Set.has(&z, 1));
+    set.Set.remove(&z, 1);
+    println(set.Set.has(&z, 1));
 }

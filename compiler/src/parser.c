@@ -5002,6 +5002,20 @@ static void parse_package_parameter_provider(OnyxParser *parser, OnyxToken *toke
     ENTITY_SUBMIT(node);
 }
 
+static void apply_shared_qualifier(OnyxParser *parser, AstNode *node) {
+    if (node && node->kind == Ast_Kind_Memres) {
+        ((AstMemRes *) node)->shared = 1;
+        return;
+    }
+    if (node && node->kind == Ast_Kind_Global) {
+        ((AstGlobal *) node)->shared = 1;
+        return;
+    }
+
+    OnyxFilePos pos = node && node->token ? node->token->pos : parser->curr->pos;
+    ONYX_ERROR(pos, Error_Critical, "#shared is only valid on a global or a memory reservation.");
+}
+
 static void parse_top_level_statement(OnyxParser* parser) {
     AstFlags private_kind = 0;
 
@@ -5024,16 +5038,40 @@ static void parse_top_level_statement(OnyxParser* parser) {
             return;
         }
     }
-    else if (parse_possible_directive(parser, "local")) {
-        private_kind = Ast_Flag_Private_File;
-        if (parser->curr->type == '{') {
-            bh_arr_push(parser->scope_flags, private_kind);
+    b32 is_shared = 0;
+    for (;;) {
+        if (parse_possible_directive(parser, "shared")) {
+            is_shared = 1;
+            continue;
+        }
+        if (parse_possible_directive(parser, "local")) {
+            private_kind = Ast_Flag_Private_File;
+            if (parser->curr->type == '{') {
+                bh_arr_push(parser->scope_flags, private_kind);
 
-            expect_token(parser, '{');
-            parse_top_level_statements_until(parser, '}');
-            expect_token(parser, '}');
+                expect_token(parser, '{');
+                parse_top_level_statements_until(parser, '}');
+                expect_token(parser, '}');
 
-            bh_arr_pop(parser->scope_flags);
+                bh_arr_pop(parser->scope_flags);
+                return;
+            }
+            continue;
+        }
+        break;
+    }
+
+    if (is_shared && parser->curr->type != Token_Type_Symbol) {
+        b32 thread_local_next = 0;
+        if (parser->curr->type == '#') {
+            OnyxToken *sym = peek_token(1);
+            thread_local_next = sym && sym->type == Token_Type_Symbol
+                && sym->length == (i32) strlen("thread_local")
+                && strncmp(sym->text, "thread_local", sym->length) == 0;
+        }
+        if (!thread_local_next) {
+            ONYX_ERROR(parser->curr->pos, Error_Critical, "#shared is only valid on a global or a memory reservation.");
+            parser->hit_unexpected_token = 1;
             return;
         }
     }
@@ -5295,6 +5333,8 @@ static void parse_top_level_statement(OnyxParser* parser) {
                 return;
             }
             else if (parse_possible_directive(parser, "thread_local")) {
+                if (parse_possible_directive(parser, "shared")) is_shared = 1;
+
                 OnyxToken* symbol = expect_token(parser, Token_Type_Symbol);
                 AstMemRes* memres = parse_memory_reservation(parser, symbol, 1);
 
@@ -5393,6 +5433,13 @@ static void parse_top_level_statement(OnyxParser* parser) {
     return;
 
 submit_binding_to_entities:
+    if (is_shared) {
+        if (!binding || !binding->node) {
+            ONYX_ERROR(parser->curr->pos, Error_Critical, "#shared is only valid on a global or a memory reservation.");
+            return;
+        }
+        apply_shared_qualifier(parser, binding->node);
+    }
     submit_binding(parser, binding);
 }
 

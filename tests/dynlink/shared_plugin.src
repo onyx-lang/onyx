@@ -1,0 +1,40 @@
+package plugin
+
+#load "./shared_pkg.src"
+
+use dynlink.shared {*}
+
+read_plain :: () -> i32 {
+    return plain;
+}
+#export "read_plain" read_plain
+
+write_plain :: (v: i32) {
+    plain = v;
+}
+#export "write_plain" write_plain
+
+read_tls :: () -> i32 {
+    return tls_slot;
+}
+#export "read_tls" read_tls
+
+write_tls :: (v: i32) {
+    tls_slot = v;
+}
+#export "write_tls" write_tls
+
+read_counter :: () -> i32 {
+    return counter;
+}
+#export "read_counter" read_counter
+
+write_counter :: (v: i32) {
+    counter = v;
+}
+#export "write_counter" write_counter
+
+read_thread :: () -> i32 {
+    return context.thread_id;
+}
+#export "read_thread" read_thread

@@ -93,7 +93,7 @@ null_str  :: str.{ null, 0 }
 /// The 'context' is used to store thread-local configuration for things like
 /// allocators, loggers, exception handles, and other things. It is thread
 /// local so every threads gets its own copy.
-#thread_local context : OnyxContext;
+#shared #thread_local context : OnyxContext;
 
 ///
 /// This is the type of the 'context' global variable.

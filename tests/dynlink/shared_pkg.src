@@ -1,0 +1,7 @@
+package dynlink.shared
+
+#shared plain: i32
+
+#shared #thread_local tls_slot: i32
+
+#shared counter :: #wasm_global i32

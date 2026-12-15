@@ -1,0 +1,154 @@
+package main
+
+#load "core:onyx/toolchain/module"
+#load "core:onyx/ovm"
+#load "./shared_pkg.src"
+
+use core {*}
+use onyx.toolchain {*}
+use onyx.ovm {*}
+use dynlink.shared {*}
+
+compile_plugin :: (source: str, out_path: str) -> bool {
+    b := Builder.make();
+    defer b->destroy();
+
+    core_root := os.env("ONYX_PATH") ?? "";
+    defer str.free(core_root);
+    if core_root == "" {
+        println("fail: ONYX_PATH");
+        return false;
+    }
+
+    b->map_dir("core", tprintf("{}/core", core_root));
+    b->set_platform(.ONYX);
+    b->enable(.MULTI_THREADING);
+    b->enable(.EMIT_WASM_DYLIB);
+    b->add_source(source);
+    b->compile();
+
+    if b->has_errors() {
+        println("fail: plugin compile");
+        for err in b->get_errors() {
+            println(err.message);
+        }
+        return false;
+    }
+
+    wasm := b->generate_output(.WASM);
+    switch wasm {
+        case .None {
+            println("fail: no wasm");
+            return false;
+        }
+        case .Some as bytes {
+            if !os.File.write_contents(out_path, bytes) {
+                println("fail: plugin was not written");
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+main :: () {
+    plain = 3;
+    tls_slot = 4;
+    counter = 5;
+    context.thread_id = 11;
+
+    if !compile_plugin("tests/dynlink/shared_plugin.src", "/tmp/onyx-dynlink-shared.wasm") do return;
+
+    h := load_library("/tmp/onyx-dynlink-shared.wasm");
+    if h == 0 {
+        println("fail: load");
+        println(last_error());
+        return;
+    }
+
+    read_plain := lookup_function(h, "read_plain", #type () -> i32);
+    write_plain := lookup_function(h, "write_plain", #type (i32) -> void);
+    read_tls := lookup_function(h, "read_tls", #type () -> i32);
+    write_tls := lookup_function(h, "write_tls", #type (i32) -> void);
+    read_counter := lookup_function(h, "read_counter", #type () -> i32);
+    write_counter := lookup_function(h, "write_counter", #type (i32) -> void);
+    read_thread := lookup_function(h, "read_thread", #type () -> i32);
+    if read_plain.__funcidx == 0 || write_plain.__funcidx == 0 ||
+        read_tls.__funcidx == 0 || write_tls.__funcidx == 0 ||
+        read_counter.__funcidx == 0 || write_counter.__funcidx == 0 ||
+        read_thread.__funcidx == 0 {
+        println("fail: lookup");
+        println(last_error());
+        return;
+    }
+
+    if read_plain() != 3 {
+        println("fail: plain read");
+        println(read_plain());
+        return;
+    }
+    write_plain(30);
+    if plain != 30 {
+        println("fail: plain write");
+        println(plain);
+        return;
+    }
+
+    if read_tls() != 4 {
+        println("fail: tls read");
+        println(read_tls());
+        return;
+    }
+    write_tls(40);
+    if tls_slot != 40 {
+        println("fail: tls write");
+        println(tls_slot);
+        return;
+    }
+
+    if read_counter() != 5 {
+        println("fail: counter read");
+        println(read_counter());
+        return;
+    }
+    write_counter(50);
+    if counter != 50 {
+        println("fail: counter write");
+        println(counter);
+        return;
+    }
+
+    if read_thread() != 11 {
+        println("fail: context.thread_id");
+        println(read_thread());
+        return;
+    }
+
+    rejected := Builder.make();
+    defer rejected->destroy();
+    core_root := os.env("ONYX_PATH") ?? "";
+    defer str.free(core_root);
+    rejected->map_dir("core", tprintf("{}/core", core_root));
+    rejected->set_platform(.ONYX);
+    rejected->enable(.MULTI_THREADING);
+    rejected->enable(.EMIT_WASM_DYLIB);
+    rejected->add_source("tests/dynlink/private_tls.src");
+    rejected->compile();
+    if !rejected->has_errors() {
+        println("fail: private tls compiled");
+        return;
+    }
+    saw_tls := false;
+    for err in rejected->get_errors() {
+        if err.message->contains("thread-local") do saw_tls = true;
+    }
+    if !saw_tls {
+        println("fail: private tls error");
+        for err in rejected->get_errors() {
+            println(err.message);
+        }
+        return;
+    }
+
+    println("ok");
+}

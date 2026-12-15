@@ -5290,6 +5290,7 @@ static void emit_memory_reservation(OnyxWasmModule* mod, AstMemRes* memres) {
         memres->tls_offset = mod->next_tls_offset;
         bh_align(memres->tls_offset, alignment);
         mod->next_tls_offset = memres->tls_offset + size;
+        bh_arr_push(mod->emitted_memres, memres);
 
     } else {
         memres->data_id = emit_initialized_global_value(mod, effective_type, memres->initial_value);
@@ -5856,10 +5857,10 @@ static void emit_onyx_dynsym(OnyxWasmModule *module) {
         AstGlobal *g = *pg;
         if (!g || !g->entity || !g->entity->package) continue;
         if (g->foreign.module_name) continue;
-        if (!g->entity->package->shared_for_dylib) continue;
-        if (!g->token || !bh_imap_has(&module->index_map, (u64) g)) continue;
-        char *name = bh_aprintf(alloc, "%s.%b", g->entity->package->name, g->token->text, g->token->length);
-        dynsym_record(&recs, name, 3, (u32) bh_imap_get(&module->index_map, (u64) g));
+        if (!g->shared && !g->entity->package->shared_for_dylib) continue;
+        // The global's own token is the '#' of #wasm_global. The binding name is the symbol.
+        if (!g->name || !bh_imap_has(&module->index_map, (u64) g)) continue;
+        dynsym_record(&recs, g->name, 3, (u32) bh_imap_get(&module->index_map, (u64) g));
         count++;
     }
 
@@ -5867,12 +5868,22 @@ static void emit_onyx_dynsym(OnyxWasmModule *module) {
         AstMemRes *mem = *pm;
         if (!mem || mem->threadlocal || mem->data_id == 0) continue;
         if (!mem->entity || !mem->entity->package) continue;
-        if (!mem->entity->package->shared_for_dylib) continue;
+        if (!mem->shared && !mem->entity->package->shared_for_dylib) continue;
         if ((i32) mem->data_id > bh_arr_length(module->data)) continue;
         if (!mem->token) continue;
         WasmDatum *datum = &module->data[mem->data_id - 1];
         char *name = bh_aprintf(alloc, "%s.%b", mem->entity->package->name, mem->token->text, mem->token->length);
         dynsym_record(&recs, name, 2, datum->offset_);
+        count++;
+    }
+
+    // Kind 4 is the offset of a #shared thread-local within the parent's TLS image.
+    bh_arr_each(AstMemRes *, pm, module->emitted_memres) {
+        AstMemRes *mem = *pm;
+        if (!mem || !mem->threadlocal || !mem->shared) continue;
+        if (!mem->entity || !mem->entity->package || !mem->token) continue;
+        char *name = bh_aprintf(alloc, "%s.%b", mem->entity->package->name, mem->token->text, mem->token->length);
+        dynsym_record(&recs, name, 4, mem->tls_offset);
         count++;
     }
 

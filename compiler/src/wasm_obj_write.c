@@ -77,6 +77,11 @@ typedef struct LoweredGlobal {
     u8 bytes[8];
 } LoweredGlobal;
 
+typedef struct TlsImport {
+    AstMemRes *memres;
+    i32 sym;
+} TlsImport;
+
 typedef struct ObjImage {
     OnyxWasmModule *module;
     b32 failed;
@@ -130,6 +135,7 @@ typedef struct ObjImage {
     char **global_export_name;
     bh_arr(ExtraGlobalImport) extra_global_imports;
     bh_arr(LoweredGlobal) lowered;
+    bh_arr(TlsImport) tls_imports;
 } ObjImage;
 
 static OnyxFilePos fallback_pos(OnyxWasmModule *module) {
@@ -353,9 +359,11 @@ static void add_foreign(ObjImage *img, AstFunction *fn) {
         return;
     }
 
-    if (!function_type_is_c_abi(fn->type)) {
+    // A slice or ..T is already two WASM values in the function type. Untyped
+    // ... is one pointer to a packed list, which this object format does not import.
+    if (fn->type && fn->type->kind == Type_Kind_Function && fn->type->Function.vararg_arg_pos >= 0) {
         werr(img, fn_pos(fn),
-            "Foreign function '%s' uses a slice, multiple return values, or a variadic parameter, so it cannot be imported by a wasm object.",
+            "Foreign function '%s' uses an untyped variadic parameter, so it cannot be imported by a wasm object.",
             name);
         return;
     }
@@ -524,7 +532,10 @@ static void scan_function(ObjImage *img, i32 func_idx, i32 *queue, i32 *qt) {
 
     bh_arr_each(CodePatchInfo, patch, module->code_patches) {
         if (patch->func_idx != (u32) func_idx) continue;
-        if (patch->kind == Code_Patch_Tls_Offset) img->need_tls_data = 1;
+        if (patch->kind == Code_Patch_Tls_Offset) {
+            AstMemRes *mem = (AstMemRes *) patch->node_related_to_patch;
+            if (!(img->dylib && mem && mem->shared)) img->need_tls_data = 1;
+        }
     }
 }
 
@@ -727,9 +738,8 @@ static void collect_image(ObjImage *img) {
             if (img->dylib) {
                 DynGlobalImport *di = dyn_import_by_index(module, i);
                 AstGlobal *gnode = global_by_index(module, i);
-                b32 shared = gnode && gnode->entity && gnode->entity->package
-                    && pkg_is_shared(gnode->entity->package)
-                    && !gnode->foreign.module_name;
+                b32 shared = gnode && !gnode->foreign.module_name
+                    && (gnode->shared || (gnode->entity && gnode->entity->package && pkg_is_shared(gnode->entity->package)));
                 if (di || shared) {
                     img->global_import[i] = 1;
                     if (di) {
@@ -737,7 +747,7 @@ static void collect_image(ObjImage *img) {
                         img->global_import_name[i] = di->import_name;
                     } else {
                         img->global_import_module[i] = "env";
-                        img->global_import_name[i] = stable_node_name(alloc, (AstNode *) gnode);
+                        img->global_import_name[i] = gnode->name;
                     }
                     if (!img->global_import_name[i]) {
                         werr(img, fallback_pos(module), "A shared global has no name.");
@@ -771,7 +781,8 @@ static void externalize_dylib_data(ObjImage *img) {
         if (!mem || mem->threadlocal || mem->data_id == 0) continue;
         if ((i32) mem->data_id > img->ndata) continue;
         if (!img->live_data[mem->data_id]) continue;
-        if (!mem->entity || !mem->entity->package || !pkg_is_shared(mem->entity->package)) continue;
+        if (!mem->entity || !mem->entity->package) continue;
+        if (!mem->shared && !pkg_is_shared(mem->entity->package)) continue;
         char *name = stable_node_name(alloc, (AstNode *) mem);
         if (!name) continue;
         img->live_data[mem->data_id] = 0;
@@ -819,6 +830,46 @@ static void fill_lowered_global(WasmGlobal *g, LoweredGlobal *lg) {
     } else if (g->type == WASM_TYPE_FLOAT64) {
         double v = instr.data.d;
         memcpy(lg->bytes, &v, 8);
+    }
+}
+
+static i32 tls_import_sym(ObjImage *img, AstMemRes *memres) {
+    bh_arr_each(TlsImport, t, img->tls_imports) {
+        if (t->memres == memres) return t->sym;
+    }
+    return -1;
+}
+
+static void externalize_shared_tls(ObjImage *img) {
+    if (!img->dylib) return;
+    OnyxWasmModule *module = img->module;
+    bh_allocator alloc = module->context->gp_alloc;
+
+    bh_arr_each(CodePatchInfo, patch, module->code_patches) {
+        AstMemRes *mem;
+        char *name;
+        OutSym sym;
+        TlsImport ti;
+        if (patch->kind != Code_Patch_Tls_Offset) continue;
+        mem = (AstMemRes *) patch->node_related_to_patch;
+        if (!mem || !mem->shared) continue;
+        if (tls_import_sym(img, mem) >= 0) continue;
+
+        name = stable_node_name(alloc, (AstNode *) mem);
+        if (!name) {
+            werr(img, mem->token ? mem->token->pos : fallback_pos(module), "A shared thread-local has no name.");
+            return;
+        }
+
+        memset(&sym, 0, sizeof sym);
+        sym.kind = SYM_DATA;
+        sym.flags = SYM_UNDEFINED | SYM_TLS;
+        sym.name = name;
+        ti.memres = mem;
+        ti.sym = bh_arr_length(img->syms);
+        push_sym(img, sym);
+        if (!img->tls_imports) bh_arr_new(alloc, img->tls_imports, 4);
+        bh_arr_push(img->tls_imports, ti);
     }
 }
 
@@ -916,6 +967,7 @@ static void build_symbols(ObjImage *img) {
     }
 
     externalize_dylib_data(img);
+    externalize_shared_tls(img);
 
     u32 seg = 0;
     if (img->live_data) {
@@ -1273,7 +1325,17 @@ static void write_instr(ObjImage *img, WasmFunc *func, i32 func_idx, WasmInstruc
             AstMemRes *memres = (AstMemRes *) tls->node_related_to_patch;
             u32 at = (u32) body->length;
             buf_sleb5(body, 0);
-            record_reloc(img, body_relocs, RELOC_MEMORY_ADDR_TLS_SLEB, at, (u32) img->tls_data_sym, (i32) memres->tls_offset);
+            if (img->dylib && memres && memres->shared) {
+                i32 sym = tls_import_sym(img, memres);
+                if (sym < 0) {
+                    werr(img, memres->token ? memres->token->pos : fallback_pos(img->module),
+                        "A shared thread-local has no symbol to relocate.");
+                    return;
+                }
+                record_reloc(img, body_relocs, RELOC_MEMORY_ADDR_TLS_SLEB, at, (u32) sym, 0);
+            } else {
+                record_reloc(img, body_relocs, RELOC_MEMORY_ADDR_TLS_SLEB, at, (u32) img->tls_data_sym, (i32) memres->tls_offset);
+            }
             return;
         }
         DatumPatchInfo *data = find_instr_datum_patch(img->module, (u32) func_idx, (u32) instr_index);
@@ -1694,6 +1756,7 @@ static void free_image(ObjImage *img) {
     bh_free(alloc, img->global_export_name);
     bh_arr_free(img->extra_global_imports);
     bh_arr_free(img->lowered);
+    bh_arr_free(img->tls_imports);
 }
 
 static b32 emit_object(OnyxWasmModule *module, bh_buffer *out) {
@@ -1710,7 +1773,7 @@ static b32 emit_object(OnyxWasmModule *module, bh_buffer *out) {
     // #init procedures are checked, then finalized without code generation
     // until something emits a call. A dylib never emits __run_init_procedures,
     // so emit the library's own inits here. Core inits stay with the parent:
-    // several of them touch thread-local context, which a dylib cannot define.
+    // several of them touch thread-locals other than #shared context, which a dylib cannot define.
     module->doing_linking = 1;
     if (module->context->builtins.init_procedures) {
         bh_arr_each(AstFunction *, pinit, module->context->builtins.init_procedures) {

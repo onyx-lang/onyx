@@ -1269,6 +1269,8 @@ struct AstMemRes        {
     b32 compilation_tags_emitted;
 
     b32 threadlocal : 1;
+    // Defined by the executable and imported by a wasm dylib.
+    b32 shared : 1;
 
     // Set and used in the wasm emission.
     u32 data_id;
@@ -1280,6 +1282,9 @@ struct AstGlobal        {
     char* name;
 
     ForeignReference foreign;
+
+    // Defined by the executable and imported by a wasm dylib.
+    b32 shared : 1;
 };
 struct AstParam {
     // HACK CLEANUP: This does not need to have a local buried inside of it.
