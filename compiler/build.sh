@@ -77,6 +77,7 @@ if [ ! -z ${ONYX_RUNTIME_LIBRARY+x} ]; then
     esac
 fi
 
+EXE_LINK_ARGS=""
 case "$ONYX_ARCH" in
     *darwin*)
         LIBS="$LIBS -lffi -framework CoreFoundation -framework SystemConfiguration -framework Security"
@@ -87,6 +88,11 @@ case "$ONYX_ARCH" in
     *linux*)
         LIBRARY_BUILD_ARGS=""
         AUTOCOMPILER_BUILD_ARGS="-Wl,-rpath,\$ORIGIN"
+        # ELF executables do not export globals to dlsym(NULL) unless asked.
+        # onyx_library_ovm has no ovm.so; `onyx run` resolves it from this binary.
+        # Export only this prefix. -rdynamic also exports the wasm engine, and a
+        # later dlopen of libonyx.so then interposes those symbols and crashes.
+        EXE_LINK_ARGS="-Wl,--export-dynamic-symbol=onyx_library_*"
         ;;
 esac
 
@@ -115,7 +121,7 @@ done
 invoke_cc "$FLAGS" "$INCLUDES" -fPIC -o cli_main.o -c cli/main.c
 
 echo "Compiling onyx executable"
-invoke_cc "$INCLUDES" "$FLAGS" "$OBJECTS" cli_main.o -o onyx "$LIBS"
+invoke_cc "$INCLUDES" "$FLAGS" "$OBJECTS" cli_main.o -o onyx "$LIBS" "$EXE_LINK_ARGS"
 
 FLAGS=""
 if [ ! -z ${ONYX_TARGET+x} ]; then

@@ -9,7 +9,8 @@
 #endif
 
 #if defined(__unix__) || defined(__APPLE__)
-    #define ONYX_EXPORT
+    /* dlsym must see these. Hidden visibility is not exported even with --export-dynamic-symbol. */
+    #define ONYX_EXPORT __attribute__((visibility("default")))
     #define ONYX_IMPORT
 #endif
 
