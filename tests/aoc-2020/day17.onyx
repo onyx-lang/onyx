@@ -2,32 +2,26 @@
 
 use core {package, *}
 
-OverloadsEqual :: interface (T: type_expr) {
-    t as T;
-    { T.equals(t, t) } -> bool;
-}
-
-#operator == macro (t: $T/OverloadsEqual, s: T) => t->equals(s);
-
-
 CubePos :: struct {
     x, y, z, w : i32;
 }
 
-CubePos.hash :: (c: CubePos) => {
-    hash: u32 = 7;
-    hash += hash << 5 + core.hash.hash(c.x);
-    hash += hash << 5 + core.hash.hash(c.y);
-    hash += hash << 5 + core.hash.hash(c.z);
-    hash += hash << 5 + core.hash.hash(c.w);
-    return hash;
-}
+#inject Map.Key_Operations(CubePos) {
+    hash :: macro (c: CubePos) => {
+        hash: u32 = 7;
+        hash += (hash << 5) + ~~core.hash.hash(c.x);
+        hash += (hash << 5) + ~~core.hash.hash(c.y);
+        hash += (hash << 5) + ~~core.hash.hash(c.z);
+        hash += (hash << 5) + ~~core.hash.hash(c.w);
+        return hash;
+    }
 
-CubePos.equals :: (a, b: CubePos) => {
-    return (a.x == b.x) &&
-           (a.y == b.y) &&
-           (a.z == b.z) &&
-           (a.w == b.w);
+    eq :: macro (a, b: CubePos) => {
+        return (a.x == b.x) &&
+               (a.y == b.y) &&
+               (a.z == b.z) &&
+               (a.w == b.w);
+    }
 }
 
 
@@ -92,7 +86,7 @@ main :: (args: [] cstr) {
         for &cube in cubes_to_consider {
             state  := map.Map.get(&cubes, *cube) ?? .{};
             ncount := get_neighbor_count(&cubes, *cube);
-            
+
             if state.alive {
                 state.next = ncount == 2 || ncount == 3;
             } else {

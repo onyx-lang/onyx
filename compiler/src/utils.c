@@ -2279,19 +2279,150 @@ char *find_closest_symbol_in_scope_and_parents(Context *context, Scope *scope, c
     return closest;
 }
 
-char *find_closest_symbol_in_node(Context *context, AstNode* node, char *sym) {
-    Scope *scope = get_scope_from_node(context, node);
-    if (!scope) {
-        if (node && node->kind == Ast_Kind_Poly_Call_Type) {
-            AstPolyCallType* pcall = (AstPolyCallType *) node;
-            return find_closest_symbol_in_node(context, (AstNode *) pcall->callee, sym);
-        }
+static void consider_closest_name(Context *context, char *name, char *sym, char **closest, u32 *best) {
+    if (!name || !name[0] || !sym) return;
 
-        return NULL;
+    u32 d = levenshtein_distance(context, name, sym);
+    if (d < *best) {
+        *best = d;
+        *closest = name;
+    }
+}
+
+static void consider_closest_scope(Context *context, Scope *scope, char *sym, char **closest, u32 *best) {
+    if (!scope) return;
+
+    u32 dist = 0x7fffffff;
+    char *name = find_closest_symbol_in_scope(context, scope, sym, &dist);
+    if (name && dist < *best) {
+        *best = dist;
+        *closest = name;
+    }
+}
+
+static void consider_closest_fixed_names(Context *context, const char **names, i32 count, char *sym, char **closest, u32 *best) {
+    fori (i, 0, count) consider_closest_name(context, (char *) names[i], sym, closest, best);
+}
+
+// Peel distinct types and one pointer, the same way field lookup does,
+// keeping any names introduced along the way.
+static Type *peel_type_for_closest(Context *context, Type *type, char *sym, char **closest, u32 *best) {
+    i32 guard = 0;
+    while (type && type->kind == Type_Kind_Distinct && guard++ < 8) {
+        consider_closest_scope(context, type->Distinct.scope, sym, closest, best);
+        type = type->Distinct.base_type;
     }
 
-    u32 dist;
-    return find_closest_symbol_in_scope(context, scope, sym, &dist);
+    if (type && type->kind == Type_Kind_Pointer) type = type->Pointer.elem;
+
+    guard = 0;
+    while (type && type->kind == Type_Kind_Distinct && guard++ < 8) {
+        consider_closest_scope(context, type->Distinct.scope, sym, closest, best);
+        type = type->Distinct.base_type;
+    }
+
+    return type;
+}
+
+static void consider_closest_type(Context *context, Type *type, char *sym, char **closest, u32 *best) {
+    type = peel_type_for_closest(context, type, sym, closest, best);
+    if (!type) return;
+
+    switch (type->kind) {
+        case Type_Kind_Struct: {
+            consider_closest_scope(context, type->Struct.scope, sym, closest, best);
+            fori (i, 0, shlen(type->Struct.members)) {
+                StructMember *smem = type->Struct.members[i].value;
+                if (smem) consider_closest_name(context, smem->name, sym, closest, best);
+            }
+            break;
+        }
+
+        case Type_Kind_Union: {
+            consider_closest_scope(context, type->Union.scope, sym, closest, best);
+            consider_closest_name(context, "tag", sym, closest, best);
+            if (type->Union.variants_ordered) {
+                bh_arr_each(UnionVariant *, puv, type->Union.variants_ordered) {
+                    if (*puv) consider_closest_name(context, (*puv)->name, sym, closest, best);
+                }
+            }
+            break;
+        }
+
+        case Type_Kind_Slice:
+        case Type_Kind_VarArgs: {
+            if (type->kind == Type_Kind_Slice) consider_closest_scope(context, type->Slice.scope, sym, closest, best);
+            const char *names[] = { "data", "count", "size", "length" };
+            consider_closest_fixed_names(context, names, 4, sym, closest, best);
+            break;
+        }
+
+        case Type_Kind_DynArray: {
+            consider_closest_scope(context, type->DynArray.scope, sym, closest, best);
+            const char *names[] = { "data", "count", "capacity", "allocator", "size", "length" };
+            consider_closest_fixed_names(context, names, 6, sym, closest, best);
+            break;
+        }
+
+        case Type_Kind_Function: {
+            const char *names[] = { "__funcidx", "closure" };
+            consider_closest_fixed_names(context, names, 2, sym, closest, best);
+            break;
+        }
+
+        default: break;
+    }
+}
+
+static Type *expression_type_for_closest(AstNode *node) {
+    if (!node) return NULL;
+    if (node_is_type(node)) return ((AstTyped *) node)->type;
+
+    switch (node->kind) {
+        case Ast_Kind_Package:
+        case Ast_Kind_Alias:
+        case Ast_Kind_Memres:
+        case Ast_Kind_Local:
+        case Ast_Kind_Global:
+        case Ast_Kind_Symbol:
+        case Ast_Kind_Unary_Op:
+        case Ast_Kind_Binary_Op:
+        case Ast_Kind_Compound:
+        case Ast_Kind_NumLit:
+        case Ast_Kind_StrLit:
+        case Ast_Kind_Call:
+        case Ast_Kind_Address_Of:
+        case Ast_Kind_Dereference:
+        case Ast_Kind_Subscript:
+        case Ast_Kind_Field_Access:
+        case Ast_Kind_Struct_Literal:
+        case Ast_Kind_Array_Literal:
+            return ((AstTyped *) node)->type;
+
+        default: return NULL;
+    }
+}
+
+char *find_closest_symbol_in_node(Context *context, AstNode* node, char *sym) {
+    if (!node || !sym) return NULL;
+
+    char *closest = NULL;
+    u32 best = 0x7fffffff;
+
+    consider_closest_scope(context, get_scope_from_node(context, node), sym, &closest, &best);
+
+    Type *type = expression_type_for_closest(node);
+    if (type == context->types.basic[Basic_Kind_Type_Index]) type = NULL;
+    if (!type && node->kind == Ast_Kind_Poly_Call_Type)
+        type = ((AstPolyCallType *) node)->resolved_type;
+    consider_closest_type(context, type, sym, &closest, &best);
+
+    if (!closest && node->kind == Ast_Kind_Poly_Call_Type) {
+        AstPolyCallType *pcall = (AstPolyCallType *) node;
+        return find_closest_symbol_in_node(context, (AstNode *) pcall->callee, sym);
+    }
+
+    return closest;
 }
 
 
