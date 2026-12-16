@@ -48,6 +48,7 @@ global_arguments: struct {
 
 main :: () {
     args := os.args()
+    args = args[1..args.count]
     config = .{}
 
     arg_parse.arg_parse(args, &global_arguments)

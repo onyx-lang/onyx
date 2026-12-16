@@ -60,7 +60,7 @@ main :: () {
     override := "";
     export_package := "";
 
-    i := 0;
+    i := 1;
     while i < args.count {
         a := args[i];
         if a == "--world" {
