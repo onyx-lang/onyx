@@ -1,4 +1,4 @@
-// In-process relocating loader for Onyx dylibs.
+// In-process relocating loader for WebAssembly objects.
 // One program, one linear memory, one indirect-call table. The library's
 // data lives on the guest heap. Only indirect-call slots outlive dlclose.
 
@@ -79,6 +79,12 @@ typedef struct {
 } DlImport;
 
 typedef struct {
+    u32 priority;
+    u32 order;
+    u32 symbol;
+} DlInit;
+
+typedef struct {
     u8 *code;
     u32 code_len;
     u8 *data;
@@ -89,8 +95,8 @@ typedef struct {
     u32 reloc_code_len;
     u8 *reloc_data;
     u32 reloc_data_len;
-    u8 *dylib;
-    u32 dylib_len;
+    DlInit *inits;
+    i32 ninits;
     u8 *imports;
     u32 imports_len;
     u32 *data_sizes;
@@ -370,9 +376,6 @@ static int walk_sections(u8 *file, u32 len, DlSections *sec) {
             } else if (name_len == 10 && memcmp(name, "reloc.DATA", 10) == 0) {
                 sec->reloc_data = (u8 *) body.p;
                 sec->reloc_data_len = rd_left(&body);
-            } else if (name_len == 10 && memcmp(name, "onyx.dylib", 10) == 0) {
-                sec->dylib = (u8 *) body.p;
-                sec->dylib_len = rd_left(&body);
             }
         } else if (id == 2) {
             sec->imports = (u8 *) body.p;
@@ -388,10 +391,6 @@ static int walk_sections(u8 *file, u32 len, DlSections *sec) {
             sec->data = (u8 *) (r.p - size);
             sec->data_len = size;
         }
-    }
-    if (!sec->dylib) {
-        set_error("not an onyx dylib");
-        return -1;
     }
     if (!sec->code) {
         set_error("dylib has no code section");
@@ -479,10 +478,48 @@ static int parse_segments(Rd *r, DlSeg **segs, i32 *nsegs, u32 *data_sizes, i32 
     return r->err ? -1 : 0;
 }
 
+// Lower priorities run first. Preserve declaration order for ties, including
+// Onyx #init procedures, which all have priority zero.
+static int compare_inits(const void *left, const void *right) {
+    const DlInit *a = left, *b = right;
+    if (a->priority != b->priority) return a->priority < b->priority ? -1 : 1;
+    return (int) a->order - (int) b->order;
+}
+
+static int parse_inits(Rd *r, DlSections *sec) {
+    u32 count;
+    if (rd_uleb(r, &count) || count > 100000 || count > rd_left(r) / 2) {
+        set_error("invalid init function count");
+        return -1;
+    }
+    if (count) {
+        sec->inits = calloc(count, sizeof(DlInit));
+        if (!sec->inits) {
+            set_error("out of memory");
+            return -1;
+        }
+    }
+    sec->ninits = (i32) count;
+    for (u32 i = 0; i < count; i++) {
+        DlInit *init = &sec->inits[i];
+        init->order = i;
+        if (rd_uleb(r, &init->priority) || rd_uleb(r, &init->symbol)) {
+            set_error("truncated init function entry");
+            return -1;
+        }
+    }
+    if (rd_left(r)) {
+        set_error("unexpected trailing data in init function list");
+        return -1;
+    }
+    if (count > 1) qsort(sec->inits, count, sizeof(DlInit), compare_inits);
+    return 0;
+}
+
 static int parse_linking(DlSections *sec, DlSym **syms, i32 *nsyms, DlSeg **segs, i32 *nsegs) {
     Rd r;
     u32 version;
-    int saw_syms = 0;
+    int saw_syms = 0, saw_inits = 0;
     if (!sec->linking) {
         set_error("dylib has no linking section");
         return -1;
@@ -510,6 +547,13 @@ static int parse_linking(DlSections *sec, DlSym **syms, i32 *nsyms, DlSeg **segs
                 return -1;
             }
             saw_syms = 1;
+        } else if (id == 6) { // WASM_INIT_FUNCS
+            if (saw_inits) {
+                set_error("duplicate init function list");
+                return -1;
+            }
+            if (parse_inits(&sub, sec)) return -1;
+            saw_inits = 1;
         } else if (id == 5) {
             if (parse_segments(&sub, segs, nsegs, sec->data_sizes, sec->ndata) != 0) {
                 if (!dl_error[0]) set_error("truncated segment table");
@@ -576,31 +620,6 @@ fail:
         return -1;
     }
     return r.err ? -1 : 0;
-}
-
-static int parse_inits(DlSections *sec, u32 **inits, i32 *ninits) {
-    Rd r;
-    u32 version, count, i;
-    *inits = NULL;
-    *ninits = 0;
-    rd_init(&r, sec->dylib, sec->dylib_len);
-    if (rd_uleb(&r, &version) != 0 || version != 1) {
-        set_error("unsupported onyx.dylib version");
-        return -1;
-    }
-    if (rd_uleb(&r, &count) != 0) return -1;
-    if (count > 100000) {
-        set_error("too many init functions");
-        return -1;
-    }
-    if (count == 0) return 0;
-    *inits = (u32 *) calloc(count, sizeof(u32));
-    if (!*inits) return -1;
-    for (i = 0; i < count; i++) {
-        if (rd_uleb(&r, &(*inits)[i]) != 0) return -1;
-    }
-    *ninits = (i32) count;
-    return 0;
 }
 
 static int resolve_symbols(ovm_program_t *parent, DlSym *syms, i32 nsyms,
@@ -1027,8 +1046,6 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
     DlImport *func_imps = NULL;
     DlImport *global_imps = NULL;
     i32 nfunc_imps = 0, nglobal_imps = 0;
-    u32 *inits = NULL;
-    i32 ninits = 0;
     i32 *slot_of_sym = NULL;
     i32 *map = NULL;
     i32 map_count = 0;
@@ -1077,7 +1094,6 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
         if (!dl_error[0]) set_error("truncated import section");
         goto fail;
     }
-    if (parse_inits(&sec, &inits, &ninits) != 0) goto fail;
     if (resolve_symbols(parent, syms, nsyms, func_imps, nfunc_imps, global_imps, nglobal_imps) != 0)
         goto fail;
     if (layout_segments(segs, nsegs, &total, &align) != 0) goto fail;
@@ -1137,13 +1153,13 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
         }
     }
 
-    for (i = 0; i < ninits; i++) {
+    for (i = 0; i < sec.ninits; i++) {
         DlSym *sym;
-        if (inits[i] >= (u32) nsyms) {
+        if (sec.inits[i].symbol >= (u32) nsyms) {
             set_error("init symbol is out of range");
             goto fail;
         }
-        sym = &syms[inits[i]];
+        sym = &syms[sec.inits[i].symbol];
         if (sym->kind != SYM_FUNCTION || sym->is_undef || sym->index >= (u32) bh_arr_length(mod->program->funcs)) {
             set_error("init symbol is not a function");
             goto fail;
@@ -1241,8 +1257,8 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
         && sp < (u32) bh_arr_length(state->registers);
     ovm_value_t saved_sp = {0};
     if (has_sp) saved_sp = state->registers[sp];
-    for (i = 0; i < ninits; i++) {
-        DlSym *sym = &syms[inits[i]];
+    for (i = 0; i < sec.ninits; i++) {
+        DlSym *sym = &syms[sec.inits[i].symbol];
         i32 id = map[sym->index];
         ovm_value_t result = ovm_func_call(state->engine, state, parent, id, 0, NULL);
         if (result.type == OVM_TYPE_ERR) {
@@ -1275,7 +1291,7 @@ fail:
     free(segs);
     free_imports(func_imps, nfunc_imps);
     free_imports(global_imps, nglobal_imps);
-    free(inits);
+    free(sec.inits);
     free(slot_of_sym);
     free(map);
     return handle;

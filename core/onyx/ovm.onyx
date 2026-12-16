@@ -11,6 +11,11 @@ use runtime
         __dlerror :: (buf: rawptr, cap: u32) -> u32 ---
     }
 
+    // Loads a relocatable wasm32 object with a version 2 linking section.
+    // Initializers run in ascending priority order before this returns.
+    // For C, compile with clang --target=wasm32 -O2 -c plugin.c -o plugin.o
+    // and mark exports with e.g. __attribute__((export_name("answer"))).
+    // Imports and relocations must be supported by OVM.
     load_library :: (path: str) -> u32 {
         return __dlopen(path.data, cast(u32) path.count);
     }

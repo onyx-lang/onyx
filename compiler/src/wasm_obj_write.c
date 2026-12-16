@@ -1714,16 +1714,6 @@ static void encode_object(ObjImage *img, bh_buffer *out) {
     }
     append_custom(out, "target_features", &features);
 
-    if (img->dylib) {
-        bh_buffer dy;
-        bh_buffer_init(&dy, alloc, 16);
-        buf_uleb(&dy, 1);
-        buf_uleb(&dy, (u64) img->ninit);
-        for (i32 i = 0; i < img->ninit; i++) buf_uleb(&dy, (u64) img->init_syms[i]);
-        append_custom(out, "onyx.dylib", &dy);
-        bh_buffer_free(&dy);
-    }
-
     bh_buffer_free(&types);
     bh_buffer_free(&imports);
     bh_buffer_free(&funcs);

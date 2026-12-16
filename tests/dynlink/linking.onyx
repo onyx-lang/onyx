@@ -1,0 +1,62 @@
+package main
+
+#load "core:onyx/ovm"
+
+use core {*}
+use onyx.ovm {*}
+
+order: i32
+#export "record" (digit: i32) {
+    order = order * 10 + digit;
+}
+
+path :: "/tmp/onyx-dynlink-linking.wasm"
+
+// Build a small relocatable module without an Onyx compiler or a Clang
+// dependency. Functions a, b and c call the host with 1, 2 and 3.
+load :: (initializers: str) -> u32 {
+    header := u8.[
+        0, 97, 115, 109, 1, 0, 0, 0, // WASM header
+        1, 8, 2, 0x60, 1, 0x7f, 0, 0x60, 0, 0, // types
+        2, 14, 1, 3, 100, 121, 110, 6, 114, 101, 99, 111, 114, 100, 0, 0, // dyn.record
+        3, 4, 3, 1, 1, 1, // functions
+        10, 22, 3, // code
+        6, 0, 0x41, 1, 0x10, 0, 0x0b,
+        6, 0, 0x41, 2, 0x10, 0, 0x0b,
+        6, 0, 0x41, 3, 0x10, 0, 0x0b,
+        0, cast(u8) (30 + initializers.count),
+        7, 108, 105, 110, 107, 105, 110, 103, 2, // linking v2
+        8, 19, 4, // symbol table, four entries
+        0, 16, 0, // imported record
+        0, 2, 1, 1, 97,
+        0, 2, 2, 1, 98,
+        0, 2, 3, 1, 99,
+    ];
+    module := str.concat(header, initializers, context.temp_allocator);
+    if !os.File.write_contents(path, module) do return 0;
+    return load_library(path);
+}
+
+main :: () {
+    h := load("");
+    if h == 0 || order != 0 || !close_library(h) {
+        println("fail: optional initializer list");
+        println(last_error());
+        return;
+    }
+
+    // A missing symbol index must fail before any initializer runs.
+    if load("\x06\x04\x02\x01\x01\x02") != 0 || last_error().count == 0 || order != 0 {
+        println("fail: truncated initializer list");
+        return;
+    }
+
+    // a has priority 20. c and b have priority 10, in that order.
+    h = load("\x06\x07\x03\x14\x01\x0a\x03\x0a\x02");
+    if h == 0 || order != 321 || !close_library(h) {
+        println("fail: initializer priority or tie order");
+        println(last_error());
+        return;
+    }
+    println("ok");
+}
