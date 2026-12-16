@@ -1014,6 +1014,17 @@ main :: () {
     }
     ok("poly_param_untyped", poly_param_untyped);
 
+    poly_param_text := false;
+    poly_return_text := false;
+    if id_sym != null {
+        if id_sym.param_type_texts.count > 0 && id_sym.param_type_texts[0] == "$T" {
+            poly_param_text = true;
+        }
+        if id_sym.return_type_text == "T" do poly_return_text = true;
+    }
+    ok("poly_param_type_text", poly_param_text);
+    ok("poly_return_type_text", poly_return_text);
+
     instance_count := 0;
     distinct_param_types := 0;
     solutions_named_t := 0;
@@ -1150,6 +1161,16 @@ main :: () {
     ok("overload_has_i32", i32_opt != 0);
     ok("overload_has_str", str_opt != 0);
     ok("overload_has_bool", bool_opt != 0);
+
+    overload_i32_text := false;
+    if i32_opt != 0 {
+        if ovinfo->get_symbol(i32_opt) as opt {
+            if opt.param_type_texts.count > 0 && opt.param_type_texts[0] == "i32" && opt.return_type_text == "i32" {
+                overload_i32_text = true;
+            }
+        }
+    }
+    ok("overload_i32_type_text", overload_i32_text);
 
     chose_i32 := false;
     chose_str := false;
@@ -1413,4 +1434,74 @@ main :: () {}
         }
     }
     ok("tag_ignores_member", marked_clean);
+
+    distb := Builder.make();
+    defer distb->destroy();
+    distb->map_dir("core", tprintf("{}/core", core_root));
+    distb->enable(.DISABLE_EXTENSIONS);
+    distb->enable(.MULTI_THREADING);
+    distb->set_platform(.ONYX);
+    distb->inject_source("""
+package main
+
+Name :: #distinct str
+
+Name.wrap :: (s: str) -> str {
+    return s
+}
+
+main :: () {
+    n := Name.{ "hi" }
+    _ := n
+}
+""");
+    distb->compile();
+    ok("distinct_compile_ok", !distb->has_errors());
+
+    distinfo := distb->compilation_info();
+    defer delete(&distinfo);
+
+    name_scope: u32 = 0;
+    for id in distinfo->symbols_named("Name") {
+        if distinfo->get_symbol(id) as sym {
+            if sym.kind != .Distinct do continue;
+            if distinfo->type_of(sym.id) as t do name_scope = t.scope_id;
+        }
+    }
+
+    distinct_has_wrap := false;
+    distinct_hides_index_of := false;
+    if name_scope != 0 {
+        if distinfo->lookup_in_scope(name_scope, "wrap") do distinct_has_wrap = true;
+        distinct_hides_index_of = true;
+        if distinfo->lookup_in_scope(name_scope, "index_of") do distinct_hides_index_of = false;
+    }
+    ok("distinct_scope_has_wrap", distinct_has_wrap);
+    ok("distinct_scope_hides_index_of", distinct_hides_index_of);
+
+    n_scope: u32 = 0;
+    for id in distinfo->symbols_named("n") {
+        if distinfo->get_symbol(id) as sym {
+            if sym.kind != .Expression do continue;
+            if distinfo->type_of(sym.id) as t {
+                if t.scope_id == name_scope do n_scope = sym.scope_id;
+            }
+        }
+    }
+
+    path_wrap := false;
+    path_hides_index_of := false;
+    if n_scope != 0 {
+        switch distinfo->resolve_path(n_scope, str.["n", "wrap"]) {
+            case .None {}
+            case _ do path_wrap = true;
+        }
+        path_hides_index_of = true;
+        switch distinfo->resolve_path(n_scope, str.["n", "index_of"]) {
+            case .None {}
+            case _ do path_hides_index_of = false;
+        }
+    }
+    ok("distinct_path_wrap", path_wrap);
+    ok("distinct_path_hides_index_of", path_hides_index_of);
 }

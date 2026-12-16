@@ -179,7 +179,7 @@ Map.remove :: (use map: &Map, key: map.Key_Type) {
 /// Helper macro that finds a value by the key, and if it exists,
 /// runs the code, providing an `it` variable that is a pointer
 /// to the value.
-/// 
+///
 ///     m: Map(str, i32);
 ///     m->update("test") {
 ///         *it += 10;
@@ -308,7 +308,7 @@ __for_expansion :: macro (map: &Map($K, $V), $flags: __For_Expansion_Flags, $bod
 
 //
 // Private symbols
-// 
+//
 // These are used for the implementation of Map,
 // but do not need to be used by any other part
 // of the code.

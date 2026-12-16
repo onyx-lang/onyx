@@ -153,6 +153,8 @@ enum {
 #define PB_EVENT_BINDING_DOCUMENTATION    2
 #define PB_EVENT_BINDING_TYPE_ID          3
 #define PB_EVENT_BINDING_PARAM_SYMBOL_IDS 4
+#define PB_EVENT_BINDING_PARAM_TYPE_TEXTS 5
+#define PB_EVENT_BINDING_RETURN_TYPE_TEXT 6
 
 #define PB_EVENT_TYPE_ID                    1
 #define PB_EVENT_TYPE_KIND                  2
@@ -1027,6 +1029,75 @@ static void tag_fill_value(Context *context, CompilationLogTag *tag, AstTyped *e
     tag_fill_raw(context, tag, expr, type);
 }
 
+static AstFunction *compilation_log_signature_function(AstNode *node) {
+    if (!node) return NULL;
+    node = strip_aliases(node);
+    if (!node) return NULL;
+
+    if (node->kind == Ast_Kind_Macro) {
+        AstMacro *macro = (AstMacro *) node;
+        if (!macro->body) return NULL;
+        node = strip_aliases((AstNode *) macro->body);
+    }
+
+    if (!node) return NULL;
+    if (node->kind != Ast_Kind_Function && node->kind != Ast_Kind_Polymorphic_Proc) return NULL;
+    return (AstFunction *) node;
+}
+
+// Named aliases (`str :: #type [] u8`) keep the name that was written.
+// Expanding them would show the underlying type (`[] u8`).
+static void compilation_log_write_type_node(Context *context, bh_buffer *buf, AstNode *node) {
+    if (!node) return;
+
+    if ((node->kind == Ast_Kind_Symbol || node->kind == Ast_Kind_Param
+            || node->kind == Ast_Kind_Alias || node->kind == Ast_Kind_Type_Alias)
+        && node->token && node->token->text && node->token->length > 0) {
+        if (node->flags & Ast_Flag_Symbol_Is_PolyVar) {
+            bh_buffer_write_byte(buf, '$');
+        }
+        bh_buffer_append(buf, node->token->text, node->token->length);
+        return;
+    }
+
+    type_node_write(context, buf, node);
+}
+
+static char *compilation_log_saved_type_text(CompilationLog *log, AstNode *owner) {
+    if (!owner || !log->node_to_type_text.hashes) return NULL;
+    u64 value = 0;
+    if (!bh_imap_try_get(&log->node_to_type_text, (u64) owner, &value)) return NULL;
+    return (char *) value;
+}
+
+void compilation_log_remember_type_text(Context *context, AstNode *owner, AstNode *type_node) {
+    if (!owner || !type_node) return;
+    if (!context->compilation_log.events) return;
+
+    CompilationLog *log = &context->compilation_log;
+    if (compilation_log_saved_type_text(log, owner)) return;
+
+    bh_buffer buf;
+    bh_buffer_init(&buf, context->scratch_alloc, 64);
+    compilation_log_write_type_node(context, &buf, type_node);
+    char *text = (char *) "";
+    if (buf.length > 0 && buf.data) {
+        text = compilation_log_intern_len(context, (char *) buf.data, buf.length);
+    }
+    bh_buffer_free(&buf);
+    bh_imap_put(&log->node_to_type_text, (u64) owner, (u64) text);
+}
+
+// Always writes the field, including an empty string, so param_type_texts
+// stays aligned with param_symbol_ids.
+static void compilation_log_write_type_text(Context *context, bh_buffer *out, u32 field, AstNode *node) {
+    bh_buffer buf;
+    bh_buffer_init(&buf, context->scratch_alloc, 64);
+    if (node) compilation_log_write_type_node(context, &buf, node);
+    pb_write_bytes(out, field, buf.data, buf.length);
+    bh_buffer_free(&buf);
+}
+
 static void encode_event(Context *context, CompilationEvent *ev) {
     CompilationLog *log = &context->compilation_log;
     bh_buffer *out = &log->pb_event;
@@ -1125,19 +1196,23 @@ static void encode_event(Context *context, CompilationEvent *ev) {
             pb_write_string(inner, PB_EVENT_BINDING_DOCUMENTATION, compilation_log_binding_docs(context, log, (AstNode *) ev->ptr));
             pb_write_uint32(inner, PB_EVENT_BINDING_TYPE_ID, ev->b);
 
-            AstNode *node = (AstNode *) ev->ptr;
-            if (node) {
-                AstNode *inner_node = strip_aliases(node);
-                if (inner_node && (inner_node->kind == Ast_Kind_Function || inner_node->kind == Ast_Kind_Polymorphic_Proc)) {
-                    AstFunction *func = (AstFunction *) inner_node;
-                    bh_arr_each(AstParam, param, func->params) {
-                        u32 sid = 0;
-                        if (param->local) {
-                            compilation_log_lookup_symbol_id(log, (AstNode *) param->local, &sid);
-                        }
-                        pb_write_uint32_always(inner, PB_EVENT_BINDING_PARAM_SYMBOL_IDS, sid);
+            AstFunction *func = compilation_log_signature_function((AstNode *) ev->ptr);
+            if (func) {
+                bh_arr_each(AstParam, param, func->params) {
+                    u32 sid = 0;
+                    AstNode *type_node = NULL;
+                    if (param->local) {
+                        compilation_log_lookup_symbol_id(log, (AstNode *) param->local, &sid);
+                        type_node = (AstNode *) param->local->type_node;
                     }
+                    pb_write_uint32_always(inner, PB_EVENT_BINDING_PARAM_SYMBOL_IDS, sid);
+                    char *saved = param->local ? compilation_log_saved_type_text(log, (AstNode *) param->local) : NULL;
+                    if (saved) pb_write_bytes(inner, PB_EVENT_BINDING_PARAM_TYPE_TEXTS, saved, (i32) strlen(saved));
+                    else compilation_log_write_type_text(context, inner, PB_EVENT_BINDING_PARAM_TYPE_TEXTS, type_node);
                 }
+                char *saved_ret = compilation_log_saved_type_text(log, (AstNode *) func);
+                if (saved_ret) pb_write_bytes(inner, PB_EVENT_BINDING_RETURN_TYPE_TEXT, saved_ret, (i32) strlen(saved_ret));
+                else compilation_log_write_type_text(context, inner, PB_EVENT_BINDING_RETURN_TYPE_TEXT, (AstNode *) func->return_type);
             }
 
             pb_write_bytes(out, PB_COMPILER_EVENT_BINDING, inner->data, inner->length);
@@ -2100,6 +2175,7 @@ void compilation_log_init(Context *context) {
     bh_arr_new(context->gp_alloc, log->symbol_binding_type_id, 4096);
     bh_arr_new(context->gp_alloc, log->symbol_names, 4096);
     bh_imap_init(&log->node_to_first_alias, context->gp_alloc, 1024);
+    bh_imap_init(&log->node_to_type_text, context->gp_alloc, 1024);
     bh_arr_new(context->gp_alloc, log->alias_symbols, 64);
     compilation_log_emit_start(context);
 }

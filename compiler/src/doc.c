@@ -107,7 +107,7 @@ static void write_location(Context *context, bh_buffer *buffer, OnyxFilePos loca
     bh_buffer_write_u32(buffer, location.column);
 }
 
-static void write_type_node(Context *context, bh_buffer *buffer, void *vnode) {
+void type_node_write(Context *context, bh_buffer *buffer, void *vnode) {
     AstNode *node = vnode;
     if (!node) goto unknown_case;
 
@@ -124,32 +124,32 @@ static void write_type_node(Context *context, bh_buffer *buffer, void *vnode) {
 
         case Ast_Kind_Address_Of:
             bh_buffer_write_string(buffer, "&");
-            write_type_node(context, buffer, ((AstAddressOf *) node)->expr);
+            type_node_write(context, buffer, ((AstAddressOf *) node)->expr);
             return;
 
         case Ast_Kind_Pointer_Type:
             bh_buffer_write_string(buffer, "&");
-            write_type_node(context, buffer, ((AstPointerType *) node)->elem);
+            type_node_write(context, buffer, ((AstPointerType *) node)->elem);
             return;
 
         case Ast_Kind_Multi_Pointer_Type:
             bh_buffer_write_string(buffer, "[&] ");
-            write_type_node(context, buffer, ((AstPointerType *) node)->elem);
+            type_node_write(context, buffer, ((AstPointerType *) node)->elem);
             return;
 
         case Ast_Kind_Slice_Type:
             bh_buffer_write_string(buffer, "[] ");
-            write_type_node(context, buffer, ((AstSliceType *) node)->elem);
+            type_node_write(context, buffer, ((AstSliceType *) node)->elem);
             return;
 
         case Ast_Kind_VarArg_Type:
             bh_buffer_write_string(buffer, "..");
-            write_type_node(context, buffer, ((AstVarArgType *) node)->elem);
+            type_node_write(context, buffer, ((AstVarArgType *) node)->elem);
             return;
 
         case Ast_Kind_DynArr_Type:
             bh_buffer_write_string(buffer, "[..] ");
-            write_type_node(context, buffer, ((AstDynArrType *) node)->elem);
+            type_node_write(context, buffer, ((AstDynArrType *) node)->elem);
             return;
 
         case Ast_Kind_Struct_Type:
@@ -171,11 +171,11 @@ static void write_type_node(Context *context, bh_buffer *buffer, void *vnode) {
         case Ast_Kind_Poly_Call_Type:
             if (((AstPolyCallType *) node)->callee == (AstType *) context->builtins.optional_type) {
                 bh_buffer_write_string(buffer, "? ");
-                write_type_node(context, buffer, ((AstPolyCallType *) node)->params[0]);
+                type_node_write(context, buffer, ((AstPolyCallType *) node)->params[0]);
                 return;
             }
 
-            write_type_node(context, buffer, ((AstPolyCallType *) node)->callee);
+            type_node_write(context, buffer, ((AstPolyCallType *) node)->callee);
             if (node->flags & Ast_Flag_Poly_Call_From_Auto) return;
 
             bh_buffer_write_byte(buffer, '(');
@@ -185,7 +185,7 @@ static void write_type_node(Context *context, bh_buffer *buffer, void *vnode) {
                     bh_buffer_write_string(buffer, ", ");
                 }
 
-                write_type_node(context, buffer, *param);
+                type_node_write(context, buffer, *param);
             }
 
             bh_buffer_write_byte(buffer, ')');
@@ -199,7 +199,7 @@ static void write_type_node(Context *context, bh_buffer *buffer, void *vnode) {
                     bh_buffer_write_string(buffer, ", ");
                 }
 
-                write_type_node(context, buffer, *type);
+                type_node_write(context, buffer, *type);
             }
 
             bh_buffer_write_byte(buffer, ')');
@@ -213,16 +213,16 @@ static void write_type_node(Context *context, bh_buffer *buffer, void *vnode) {
                     bh_buffer_write_string(buffer, ", ");
                 }
 
-                write_type_node(context, buffer, ((AstFunctionType *) node)->params[i]);
+                type_node_write(context, buffer, ((AstFunctionType *) node)->params[i]);
             }
 
             bh_buffer_write_string(buffer, ") -> ");
 
-            write_type_node(context, buffer, ((AstFunctionType *) node)->return_type);
+            type_node_write(context, buffer, ((AstFunctionType *) node)->return_type);
             return;
 
         case Ast_Kind_Field_Access:
-            write_type_node(context, buffer, ((AstFieldAccess *) node)->expr);
+            type_node_write(context, buffer, ((AstFieldAccess *) node)->expr);
             bh_buffer_write_byte(buffer, '.');
             bh_buffer_append(buffer, node->token->text, node->token->length);
             return;
@@ -235,11 +235,18 @@ static void write_type_node(Context *context, bh_buffer *buffer, void *vnode) {
             return;
 
         case Ast_Kind_Alias:
-            write_type_node(context, buffer, ((AstAlias *) node)->alias);
+            type_node_write(context, buffer, ((AstAlias *) node)->alias);
             return;
 
         case Ast_Kind_Type_Alias:
-            write_type_node(context, buffer, ((AstTypeAlias *) node)->to);
+            if (node->token && node->token->type == Token_Type_Symbol
+                && node->token->text && node->token->length > 0) {
+                if (node->flags & Ast_Flag_Symbol_Is_PolyVar)
+                    bh_buffer_write_byte(buffer, '$');
+                bh_buffer_append(buffer, node->token->text, node->token->length);
+                return;
+            }
+            type_node_write(context, buffer, ((AstTypeAlias *) node)->to);
             return;
 
         case Ast_Kind_Symbol:
@@ -309,7 +316,7 @@ static void write_doc_constraints(Context *context, bh_buffer *buffer, Constrain
         AstConstraint *constraint = *pconstraint;
 
         bh_buffer_clear(&tmp_buffer);
-        write_type_node(context, &tmp_buffer, constraint->interface);
+        type_node_write(context, &tmp_buffer, constraint->interface);
         bh_buffer_write_string(&tmp_buffer, "(");
 
         bh_arr_each(AstTyped *, ptype_arg, constraint->args) {
@@ -318,7 +325,7 @@ static void write_doc_constraints(Context *context, bh_buffer *buffer, Constrain
             }
 
             AstTyped *type_arg = *ptype_arg;
-            write_type_node(context, &tmp_buffer, type_arg);
+            type_node_write(context, &tmp_buffer, type_arg);
         }
 
         bh_buffer_write_string(&tmp_buffer, ")");
@@ -334,19 +341,19 @@ static void write_doc_constraints(Context *context, bh_buffer *buffer, Constrain
             // Generate constraint documentation for each interface
             bh_arr_each(ImplicitInterfaceConstraint, iic, poly_param->implicit_interface_constraints) {
                 bh_buffer_clear(&tmp_buffer);
-                write_type_node(context, &tmp_buffer, iic->interface);
+                type_node_write(context, &tmp_buffer, iic->interface);
                 bh_buffer_write_string(&tmp_buffer, "(");
 
                 // First argument is the polymorphic variable
                 poly_param->poly_sym->flags &= ~Ast_Flag_Symbol_Is_PolyVar;
-                write_type_node(context, &tmp_buffer, poly_param->poly_sym);
+                type_node_write(context, &tmp_buffer, poly_param->poly_sym);
                 poly_param->poly_sym->flags |= Ast_Flag_Symbol_Is_PolyVar;
 
                 // Add extra arguments
                 if (iic->extra_args) {
                     bh_arr_each(AstTyped *, extra_arg, iic->extra_args) {
                         bh_buffer_write_string(&tmp_buffer, ", ");
-                        write_type_node(context, &tmp_buffer, *extra_arg);
+                        type_node_write(context, &tmp_buffer, *extra_arg);
                     }
                 }
 
@@ -504,7 +511,7 @@ static b32 write_doc_polymorphic_proc(Context *context, bh_buffer *buffer, AstBi
         else 
             write_string(buffer, param->local->token->length, param->local->token->text);
 
-        write_type_node(context, &param_type_buf, param->local->type_node);
+        type_node_write(context, &param_type_buf, param->local->type_node);
         write_string(buffer, param_type_buf.length, (char *) param_type_buf.data);
         write_cstring(buffer, "");
     }
@@ -512,7 +519,7 @@ static b32 write_doc_polymorphic_proc(Context *context, bh_buffer *buffer, AstBi
 
     // Return type
     bh_buffer_clear(&param_type_buf);
-    write_type_node(context, &param_type_buf, func->return_type);
+    type_node_write(context, &param_type_buf, func->return_type);
     write_string(buffer, param_type_buf.length, (char *) param_type_buf.data);
     bh_buffer_free(&param_type_buf);
 
@@ -589,7 +596,7 @@ static b32 write_doc_structure(Context *context, bh_buffer *buffer, AstBinding *
         bh_buffer_write_u32(buffer, bh_arr_length(struct_node->members));
         bh_arr_each(AstStructMember, smem, struct_node->members) {
             bh_buffer_clear(&type_buf);
-            write_type_node(context, &type_buf, smem->type_node);
+            type_node_write(context, &type_buf, smem->type_node);
 
             write_string(buffer, smem->token->length, smem->token->text);
             write_string(buffer, type_buf.length, (char *) type_buf.data);
@@ -602,7 +609,7 @@ static b32 write_doc_structure(Context *context, bh_buffer *buffer, AstBinding *
         bh_buffer_write_u32(buffer, bh_arr_length(poly_struct_node->poly_params));
         bh_arr_each(AstPolyStructParam, param, poly_struct_node->poly_params) {
             bh_buffer_clear(&type_buf);
-            write_type_node(context, &type_buf, param->type_node);
+            type_node_write(context, &type_buf, param->type_node);
 
             write_string(buffer, param->token->length, param->token->text);
             write_string(buffer, type_buf.length, (char *) type_buf.data);
@@ -660,7 +667,7 @@ static b32 write_doc_union_type(Context *context, bh_buffer *buffer, AstBinding 
         bh_buffer_write_u32(buffer, bh_arr_length(union_node->variants));
         bh_arr_each(AstUnionVariant, uv, union_node->variants) {
             bh_buffer_clear(&type_buf);
-            write_type_node(context, &type_buf, uv->type_node);
+            type_node_write(context, &type_buf, uv->type_node);
 
             write_string(buffer, uv->token->length, uv->token->text);
             write_string(buffer, type_buf.length, (char *) type_buf.data);
@@ -670,7 +677,7 @@ static b32 write_doc_union_type(Context *context, bh_buffer *buffer, AstBinding 
         bh_buffer_write_u32(buffer, bh_arr_length(poly_union_node->poly_params));
         bh_arr_each(AstPolyStructParam, param, poly_union_node->poly_params) {
             bh_buffer_clear(&type_buf);
-            write_type_node(context, &type_buf, param->type_node);
+            type_node_write(context, &type_buf, param->type_node);
 
             write_string(buffer, param->token->length, param->token->text);
             write_string(buffer, type_buf.length, (char *) type_buf.data);
@@ -716,7 +723,7 @@ static b32 write_doc_distinct_type(Context *context, bh_buffer *buffer, AstBindi
 
     bh_buffer type_buf;
     bh_buffer_init(&type_buf, context->scratch_alloc, 256);
-    write_type_node(context, &type_buf, distinct_node->base_type);
+    type_node_write(context, &type_buf, distinct_node->base_type);
     write_string(buffer, type_buf.length, (char *) type_buf.data);
     bh_buffer_free(&type_buf);
 
