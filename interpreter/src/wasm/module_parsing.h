@@ -36,8 +36,16 @@ struct build_context {
 #define OVM_NORETURN __attribute__((noreturn))
 #endif
 static OVM_NORETURN void parse_fail(build_context *ctx, const char *reason) {
+    ovm_code_builder_free(&ctx->builder);
     ctx->fail_reason = reason;
     longjmp(ctx->fail_jmp, 1);
+}
+
+// The C API vectors and type objects are shallow and share references.
+// Record each allocation once, including partially parsed sections.
+static void *parse_own(build_context *ctx, void *ptr) {
+    if (ctx->module->transient && ptr) bh_arr_push(ctx->module->parse_allocations, ptr);
+    return ptr;
 }
 
 static unsigned char consume_byte(build_context *ctx) {
@@ -121,6 +129,12 @@ static inline wasm_valkind_t parse_valtype(build_context *ctx) {
 
 static void parse_custom_section(build_context *ctx) {
     unsigned int section_size = parse_uleb(ctx);
+    if (ctx->module->transient) {
+        // The loader already consumed the linking and relocation sections.
+        require_bytes(ctx, section_size);
+        ctx->offset += section_size;
+        return;
+    }
     unsigned int end_of_section = ctx->offset + section_size;
 
     struct wasm_custom_section_t cs;
@@ -170,6 +184,7 @@ static void parse_type_section(build_context *ctx) {
     unsigned int type_count   = parse_uleb(ctx);
 
     wasm_functype_vec_new_uninitialized(&ctx->module->type_section, type_count);
+    parse_own(ctx, ctx->module->type_section.data);
 
     fori (i, 0, (int) type_count) {
         expect_byte(ctx, 0x60, "type section entry is not a function type");
@@ -177,6 +192,7 @@ static void parse_type_section(build_context *ctx) {
         unsigned int param_count = parse_uleb(ctx);
         wasm_valtype_vec_t param_types;
         wasm_valtype_vec_new_uninitialized(&param_types, param_count);
+        parse_own(ctx, param_types.data);
         fori (p, 0, (int) param_count) {
             param_types.data[p] = wasm_valtype_new(parse_valtype(ctx));
         }
@@ -184,11 +200,12 @@ static void parse_type_section(build_context *ctx) {
         unsigned int result_count = parse_uleb(ctx);
         wasm_valtype_vec_t result_types;
         wasm_valtype_vec_new_uninitialized(&result_types, result_count);
+        parse_own(ctx, result_types.data);
         fori (p, 0, (int) result_count) {
             result_types.data[p] = wasm_valtype_new(parse_valtype(ctx));
         }
 
-        wasm_functype_t *functype = wasm_functype_new(&param_types, &result_types);
+        wasm_functype_t *functype = parse_own(ctx, wasm_functype_new(&param_types, &result_types));
         ctx->module->type_section.data[i] = functype;
     }
 }
@@ -211,13 +228,13 @@ static wasm_tabletype_t *parse_tabletype(build_context *ctx) {
     expect_byte(ctx, 0x70, "only funcref tables are supported");
 
     wasm_limits_t limits = parse_limits(ctx);
-    wasm_tabletype_t *tt = wasm_tabletype_new(wasm_valtype_new(WASM_FUNCREF), &limits);
+    wasm_tabletype_t *tt = parse_own(ctx, wasm_tabletype_new(wasm_valtype_new(WASM_FUNCREF), &limits));
     return tt;
 }
 
 static wasm_memorytype_t *parse_memorytype(build_context *ctx) {
     wasm_limits_t limits = parse_limits(ctx);
-    wasm_memorytype_t *mt = wasm_memorytype_new(&limits);
+    wasm_memorytype_t *mt = parse_own(ctx, wasm_memorytype_new(&limits));
     return mt;
 }
 
@@ -225,7 +242,7 @@ static wasm_globaltype_t *parse_globaltype(build_context *ctx) {
     wasm_valtype_t *valtype = wasm_valtype_new(parse_valtype(ctx));
     bool mutable = CONSUME_BYTE(ctx) == 0x01;
 
-    wasm_globaltype_t *gt = wasm_globaltype_new(valtype, mutable);
+    wasm_globaltype_t *gt = parse_own(ctx, wasm_globaltype_new(valtype, mutable));
     return gt;
 }
 
@@ -234,16 +251,19 @@ static void parse_import_section(build_context *ctx) {
     unsigned int import_count = parse_uleb(ctx);
 
     wasm_importtype_vec_new_uninitialized(&ctx->module->imports, import_count);
+    parse_own(ctx, ctx->module->imports.data);
 
     fori (i, 0, (int) import_count) {
         unsigned int mod_name_size = parse_uleb(ctx);
         wasm_byte_vec_t module_name;
         wasm_byte_vec_new_uninitialized(&module_name, mod_name_size);
+        parse_own(ctx, module_name.data);
         fori (n, 0, mod_name_size) module_name.data[n] = CONSUME_BYTE(ctx);
 
         unsigned int import_name_size = parse_uleb(ctx);
         wasm_byte_vec_t import_name;
         wasm_byte_vec_new_uninitialized(&import_name, import_name_size);
+        parse_own(ctx, import_name.data);
         fori (n, 0, import_name_size) import_name.data[n] = CONSUME_BYTE(ctx);
 
         wasm_externtype_t *import_type = NULL;
@@ -259,11 +279,11 @@ static void parse_import_section(build_context *ctx) {
             case 0x03: import_type = wasm_globaltype_as_externtype(parse_globaltype(ctx)); break;
         }
 
-        wasm_importtype_t *import = wasm_importtype_new(&module_name, &import_name, import_type);
+        wasm_importtype_t *import = parse_own(ctx, wasm_importtype_new(&module_name, &import_name, import_type));
         ctx->module->imports.data[i] = import;
 
         if (import_type->kind == WASM_EXTERN_FUNC) {
-            char *external_func_name = bh_aprintf(ctx->program->store->arena_allocator, "%b.%b",
+            char *external_func_name = ctx->module->transient ? NULL : bh_aprintf(ctx->program->store->arena_allocator, "%b.%b",
                 module_name.data, module_name.size,
                 import_name.data, import_name.size);
 
@@ -280,6 +300,7 @@ static void parse_func_section(build_context *ctx) {
     unsigned int func_count = parse_uleb(ctx);
 
     wasm_functype_vec_new_uninitialized(&ctx->module->functypes, func_count);
+    parse_own(ctx, ctx->module->functypes.data);
 
     fori (i, 0, (int) func_count) {
         unsigned int index = parse_uleb(ctx);
@@ -292,6 +313,7 @@ static void parse_table_section(build_context *ctx) {
     unsigned int table_count = parse_uleb(ctx);
 
     wasm_tabletype_vec_new_uninitialized(&ctx->module->tabletypes, table_count);
+    parse_own(ctx, ctx->module->tabletypes.data);
 
     fori (i, 0, (int) table_count) {
         ctx->module->tabletypes.data[i] = parse_tabletype(ctx);
@@ -303,6 +325,7 @@ static void parse_memory_section(build_context *ctx) {
     unsigned int memory_count = parse_uleb(ctx);
 
     wasm_memorytype_vec_new_uninitialized(&ctx->module->memorytypes, memory_count);
+    parse_own(ctx, ctx->module->memorytypes.data);
 
     fori (i, 0, (int) memory_count) {
         ctx->module->memorytypes.data[i] = parse_memorytype(ctx);
@@ -314,6 +337,7 @@ static void parse_global_section(build_context *ctx) {
     unsigned int global_count = parse_uleb(ctx);
 
     wasm_globaltype_vec_new_uninitialized(&ctx->module->globaltypes, global_count);
+    parse_own(ctx, ctx->module->globaltypes.data);
 
     fori (i, 0, (int) global_count) {
         wasm_globaltype_t *gt = parse_globaltype(ctx);
@@ -362,11 +386,13 @@ static void parse_export_section(build_context *ctx) {
     unsigned int export_count = parse_uleb(ctx);
 
     wasm_exporttype_vec_new_uninitialized(&ctx->module->exports, export_count);
+    parse_own(ctx, ctx->module->exports.data);
 
     fori (i, 0, (int) export_count) {
         unsigned int export_name_size = parse_uleb(ctx);
         wasm_byte_vec_t export_name;
         wasm_byte_vec_new_uninitialized(&export_name, export_name_size);
+        parse_own(ctx, export_name.data);
         fori (n, 0, export_name_size) export_name.data[n] = CONSUME_BYTE(ctx);
 
         unsigned int type = CONSUME_BYTE(ctx);
@@ -384,7 +410,7 @@ static void parse_export_section(build_context *ctx) {
 
         if (!export_type) parse_fail(ctx, "export index out of range");
 
-        wasm_exporttype_t *export = wasm_exporttype_new(&export_name, export_type);
+        wasm_exporttype_t *export = parse_own(ctx, wasm_exporttype_new(&export_name, export_type));
         export->index = idx;
         ctx->module->exports.data[i] = export;
     }
@@ -436,7 +462,7 @@ static void parse_data_section(build_context *ctx) {
         ctx->module->data_count = data_count;
     }
 
-    ctx->module->data_entries = malloc(sizeof(struct wasm_data_t) * data_count);
+    ctx->module->data_entries = calloc(data_count, sizeof(struct wasm_data_t));
 
     fori (i, 0, (int) data_count) {
         struct wasm_data_t data_entry;
@@ -688,7 +714,7 @@ static void parse_instruction(build_context *ctx) {
             // Branch tables are the most complicated thing ever :/
 
             int entry_count = parse_uleb(ctx);
-            int *entries = bh_alloc_array(bh_heap_allocator(), int, entry_count);
+            int *entries = parse_own(ctx, malloc(sizeof(int) * entry_count));
 
             fori (i, 0, entry_count) {
                 int label_idx = parse_uleb(ctx);
@@ -701,6 +727,7 @@ static void parse_instruction(build_context *ctx) {
             int default_entry = target.idx;
 
             ovm_code_builder_add_branch_table(&ctx->builder, entry_count, entries, default_entry);
+            if (!ctx->module->transient) free(entries);
             break;
         }
 
@@ -1062,7 +1089,7 @@ static void parse_code_section(build_context *ctx) {
         parse_expression(ctx);
         ovm_code_builder_add_return(&ctx->builder);
 
-        char *func_name = bh_aprintf(bh_heap_allocator(), "wasm_loaded_%d", func_idx);
+        char *func_name = ctx->module->transient ? NULL : bh_aprintf(ctx->store->arena_allocator, "wasm_loaded_%d", func_idx);
         ovm_program_register_func(ctx->program, func_name, ctx->builder.start_instr, ctx->builder.param_count, ctx->builder.highest_value_number + 1);
 
         ovm_code_builder_free(&ctx->builder);

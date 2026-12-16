@@ -5,6 +5,7 @@ use runtime
 #if runtime.runtime == .Onyx {
     #foreign "ovm" {
         __dlopen :: (path_data: rawptr, path_len: u32) -> u32 ---
+        __dlclose :: (handle: u32) -> bool ---
         __dlsym_data :: (handle: u32, name_data: rawptr, name_len: u32) -> rawptr ---
         __dlsym_func :: (handle: u32, name_data: rawptr, name_len: u32) -> u32 ---
         __dlerror :: (buf: rawptr, cap: u32) -> u32 ---
@@ -12,6 +13,14 @@ use runtime
 
     load_library :: (path: str) -> u32 {
         return __dlopen(path.data, cast(u32) path.count);
+    }
+
+    // Stop all threads using this library before closing it. A replacement
+    // may already be loaded. Data pointers become invalid and saved functions
+    // trap on use. Release any library-managed resources before closing.
+    // On failure the handle is unchanged. See last_error() for details.
+    close_library :: (handle: u32) -> bool {
+        return __dlclose(handle);
     }
 
     lookup_symbol :: (handle: u32, name: str) -> rawptr {

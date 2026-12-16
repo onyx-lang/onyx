@@ -107,7 +107,12 @@ ovm_program_t *ovm_program_new(ovm_store_t *store) {
     program->func_table = NULL;
     program->dynsyms = NULL;
     program->dylibs = NULL;
-    program->jit_extra = NULL;
+    program->last_dylib_handle = 0;
+    program->linking = false;
+    program->free_funcs = NULL;
+    program->free_code = NULL;
+    program->free_arrays = NULL;
+    program->free_ints = NULL;
     program->host_bindings = NULL;
     bh_arr_new(store->heap_allocator, program->funcs, 16);
     bh_arr_new(store->heap_allocator, program->code, 1024);
@@ -116,10 +121,28 @@ ovm_program_t *ovm_program_new(ovm_store_t *store) {
     bh_arr_new(store->heap_allocator, program->func_table, 16);
     bh_arr_new(store->heap_allocator, program->dynsyms, 8);
     bh_arr_new(store->heap_allocator, program->dylibs, 2);
-    bh_arr_new(store->heap_allocator, program->jit_extra, 2);
     bh_arr_new(store->heap_allocator, program->host_bindings, 4);
 
     return program;
+}
+
+void ovm_dylib_destroy(ovm_program_t *program, ovm_dylib_t *dy) {
+    if (dy->jit.mem) {
+#if defined(_BH_WINDOWS)
+        VirtualFree(dy->jit.mem, 0, MEM_RELEASE);
+#else
+        munmap(dy->jit.mem, (size_t) dy->jit.size);
+#endif
+    }
+    for (i32 i = 0; i < dy->funcs.count; i++) {
+        ovm_func_t *fn = &program->funcs[dy->funcs.start + i];
+        free(fn->name);
+        *fn = (ovm_func_t) { .kind = OVM_FUNC_UNUSED };
+    }
+    for (i32 i = 0; i < bh_arr_length(dy->exports); i++) free(dy->exports[i].name);
+    bh_arr_free(dy->exports);
+    bh_arr_free(dy->slots);
+    bh_arr_free(dy->imports);
 }
 
 void ovm_program_delete(ovm_program_t *program) {
@@ -132,24 +155,18 @@ void ovm_program_delete(ovm_program_t *program) {
         program->jit_exec = NULL;
     }
 
-    for (i32 i = 0; i < bh_arr_length(program->jit_extra); i++) {
-        ovm_jit_span_t span = program->jit_extra[i];
-        if (!span.mem || span.size <= 0) continue;
-#if defined(_BH_WINDOWS)
-        VirtualFree(span.mem, 0, MEM_RELEASE);
-#else
-        munmap(span.mem, (size_t) span.size);
-#endif
-    }
     for (i32 i = 0; i < bh_arr_length(program->dylibs); i++) {
-        bh_arr_free(program->dylibs[i].exports);
+        ovm_dylib_destroy(program, &program->dylibs[i]);
     }
 
     bh_arr_free(program->funcs);
     bh_arr_free(program->func_table);
     bh_arr_free(program->dynsyms);
     bh_arr_free(program->dylibs);
-    bh_arr_free(program->jit_extra);
+    bh_arr_free(program->free_funcs);
+    bh_arr_free(program->free_code);
+    bh_arr_free(program->free_arrays);
+    bh_arr_free(program->free_ints);
     bh_arr_free(program->host_bindings);
     bh_arr_free(program->code);
     bh_arr_free(program->static_integers);
@@ -387,6 +404,9 @@ ovm_state_t *ovm_state_new(ovm_engine_t *engine, ovm_program_t *program) {
     state->engine = engine;
     state->program = program;
     state->pc = 0;
+    state->call_depth = 0;
+    state->trap_target = NULL;
+    state->trap_message = NULL;
     state->value_number_offset = 0;
 
     state->numbered_values = NULL;
@@ -445,7 +465,7 @@ void ovm_state_register_set(ovm_state_t *state, i32 idx, ovm_value_t val) {
 
 void ovm__func_setup_stack_frame(ovm_state_t *state, ovm_func_t *func, i32 result_number) {
     ovm_stack_frame_t frame;
-    frame.func = func;
+    frame.func_id = func->id;
     frame.value_number_count = func->value_number_count;
     frame.value_number_base  = bh_arr_length(state->numbered_values);
     frame.return_address = state->pc;
@@ -494,11 +514,20 @@ ovm_stack_frame_t ovm__func_teardown_stack_frame(ovm_state_t *state) {
     return frame;
 }
 
-ovm_value_t ovm_func_call(ovm_engine_t *engine, ovm_state_t *state, ovm_program_t *program, i32 func_idx, i32 param_count, ovm_value_t *params) {
+i32 ovm_table_lookup(ovm_state_t *state, u32 index) {
+    i32 *table = state->program->func_table;
+    if (index < (u32) bh_arr_length(table)) {
+        if (table[index] != OVM_UNLINKED_FUNC) return table[index];
+        state->trap_message = "Function has been unlinked";
+    } else {
+        state->trap_message = "Function table index out of bounds";
+    }
+    longjmp(*state->trap_target, 1);
+}
+
+static ovm_value_t call_impl(ovm_engine_t *engine, ovm_state_t *state, ovm_program_t *program, i32 func_idx, i32 param_count, ovm_value_t *params) {
     ovm_func_t *func = &program->funcs[func_idx];
     ovm_assert(func->value_number_count >= func->param_count);
-
-    state->call_depth += 1;
 
     switch (func->kind) {
         case OVM_FUNC_INTERNAL: {
@@ -512,14 +541,12 @@ ovm_value_t ovm_func_call(ovm_engine_t *engine, ovm_state_t *state, ovm_program_
                 bh_arr_last(state->stack_frames).compiled = 1;
                 ovm_value_t result = {0};
                 result.u64 = func->native_entry(engine, state, program);
-                state->call_depth -= 1;
                 return result;
             }
 
             state->pc = func->start_instr;
             ovm_value_t result = ovm_run_code(engine, state, program);
 
-            state->call_depth -= 1;
             return result;
         }
 
@@ -532,12 +559,38 @@ ovm_value_t ovm_func_call(ovm_engine_t *engine, ovm_state_t *state, ovm_program_
 
             ovm__func_teardown_stack_frame(state);
 
-            state->call_depth -= 1;
             return result;
         }
 
         default: return (ovm_value_t) {};
     }
+}
+
+ovm_value_t ovm_func_call(ovm_engine_t *engine, ovm_state_t *state, ovm_program_t *program, i32 func_idx, i32 param_count, ovm_value_t *params) {
+    // Native code and interpreted code can call each other. Trap at the
+    // nearest host boundary, including reentrant calls into dylib initializers.
+    jmp_buf target;
+    jmp_buf *previous = state->trap_target;
+    i32 depth = bh_arr_length(state->stack_frames);
+    i32 pc = state->pc;
+    u32 pending = state->param_count;
+    state->trap_target = &target;
+    state->trap_message = NULL;
+    state->call_depth++;
+    ovm_value_t result;
+    if (setjmp(target) == 0) {
+        result = call_impl(engine, state, program, func_idx, param_count, params);
+    } else {
+        result = (ovm_value_t) { .type = OVM_TYPE_ERR };
+    }
+    state->call_depth--;
+    state->trap_target = previous;
+    if (result.type == OVM_TYPE_ERR && previous) {
+        while (bh_arr_length(state->stack_frames) > depth) ovm__func_teardown_stack_frame(state);
+        state->param_count = pending;
+        state->pc = pc;
+    }
+    return result;
 }
 
 static inline double __ovm_abs(double f) {
@@ -641,7 +694,7 @@ static void __ovm_debug_hook(ovm_engine_t *engine, ovm_state_t *state) {
     }
 
     if (state->debug->pause_at_next_line) {
-        if (state->debug->pause_within == -1 || state->debug->pause_within == bh_arr_last(state->stack_frames).func->id) {
+        if (state->debug->pause_within == -1 || state->debug->pause_within == bh_arr_last(state->stack_frames).func_id) {
 
             debug_loc_info_t l1, l2;
             b32 has_prev = state->pc > 0 && debug_info_lookup_location(engine->debug->info, state->pc - 1, &l1);
@@ -725,7 +778,7 @@ ovm_value_t ovm_run_code(ovm_engine_t *engine, ovm_state_t *state, ovm_program_t
 void ovm_print_stack_trace(ovm_engine_t *engine, ovm_state_t *state, ovm_program_t *program) {
     int i = 0;
     bh_arr_rev_each(ovm_stack_frame_t, frame, state->stack_frames) {
-        ovm_func_t *func = frame->func;
+        ovm_func_t *func = &program->funcs[frame->func_id];
         printf("[%03d] %s\n", i++, func->name);
     }
 }

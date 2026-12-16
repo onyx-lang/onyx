@@ -118,7 +118,9 @@ static wasm_trap_t *wasm_to_ovm_func_call_binding(void *vbinding, const wasm_val
     // Check for error (trap).
     if (ovm_res.type == OVM_TYPE_ERR) {
         wasm_byte_vec_t msg;
-        wasm_byte_vec_new(&msg, 9, "Hit error");
+        const char *reason = binding->state->trap_message;
+        if (!reason) reason = "Hit error";
+        wasm_byte_vec_new(&msg, strlen(reason), reason);
         wasm_trap_t *trap = wasm_trap_new(binding->instance->store, (void *) &msg);
         return trap;
     }

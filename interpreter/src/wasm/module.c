@@ -43,7 +43,7 @@ static bool module_build(wasm_module_t *module, const wasm_byte_vec_t *binary) {
     ctx.next_external_func_idx = 0;
 
     debug_info_builder_init(&ctx.debug_builder, &module->debug_info);
-    sh_new_arena(module->custom_sections);
+    if (!module->transient) sh_new_arena(module->custom_sections);
 
     if (setjmp(ctx.fail_jmp) != 0) {
         fprintf(stderr, "wasm module: %s\n", ctx.fail_reason ? ctx.fail_reason : "parse error");
@@ -73,9 +73,8 @@ static bool module_build(wasm_module_t *module, const wasm_byte_vec_t *binary) {
         printf("Program instruction count: %d\n", bh_arr_length(module->program->code));
     #endif
 
-    ovm_load_dynsym(module);
-
-    if (!module->store->defer_jit) {
+    if (!module->transient) {
+        ovm_load_dynsym(module);
         ovm_aot_image_t *aot = ovm_jit_get_aot_image();
         if (aot) ovm_jit_bind_aot(module->program, aot);
         else ovm_jit_compile_program(engine->engine, module->program);
@@ -116,6 +115,18 @@ WASM_MODULE_INDEX(global, WASM_EXTERN_GLOBAL)
 // ever be needed for a module.
 
 
+// Dylibs only need parsed instructions and data. Debug information and
+// native code belong to the host, which compiles the relocated functions.
+wasm_module_t *ovm_parse_dylib(wasm_store_t *store, const wasm_byte_vec_t *binary) {
+    wasm_module_t *module = calloc(1, sizeof(*module));
+    if (!module) return NULL;
+    module->store = store;
+    module->transient = true;
+    if (module_build(module, binary)) return module;
+    wasm_module_delete(module);
+    return NULL;
+}
+
 wasm_module_t *wasm_module_new(wasm_store_t *store, const wasm_byte_vec_t *binary) {
     (void) ovm_keep_dl_library;
 
@@ -150,6 +161,12 @@ void wasm_module_delete(wasm_module_t *module) {
         free(module->data_entries);
     }
     if (module->elem_entries) free(module->elem_entries);
+    if (module->transient) {
+        for (i32 i = 0; i < bh_arr_length(module->parse_allocations); i++)
+            free(module->parse_allocations[i]);
+        bh_arr_free(module->parse_allocations);
+        free(module);
+    }
 }
 
 bool wasm_module_validate(wasm_store_t *store, const wasm_byte_vec_t *binary) {

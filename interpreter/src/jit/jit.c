@@ -51,7 +51,7 @@ u64 ovm_jit_return(ovm_state_t *state, u64 val) {
         return val;
     }
 
-    ovm_func_t *caller = bh_arr_last(state->stack_frames).func;
+    ovm_func_t *caller = &state->program->funcs[bh_arr_last(state->stack_frames).func_id];
     if (caller->kind == OVM_FUNC_EXTERNAL) {
         return val;
     }
@@ -268,9 +268,7 @@ void ovm_jit_slow(ovm_state_t *state, ovm_instr_t *instr) {
         }
         case OVMI_IDX_TABLE: {
             u32 idx = V(instr->b).u32;
-            if (idx < (u32) bh_arr_length(state->program->func_table)) {
-                V(instr->r).i32 = state->program->func_table[idx];
-            }
+            V(instr->r).i32 = ovm_table_lookup(state, idx);
             break;
         }
         case OVMI_CMPXCHG: {
@@ -499,7 +497,7 @@ void ovm_jit_compile_program(ovm_engine_t *engine, ovm_program_t *program) {
     ovm_emit_free(&buf);
 }
 
-void ovm_jit_compile_added(ovm_engine_t *engine, ovm_program_t *program, i32 begin, i32 end) {
+void ovm_jit_compile_added(ovm_engine_t *engine, ovm_program_t *program, i32 begin, i32 end, ovm_jit_span_t *span) {
     if (!engine || !program) return;
     if (!engine->jit_enabled) return;
     if (engine->debug) return;
@@ -575,11 +573,8 @@ void ovm_jit_compile_added(ovm_engine_t *engine, ovm_program_t *program, i32 beg
         return;
     }
 
-    if (!program->jit_extra) bh_arr_new(program->store->heap_allocator, program->jit_extra, 2);
-    ovm_jit_span_t span;
-    span.mem = mem;
-    span.size = map_size;
-    bh_arr_push(program->jit_extra, span);
+    span->mem = mem;
+    span->size = map_size;
 
     for (i32 fi = begin; fi < end; fi++) {
         if (func_off[fi] < 0) continue;

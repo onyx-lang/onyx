@@ -25,7 +25,7 @@ wasm_trap_t *wasm_trap_new(wasm_store_t *store, const wasm_message_t *msg) {
         ovm_stack_frame_t *ovm_frame = &ovm_frames[frame_count - 1 - i];
         wasm_frame_t *frame = bh_alloc(store->engine->store->arena_allocator, sizeof(*frame));
         frame->instance = store->instance;
-        frame->func_idx = ovm_frame->func->id;
+        frame->func_idx = ovm_frame->func_id;
         frame->func_offset = 0;
         frame->module_offset = 0;
 

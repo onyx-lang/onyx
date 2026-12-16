@@ -4,6 +4,7 @@ package main
 #load "core:onyx/ovm"
 
 use core {*}
+use core.alloc.sbrk
 use onyx.toolchain {*}
 use onyx.ovm {*}
 
@@ -18,7 +19,19 @@ answer :: (n: i32) -> i32 {
 
 v2 :: """
 answer :: (n: i32) -> i32 {
-    return n * 10;
+    #persist calls: i32
+    calls += 1;
+    return n * 10 + calls - 1;
+}
+#foreign "dyn" {
+    close_callback :: (h: u32) -> bool ---
+    init_callback :: () ---
+}
+#init () {
+    init_callback();
+}
+#export "try_close" (h: u32) -> bool {
+    return close_callback(h);
 }
 #export "answer" answer
 """
@@ -65,6 +78,13 @@ compile_plugin :: (source: str) -> bool {
         }
     }
     return true;
+}
+
+#export "close_callback" close_library
+
+saved: (i32) -> i32
+#export "init_callback" () {
+    if saved.__funcidx != 0 do saved(4);
 }
 
 main :: () {
@@ -125,5 +145,69 @@ main :: () {
         return;
     }
 
+    if close_library(0) || last_error().count == 0 {
+        println("fail: invalid handle");
+        return;
+    }
+    if !close_library(first) || last_error().count != 0 {
+        println("fail: close first");
+        println(last_error());
+        return;
+    }
+    if close_library(first) || last_error().count == 0 {
+        println("fail: double close");
+        return;
+    }
+    if lookup_function(first, "answer", #type (i32) -> i32).__funcidx != 0 ||
+        last_error().count == 0 || lookup_symbol(first, "missing") != null ||
+        last_error().count == 0 {
+        println("fail: stale handle");
+        return;
+    }
+
+    try_close := lookup_function(second, "try_close", #type (u32) -> bool);
+    if try_close(second) || last_error().count == 0 || fresh(4) != 41 {
+        println("fail: active library");
+        return;
+    }
+
+    // A stale call during initialization must trap, roll back the load,
+    // and leave the host and the current library usable.
+    saved = old;
+    if load_library(plugin_path) != 0 || !str.contains(last_error(), "Function has been unlinked") {
+        println("fail: stale function");
+        println(last_error());
+        return;
+    }
+    saved = .{};
+    if fresh(4) != 42 {
+        println("fail: failed load disturbed live library");
+        return;
+    }
+
+    // Keep the previous version live until the replacement is ready.
+    current := second;
+    high_water := sbrk.break_address();
+    for i in 0 .. 1000 {
+        next := load_library(plugin_path);
+        if next == 0 || next == first || next == second {
+            println("fail: reload handle");
+            println(last_error());
+            return;
+        }
+        f := lookup_function(next, "answer", #type (i32) -> i32);
+        if f.__funcidx == old.__funcidx || f.__funcidx == fresh.__funcidx ||
+            !close_library(current) || f(4) != 40 {
+            println("fail: overlapping reload");
+            println(last_error());
+            return;
+        }
+        current = next;
+        if i == 10 do high_water = sbrk.break_address();
+    }
+    if !close_library(current) || sbrk.break_address() > high_water {
+        println("fail: guest heap grew after warmup");
+        return;
+    }
     println("ok");
 }

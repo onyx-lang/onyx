@@ -33,10 +33,6 @@ struct wasm_store_t {
     ovm_engine_t    *memory_engine;
     bool             owns_memory_engine;
     wasm_instance_t *instance;
-
-    // When set, module_build parses a program but does not JIT it.
-    // The dynamic loader sets this while it splices a dylib into the live program.
-    bool defer_jit;
 };
 
 
@@ -151,6 +147,9 @@ struct wasm_custom_section_t {
 
 struct wasm_module_t {
     wasm_store_t *store;
+    // A transient dylib module owns its parser objects only until splicing.
+    bool transient;
+    bh_arr(void *) parse_allocations;
 
     wasm_functype_vec_t type_section;
 
@@ -182,6 +181,7 @@ struct wasm_module_t {
 };
 
 void ovm_load_dynsym(wasm_module_t *module);
+wasm_module_t *ovm_parse_dylib(wasm_store_t *store, const wasm_byte_vec_t *binary);
 
 struct wasm_func_inner_t {
     bool env_present;

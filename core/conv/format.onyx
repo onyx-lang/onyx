@@ -43,6 +43,16 @@ custom_formatters_initialized :: #init () {
     }
 }
 
+// Each dylib initializes its own caches on the shared guest heap.
+#if runtime.target_type == .Dylib {
+    #export "__ovm_dl_cleanup_formatters" () {
+        delete(&custom_formatters);
+        delete(&custom_parsers);
+        delete(&no_formatter_cache);
+        delete(&no_parser_cache);
+    }
+}
+
 /// Registers a formatting function for a particular type. This type is
 /// inferred from the type of the third argument in the given function.
 register_custom_formatter :: (formatter: (&Format_Output, &Format, &$T) -> void) {

@@ -83,6 +83,11 @@ void ovm_emit_align(ovm_emit_buf_t *buf, i32 align) {
 i32 ovm_func_code_end(ovm_program_t *program, i32 func_idx) {
     i32 start = program->funcs[func_idx].start_instr;
     i32 end = bh_arr_length(program->code);
+    // A reused code range may end before the next live function.
+    for (i32 i = 0; i < bh_arr_length(program->free_code); i++) {
+        i32 s = program->free_code[i].start;
+        if (s > start && s < end) end = s;
+    }
     for (i32 i = 0; i < bh_arr_length(program->funcs); i++) {
         if (program->funcs[i].kind != OVM_FUNC_INTERNAL) continue;
         i32 s = program->funcs[i].start_instr;

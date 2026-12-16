@@ -4,6 +4,7 @@
 #include "bh.h"
 #include "ovm_debug.h"
 #include <stdbool.h>
+#include <setjmp.h>
 #if !defined(_WIN32)
 #include <pthread.h>
 #define ovm_mutex_lock(m)   pthread_mutex_lock(m)
@@ -100,10 +101,16 @@ struct ovm_value_t {
 _Static_assert(sizeof(ovm_slot_t) == 8, "ovm_slot_t must be 8 bytes");
 
 
-//
-// Represents a program that is runnable by the
-// VM. It can be constructed incrementally as needed.
-//
+typedef struct ovm_jit_span_t {
+    void *mem;
+    i64 size;
+} ovm_jit_span_t;
+
+typedef struct ovm_range_t {
+    i32 start, count;
+} ovm_range_t;
+
+// A runnable program can be constructed incrementally.
 struct ovm_program_t {
     bh_arr(ovm_instr_t)       code;
     bh_arr(ovm_func_t)        funcs;
@@ -124,7 +131,12 @@ struct ovm_program_t {
 
     bh_arr(struct ovm_dynsym_t) dynsyms;
     bh_arr(struct ovm_dylib_t) dylibs;
-    bh_arr(struct ovm_jit_span_t) jit_extra;
+    u32 last_dylib_handle;
+    bool linking;
+    bh_arr(ovm_range_t) free_funcs;
+    bh_arr(ovm_range_t) free_code;
+    bh_arr(ovm_range_t) free_arrays;
+    bh_arr(ovm_range_t) free_ints;
 
     // Native library functions a dylib may import even when the host wasm
     // never referenced them. Each entry is module.import.
@@ -145,16 +157,20 @@ typedef struct ovm_dl_export_t {
 } ovm_dl_export_t;
 
 typedef struct ovm_dylib_t {
-    char *path;
+    u32 handle;
+    i32 cleanup_func;
+    ovm_range_t funcs, code, arrays, ints;
+    ovm_jit_span_t jit;
+    bh_arr(i32) slots;
+    bh_arr(i32) imports;
     u32 load_base;
     u32 load_size;
     bh_arr(ovm_dl_export_t) exports;
 } ovm_dylib_t;
 
-typedef struct ovm_jit_span_t {
-    void *mem;
-    i64 size;
-} ovm_jit_span_t;
+#define OVM_UNLINKED_FUNC (-1)
+void ovm_dylib_destroy(ovm_program_t *program, ovm_dylib_t *dy);
+i32 ovm_table_lookup(ovm_state_t *state, u32 index);
 
 typedef struct ovm_host_binding_t {
     i32 external_func_idx;
@@ -250,6 +266,8 @@ struct ovm_state_t {
 
     debug_thread_state_t *debug;
     i32                   call_depth;
+    jmp_buf *trap_target;
+    const char *trap_message;
 };
 
 ovm_state_t *ovm_state_new(ovm_engine_t *engine, ovm_program_t *program);
@@ -262,7 +280,7 @@ void ovm_state_register_set(ovm_state_t *state, i32 idx, ovm_value_t val);
 //
 //
 struct ovm_stack_frame_t {
-    ovm_func_t *func;
+    i32 func_id;
     i32 value_number_count;
     i32 value_number_base;
 
@@ -277,7 +295,8 @@ struct ovm_stack_frame_t {
 //
 enum ovm_func_kind_t {
     OVM_FUNC_INTERNAL,
-    OVM_FUNC_EXTERNAL
+    OVM_FUNC_EXTERNAL,
+    OVM_FUNC_UNUSED
 };
 
 struct ovm_func_t {

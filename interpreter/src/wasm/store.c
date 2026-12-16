@@ -6,7 +6,6 @@ wasm_store_t *wasm_store_new(wasm_engine_t *engine) {
     wasm_store_t *store = bh_alloc(engine->store->arena_allocator, sizeof(wasm_store_t));
     store->engine = engine;
     store->instance = NULL;
-    store->defer_jit = false;
 
     // The first store runs on the engine created with this config, so onyx
     // run keeps its JIT flag, debug listener, and 4GiB reservation. Further

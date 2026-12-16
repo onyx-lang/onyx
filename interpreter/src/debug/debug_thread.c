@@ -102,8 +102,6 @@ static void resume_thread_slow(debug_thread_state_t *thread) {
 }
 
 static u32 get_stack_frame_instruction_pointer(debug_state_t *debug, debug_thread_state_t *thread, ovm_stack_frame_t *frame) {
-    ovm_func_t *func = frame->func;
-
     u32 instr;
     if (frame == &bh_arr_last(thread->ovm_state->stack_frames)) {
         instr = thread->ovm_state->pc;
@@ -122,7 +120,7 @@ static void get_stack_frame_location(debug_state_t *debug,
     debug_func_info_t *func_info, debug_file_info_t *file_info, debug_loc_info_t *loc_info,
     debug_thread_state_t *thread, ovm_stack_frame_t *frame) {
 
-    ovm_func_t *func = frame->func;
+    ovm_func_t *func = &thread->ovm_state->program->funcs[frame->func_id];
 
     memset(func_info, 0, sizeof(*func_info));
     memset(file_info, 0, sizeof(*file_info));
@@ -302,7 +300,7 @@ static DEBUG_COMMAND_HANDLER(debug_command_step) {
         ON_THREAD(thread_id) {
             ovm_stack_frame_t *last_frame = &bh_arr_last((*thread)->ovm_state->stack_frames);
             (*thread)->pause_at_next_line = true;
-            (*thread)->pause_within = last_frame->func->id;
+            (*thread)->pause_within = last_frame->func_id;
             (*thread)->extra_frames_since_last_pause = 0;
             capture_step_origin(debug, *thread);
             resume_thread(*thread);
@@ -315,7 +313,7 @@ static DEBUG_COMMAND_HANDLER(debug_command_step) {
                 (*thread)->pause_within = -1;
             } else {
                 ovm_stack_frame_t *last_frame = &bh_arr_last((*thread)->ovm_state->stack_frames);
-                (*thread)->pause_within = (last_frame - 1)->func->id;
+                (*thread)->pause_within = (last_frame - 1)->func_id;
             }
 
             (*thread)->pause_at_next_line = true;

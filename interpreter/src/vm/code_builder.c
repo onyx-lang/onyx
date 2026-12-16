@@ -80,6 +80,11 @@ ovm_code_builder_t ovm_code_builder_new(ovm_program_t *program, debug_info_build
 }
 
 void ovm_code_builder_free(ovm_code_builder_t *builder) {
+    // A parser failure may leave unfinished blocks on the stack.
+    for (i32 i = 0; i < bh_arr_length(builder->label_stack); i++) {
+        free(builder->label_stack[i].param_regs);
+        free(builder->label_stack[i].result_regs);
+    }
     bh_arr_free(builder->execution_stack);
     bh_arr_free(builder->label_stack);
     bh_arr_free(builder->branch_patches);

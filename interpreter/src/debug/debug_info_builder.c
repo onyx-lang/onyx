@@ -151,6 +151,7 @@ void debug_info_builder_step(debug_info_builder_t *builder) {
 }
 
 void debug_info_builder_emit_location(debug_info_builder_t *builder) {
+    if (!builder->data) return;
     i32 loc = -1;
     if (builder->has_func && bh_arr_length(builder->info->line_info) > 0)
         loc = bh_arr_length(builder->info->line_info) - 1;

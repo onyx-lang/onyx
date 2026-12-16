@@ -439,14 +439,7 @@ OVMI_INSTR_EXEC(idx_arr) {
 
 OVMI_INSTR_EXEC(idx_table) {
     u32 idx = VAL(instr->b).u32;
-    if (idx >= (u32) bh_arr_length(state->program->func_table)) {
-        OVMI_EXCEPTION_HOOK;
-        ovm_value_t bad_val;
-        bad_val.type = OVM_TYPE_ERR;
-        return bad_val;
-    }
-
-    VAL(instr->r).i32 = state->program->func_table[idx];
+    VAL(instr->r).i32 = ovm_table_lookup(state, idx);
     NEXT_OP;
 }
 
@@ -472,7 +465,7 @@ OVMI_INSTR_EXEC(return) {
         return out;
     }
 
-    ovm_func_t *new_func = bh_arr_last(state->stack_frames).func;
+    ovm_func_t *new_func = &state->program->funcs[bh_arr_last(state->stack_frames).func_id];
     if (new_func->kind == OVM_FUNC_EXTERNAL) {
         ovm_value_t out = {0};
         out.u64 = val.u64;
@@ -490,7 +483,7 @@ OVMI_INSTR_EXEC(return) {
     }
 
 #ifdef OVM_VERBOSE
-    printf("Returning from %s to %s: ", frame.func->name, bh_arr_last(state->stack_frames).func->name);
+    printf("Returning from %s to %s: ", state->program->funcs[frame.func_id].name, new_func->name);
     ovm_print_val((ovm_value_t) { .u64 = val.u64 });
     printf("\n\n");
 #endif
@@ -516,7 +509,10 @@ OVMI_INSTR_EXEC(return) {
         } \
         if (func->native_entry) { \
             bh_arr_last(state->stack_frames).compiled = 1; \
+            i32 saved_pc = (i32)(instr - code); \
             func->native_entry(state->engine, state, state->program); \
+            code = state->program->code; \
+            instr = &code[saved_pc]; \
             values = state->__frame_values; \
             memory = state->engine->memory; \
         } else { \
