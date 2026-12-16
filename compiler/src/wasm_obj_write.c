@@ -1641,8 +1641,10 @@ static void encode_object(ObjImage *img, bh_buffer *out) {
         bh_buffer sub;
         bh_buffer_init(&sub, alloc, 16);
         buf_uleb(&sub, (u64) img->ninit);
+        // init_syms follows the checker's #after order. Encode that rank as
+        // the priority so linkers can recover it even if entries are reordered.
         for (i32 i = 0; i < img->ninit; i++) {
-            buf_uleb(&sub, 0);
+            buf_uleb(&sub, (u64) i);
             buf_uleb(&sub, (u64) img->init_syms[i]);
         }
         bh_buffer_write_byte(&linking, 6);

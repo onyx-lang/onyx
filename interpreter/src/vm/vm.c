@@ -136,10 +136,10 @@ void ovm_dylib_destroy(ovm_program_t *program, ovm_dylib_t *dy) {
     }
     for (i32 i = 0; i < dy->funcs.count; i++) {
         ovm_func_t *fn = &program->funcs[dy->funcs.start + i];
-        free(fn->name);
+        bh_free(bh_heap_allocator(), fn->name);
         *fn = (ovm_func_t) { .kind = OVM_FUNC_UNUSED };
     }
-    for (i32 i = 0; i < bh_arr_length(dy->exports); i++) free(dy->exports[i].name);
+    for (i32 i = 0; i < bh_arr_length(dy->exports); i++) bh_free(bh_heap_allocator(), dy->exports[i].name);
     bh_arr_free(dy->exports);
     bh_arr_free(dy->slots);
     bh_arr_free(dy->imports);

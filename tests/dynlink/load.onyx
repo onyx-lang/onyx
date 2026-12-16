@@ -60,8 +60,8 @@ main :: () {
         println("fail: missing file opened");
         return;
     }
-    if last_error().count == 0 {
-        println("fail: missing file had no error");
+    if last_error() != "cannot open 'tests/dynlink/no-such-plugin.wasm'" {
+        println("fail: missing file error");
         return;
     }
 
@@ -151,12 +151,19 @@ main :: () {
         return;
     }
 
+    // Truncate a long diagnostic and verify the next one fully replaces it.
+    long_name: [1024] u8;
+    Slice.fill(long_name, #char "a");
+    if lookup_symbol(h, long_name) != null || !str.starts_with(last_error(), "undefined symbol aaa") {
+        println("fail: long symbol error");
+        return;
+    }
     if lookup_symbol(h, "not_a_symbol") != null {
         println("fail: missing symbol was found");
         return;
     }
-    if last_error().count == 0 {
-        println("fail: missing symbol had no error");
+    if last_error() != "undefined symbol not_a_symbol" {
+        println("fail: missing symbol error");
         return;
     }
 

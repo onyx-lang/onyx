@@ -4,8 +4,17 @@ use core {*}
 
 ready: i32
 
-#init () {
-    ready = 7
+// Declare the chain backwards so #after determines the emitted priorities.
+#init #after second () {
+    ready = ready * 10 + 3
+}
+
+second :: #init #after first () {
+    ready = ready * 10 + 2
+}
+
+first :: #init () {
+    ready = 1
 }
 
 read_ready :: () -> i32 {

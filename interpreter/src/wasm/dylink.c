@@ -11,9 +11,6 @@
 #include "ovm_jit.h"
 #include "stb_ds.h"
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <stdarg.h>
 
 #define SYM_FUNCTION 0
@@ -44,7 +41,7 @@ static int ovm_dl_ready;
 static void set_error(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(dl_error, sizeof dl_error, fmt, ap);
+    bh_snprintf_va(dl_error, sizeof dl_error, fmt, ap);
     va_end(ap);
 }
 
@@ -80,7 +77,6 @@ typedef struct {
 
 typedef struct {
     u32 priority;
-    u32 order;
     u32 symbol;
 } DlInit;
 
@@ -170,10 +166,8 @@ static char *rd_name(Rd *r) {
     char *s;
     if (rd_uleb(r, &n) != 0) return NULL;
     if (n > 4096 || rd_left(r) < n) { r->err = 1; return NULL; }
-    s = (char *) malloc((size_t) n + 1);
+    s = bh_strdup_len(bh_heap_allocator(), (const char *) r->p, (i32) n);
     if (!s) { r->err = 1; return NULL; }
-    if (n) memcpy(s, r->p, n);
-    s[n] = 0;
     r->p += n;
     return s;
 }
@@ -232,7 +226,7 @@ static int grow_bytes(void **ptr, i32 *cap, i32 need, u32 elem) {
         if (c > 100000000) return -1;
         c *= 2;
     }
-    p = realloc(*ptr, (size_t) c * elem);
+    p = bh_resize(bh_heap_allocator(), *ptr, (isize) c * elem);
     if (!p) return -1;
     *ptr = p;
     *cap = c;
@@ -245,7 +239,7 @@ static int dynsym_lookup(ovm_program_t *program, const char *name, u8 kind, u32 
     for (i = 0; i < bh_arr_length(program->dynsyms); i++) {
         ovm_dynsym_t *sym = &program->dynsyms[i];
         if (sym->kind != kind || !sym->name) continue;
-        if (strcmp(sym->name, name) == 0) {
+        if (bh_strcmp(sym->name, name) == 0) {
             *out = sym->value;
             return 0;
         }
@@ -256,7 +250,7 @@ static int dynsym_lookup(ovm_program_t *program, const char *name, u8 kind, u32 
 static i32 find_func_named(ovm_program_t *program, const char *name) {
     i32 i;
     for (i = 0; i < bh_arr_length(program->funcs); i++) {
-        if (program->funcs[i].name && strcmp(program->funcs[i].name, name) == 0)
+        if (program->funcs[i].name && bh_strcmp(program->funcs[i].name, name) == 0)
             return i;
     }
     return -1;
@@ -287,7 +281,8 @@ void ovm_load_dynsym(wasm_module_t *module) {
 
         if (rd_uleb(&r, &name_len) != 0) return;
         if (name_len > 4096 || rd_left(&r) < name_len) return;
-        name = bh_aprintf(module->program->store->arena_allocator, "%b", (char *) r.p, (int) name_len);
+        name = bh_strdup_len(module->program->store->arena_allocator, (const char *) r.p, (i32) name_len);
+        if (!name) return;
         r.p += name_len;
         if (rd_u8(&r, &kind) != 0 || rd_u32(&r, &value) != 0) return;
 
@@ -337,8 +332,8 @@ static int parse_data_sizes(Rd *r, u32 **sizes, i32 *n) {
 
 static int walk_sections(u8 *file, u32 len, DlSections *sec) {
     Rd r;
-    memset(sec, 0, sizeof *sec);
-    if (len < 8 || memcmp(file, "\0asm", 4) != 0) {
+    bh_memset(sec, 0, sizeof *sec);
+    if (len < 8 || bh_memcmp(file, "\0asm", 4) != 0) {
         set_error("not a wasm module");
         return -1;
     }
@@ -367,13 +362,13 @@ static int walk_sections(u8 *file, u32 len, DlSections *sec) {
             }
             name = body.p;
             body.p += name_len;
-            if (name_len == 7 && memcmp(name, "linking", 7) == 0) {
+            if (name_len == 7 && bh_memcmp(name, "linking", 7) == 0) {
                 sec->linking = (u8 *) body.p;
                 sec->linking_len = rd_left(&body);
-            } else if (name_len == 10 && memcmp(name, "reloc.CODE", 10) == 0) {
+            } else if (name_len == 10 && bh_memcmp(name, "reloc.CODE", 10) == 0) {
                 sec->reloc_code = (u8 *) body.p;
                 sec->reloc_code_len = rd_left(&body);
-            } else if (name_len == 10 && memcmp(name, "reloc.DATA", 10) == 0) {
+            } else if (name_len == 10 && bh_memcmp(name, "reloc.DATA", 10) == 0) {
                 sec->reloc_data = (u8 *) body.p;
                 sec->reloc_data_len = rd_left(&body);
             }
@@ -409,7 +404,7 @@ static int parse_symbols(Rd *r, DlSym **syms, i32 *nsyms) {
         DlSym sym;
         u8 kind;
         u32 flags;
-        memset(&sym, 0, sizeof sym);
+        bh_memset(&sym, 0, sizeof sym);
         if (rd_u8(r, &kind) != 0 || rd_uleb(r, &flags) != 0) return -1;
         sym.kind = kind;
         sym.flags = flags;
@@ -425,21 +420,21 @@ static int parse_symbols(Rd *r, DlSym **syms, i32 *nsyms) {
             if (r->err) return -1;
             if (!sym.is_undef) {
                 if (rd_uleb(r, &sym.index) || rd_uleb(r, &sym.offset) || rd_uleb(r, &sym.size)) {
-                    free(sym.name);
+                    bh_free(bh_heap_allocator(), sym.name);
                     return -1;
                 }
             }
         } else {
-            set_error("unsupported symbol kind %u", kind);
+            set_error("unsupported symbol kind %d", kind);
             return -1;
         }
         if ((flags & SYM_TLS) && !sym.is_undef) {
-            free(sym.name);
+            bh_free(bh_heap_allocator(), sym.name);
             set_error("dylib defines thread-local data");
             return -1;
         }
         if (grow_bytes((void **) syms, &cap, *nsyms + 1, sizeof(DlSym)) != 0) {
-            free(sym.name);
+            bh_free(bh_heap_allocator(), sym.name);
             return -1;
         }
         (*syms)[(*nsyms)++] = sym;
@@ -457,7 +452,7 @@ static int parse_segments(Rd *r, DlSeg **segs, i32 *nsegs, u32 *data_sizes, i32 
     *segs = NULL;
     *nsegs = (i32) count;
     if (count == 0) return 0;
-    *segs = (DlSeg *) calloc(count, sizeof(DlSeg));
+    *segs = bh_alloc_array(bh_heap_allocator(), DlSeg, count);
     if (!*segs) return -1;
     for (i = 0; i < count; i++) {
         u32 align_log2, flags;
@@ -478,14 +473,6 @@ static int parse_segments(Rd *r, DlSeg **segs, i32 *nsegs, u32 *data_sizes, i32 
     return r->err ? -1 : 0;
 }
 
-// Lower priorities run first. Preserve declaration order for ties, including
-// Onyx #init procedures, which all have priority zero.
-static int compare_inits(const void *left, const void *right) {
-    const DlInit *a = left, *b = right;
-    if (a->priority != b->priority) return a->priority < b->priority ? -1 : 1;
-    return (int) a->order - (int) b->order;
-}
-
 static int parse_inits(Rd *r, DlSections *sec) {
     u32 count;
     if (rd_uleb(r, &count) || count > 100000 || count > rd_left(r) / 2) {
@@ -493,7 +480,7 @@ static int parse_inits(Rd *r, DlSections *sec) {
         return -1;
     }
     if (count) {
-        sec->inits = calloc(count, sizeof(DlInit));
+        sec->inits = bh_alloc_array(bh_heap_allocator(), DlInit, count);
         if (!sec->inits) {
             set_error("out of memory");
             return -1;
@@ -501,18 +488,24 @@ static int parse_inits(Rd *r, DlSections *sec) {
     }
     sec->ninits = (i32) count;
     for (u32 i = 0; i < count; i++) {
-        DlInit *init = &sec->inits[i];
-        init->order = i;
-        if (rd_uleb(r, &init->priority) || rd_uleb(r, &init->symbol)) {
+        DlInit init;
+        if (rd_uleb(r, &init.priority) || rd_uleb(r, &init.symbol)) {
             set_error("truncated init function entry");
             return -1;
         }
+
+        // Shift only higher priorities so equal-priority constructors keep file order.
+        u32 j = i;
+        while (j > 0 && sec->inits[j - 1].priority > init.priority) {
+            sec->inits[j] = sec->inits[j - 1];
+            j--;
+        }
+        sec->inits[j] = init;
     }
     if (rd_left(r)) {
         set_error("unexpected trailing data in init function list");
         return -1;
     }
-    if (count > 1) qsort(sec->inits, count, sizeof(DlInit), compare_inits);
     return 0;
 }
 
@@ -602,8 +595,8 @@ static int parse_imports(DlSections *sec, DlImport **funcs, i32 *nfuncs, DlImpor
             u8 reftype;
             if (kind == 0x01 && rd_u8(&r, &reftype) != 0) goto fail;
             if (parse_limits(&r) != 0) goto fail;
-            free(module);
-            free(name);
+            bh_free(bh_heap_allocator(), module);
+            bh_free(bh_heap_allocator(), name);
         } else if (kind == 0x03) {
             u8 valtype, mut;
             if (rd_u8(&r, &valtype) != 0 || rd_u8(&r, &mut) != 0) goto fail;
@@ -615,8 +608,8 @@ static int parse_imports(DlSections *sec, DlImport **funcs, i32 *nfuncs, DlImpor
         }
         continue;
 fail:
-        free(module);
-        free(name);
+        bh_free(bh_heap_allocator(), module);
+        bh_free(bh_heap_allocator(), name);
         return -1;
     }
     return r.err ? -1 : 0;
@@ -631,12 +624,11 @@ static int resolve_symbols(ovm_program_t *parent, DlSym *syms, i32 nsyms,
         if (sym->kind == SYM_FUNCTION) {
             char qualified[1024];
             i32 id;
-            int wrote;
             if (sym->index >= (u32) nfunc_imps) {
                 set_error("undefined function has no import");
                 return -1;
             }
-            if (strcmp(func_imps[sym->index].module, "dyn") == 0) {
+            if (bh_strcmp(func_imps[sym->index].module, "dyn") == 0) {
                 u32 value;
                 if (dynsym_lookup(parent, func_imps[sym->index].name, 1, &value) != 0) {
                     set_error("undefined symbol %s", func_imps[sym->index].name);
@@ -644,12 +636,12 @@ static int resolve_symbols(ovm_program_t *parent, DlSym *syms, i32 nsyms,
                 }
                 id = (i32) value;
             } else {
-                wrote = snprintf(qualified, sizeof qualified, "%s.%s",
-                    func_imps[sym->index].module, func_imps[sym->index].name);
-                if (wrote < 0 || wrote >= (int) sizeof qualified) {
+                DlImport *imp = &func_imps[sym->index];
+                if (bh_strlen(imp->module) + bh_strlen(imp->name) + 2 > (isize) sizeof qualified) {
                     set_error("import name is too long");
                     return -1;
                 }
+                bh_snprintf(qualified, sizeof qualified, "%s.%s", imp->module, imp->name);
                 id = find_func_named(parent, qualified);
                 if (id < 0) {
                     set_error("undefined symbol %s", qualified);
@@ -858,7 +850,7 @@ static u32 allocate_data(ovm_state_t *state, u32 size, u32 align) {
         set_error("__ovm_dl_alloc has an unexpected type");
         return 0;
     }
-    memset(params, 0, sizeof params);
+    bh_memset(params, 0, sizeof params);
     params[0].type = OVM_TYPE_I32;
     params[0].u32 = size;
     params[1].type = OVM_TYPE_I32;
@@ -966,7 +958,7 @@ static int splice_functions(ovm_program_t *p, ovm_program_t *temp, ovm_dylib_t *
     RESERVE(arrays, static_data, free_arrays, bh_arr_length(temp->static_data));
     RESERVE(ints, static_integers, free_ints, bh_arr_length(temp->static_integers));
 #undef RESERVE
-    memset(p->funcs + dy->funcs.start, 0, ndef * sizeof(ovm_func_t));
+    bh_memset(p->funcs + dy->funcs.start, 0, ndef * sizeof(ovm_func_t));
     for (i32 i = nimports; i < map_count; i++) {
         i32 id = dy->funcs.start + i - nimports;
         map[i] = id;
@@ -982,13 +974,13 @@ static int splice_functions(ovm_program_t *p, ovm_program_t *temp, ovm_dylib_t *
                 break;
             }
         }
-        fn->name = strdup(name);
+        fn->name = bh_strdup(bh_heap_allocator(), name);
         if (!fn->name) {
             set_error("out of memory");
             return -1;
         }
     }
-    memcpy(p->static_integers + dy->ints.start, temp->static_integers, dy->ints.count * sizeof(i32));
+    bh_memcpy(p->static_integers + dy->ints.start, temp->static_integers, dy->ints.count * sizeof(i32));
     for (i32 i = 0; i < dy->arrays.count; i++) {
         ovm_static_integer_array_t arr = temp->static_data[i];
         arr.start_idx += dy->ints.start;
@@ -1020,24 +1012,50 @@ static int splice_functions(ovm_program_t *p, ovm_program_t *temp, ovm_dylib_t *
 static void free_syms(DlSym *syms, i32 n) {
     i32 i;
     if (!syms) return;
-    for (i = 0; i < n; i++) free(syms[i].name);
-    free(syms);
+    for (i = 0; i < n; i++) bh_free(bh_heap_allocator(), syms[i].name);
+    bh_free(bh_heap_allocator(), syms);
 }
 
 static void free_imports(DlImport *imps, i32 n) {
     i32 i;
     if (!imps) return;
     for (i = 0; i < n; i++) {
-        free(imps[i].module);
-        free(imps[i].name);
+        bh_free(bh_heap_allocator(), imps[i].module);
+        bh_free(bh_heap_allocator(), imps[i].name);
     }
-    free(imps);
+    bh_free(bh_heap_allocator(), imps);
+}
+
+static int read_dylib(const char *path, wasm_byte_vec_t *binary) {
+    bh_file file;
+    if (bh_file_open(&file, path) != BH_FILE_ERROR_NONE) {
+        set_error("cannot open '%s'", path);
+        return -1;
+    }
+
+    // Check the limit before allocating and reject short reads.
+    i64 size = bh_file_size(&file);
+    if (size < 8 || size > DYLIB_MAX_FILE) {
+        bh_file_close(&file);
+        set_error("dylib file is an unexpected size");
+        return -1;
+    }
+
+    isize bytes_read = 0;
+    wasm_byte_t *data = bh_alloc_array(bh_heap_allocator(), wasm_byte_t, size);
+    b32 ok = data && bh_file_read_at(&file, 0, data, size, &bytes_read);
+    bh_file_close(&file);
+    if (!ok || bytes_read != size) {
+        bh_free(bh_heap_allocator(), data);
+        set_error("cannot read '%s'", path);
+        return -1;
+    }
+    binary->size = (size_t) size;
+    binary->data = data;
+    return 0;
 }
 
 static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path) {
-    FILE *fp = NULL;
-    long sz = 0;
-    u8 *file = NULL;
     DlSections sec;
     DlSym *syms = NULL;
     i32 nsyms = 0;
@@ -1059,36 +1077,9 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
     i32 i;
     u32 handle = 0;
 
-    wasm_byte_vec_t binary;
-
-    memset(&sec, 0, sizeof sec);
-    fp = fopen(path, "rb");
-    if (!fp) {
-        set_error("cannot open '%s'", path);
-        return 0;
-    }
-    if (fseek(fp, 0, SEEK_END) != 0) {
-        set_error("cannot read '%s'", path);
-        goto fail;
-    }
-    sz = ftell(fp);
-    if (sz < 8 || (unsigned long) sz > DYLIB_MAX_FILE) {
-        set_error("dylib file is an unexpected size");
-        goto fail;
-    }
-    if (fseek(fp, 0, SEEK_SET) != 0) {
-        set_error("cannot read '%s'", path);
-        goto fail;
-    }
-    file = (u8 *) malloc((size_t) sz);
-    if (!file || fread(file, 1, (size_t) sz, fp) != (size_t) sz) {
-        set_error("cannot read '%s'", path);
-        goto fail;
-    }
-    fclose(fp);
-    fp = NULL;
-
-    if (walk_sections(file, (u32) sz, &sec) != 0) goto fail;
+    wasm_byte_vec_t binary = {0};
+    if (read_dylib(path, &binary) != 0) return 0;
+    if (walk_sections((u8 *) binary.data, (u32) binary.size, &sec) != 0) goto fail;
     if (parse_linking(&sec, &syms, &nsyms, &segs, &nsegs) != 0) goto fail;
     if (parse_imports(&sec, &func_imps, &nfunc_imps, &global_imps, &nglobal_imps) != 0) {
         if (!dl_error[0]) set_error("truncated import section");
@@ -1107,7 +1098,7 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
         }
     }
 
-    slot_of_sym = (i32 *) malloc((size_t) (nsyms > 0 ? nsyms : 1) * sizeof(i32));
+    slot_of_sym = bh_alloc_array(bh_heap_allocator(), i32, bh_max(nsyms, 1));
     if (!slot_of_sym) {
         set_error("out of memory");
         goto fail;
@@ -1127,8 +1118,6 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
         goto fail;
     }
 
-    binary.size = (size_t) sz;
-    binary.data = (wasm_byte_t *) file;
     mod = ovm_parse_dylib(store, &binary);
     if (!mod || !mod->program) {
         set_error("failed to parse dylib");
@@ -1140,7 +1129,7 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
             set_error("dylib data count changed during parse");
             goto fail;
         }
-        memset((u8 *) state->engine->memory + load_base, 0, total);
+        bh_memset((u8 *) state->engine->memory + load_base, 0, total);
         for (i = 0; i < nsegs; i++) {
             struct wasm_data_t *entry = &mod->data_entries[i];
             if (entry->length != segs[i].size) {
@@ -1148,7 +1137,7 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
                 goto fail;
             }
             if (entry->length && entry->data) {
-                memcpy((u8 *) state->engine->memory + load_base + segs[i].off, entry->data, entry->length);
+                bh_memcpy((u8 *) state->engine->memory + load_base + segs[i].off, entry->data, entry->length);
             }
         }
     }
@@ -1176,7 +1165,7 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
         if (mod->program->funcs[i].kind == OVM_FUNC_INTERNAL) ndef++;
     }
     map_count = nfunc_imps + ndef;
-    map = (i32 *) calloc((size_t) (map_count > 0 ? map_count : 1), sizeof(i32));
+    map = bh_alloc_array(bh_heap_allocator(), i32, bh_max(map_count, 1));
     if (!map) {
         set_error("out of memory");
         goto fail;
@@ -1219,13 +1208,13 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
     for (i = 0; i < nsyms; i++) {
         ovm_dl_export_t ex;
         if ((syms[i].flags & SYM_EXPORTED) == 0 || syms[i].is_undef || !syms[i].name) continue;
-        memset(&ex, 0, sizeof ex);
+        bh_memset(&ex, 0, sizeof ex);
         ex.table_slot = slot_of_sym[i];
         if (syms[i].kind == SYM_FUNCTION) {
             if (syms[i].index >= (u32) map_count) continue;
             ex.kind = 1;
             ex.value = (u32) map[syms[i].index];
-            if (!strcmp(syms[i].name, "__ovm_dl_cleanup_formatters")) {
+            if (!bh_strcmp(syms[i].name, "__ovm_dl_cleanup_formatters")) {
                 if (syms[i].index < (u32) nfunc_imps || parent->funcs[ex.value].param_count != 0) {
                     set_error("invalid dylib cache cleanup function");
                     goto fail;
@@ -1284,16 +1273,15 @@ fail:
         unlink_dylib(parent, &dy);
     }
     if (mod) wasm_module_delete(mod);
-    if (fp) fclose(fp);
-    free(file);
-    free(sec.data_sizes);
+    bh_free(bh_heap_allocator(), binary.data);
+    bh_free(bh_heap_allocator(), sec.data_sizes);
     free_syms(syms, nsyms);
-    free(segs);
+    bh_free(bh_heap_allocator(), segs);
     free_imports(func_imps, nfunc_imps);
     free_imports(global_imps, nglobal_imps);
-    free(sec.inits);
-    free(slot_of_sym);
-    free(map);
+    bh_free(bh_heap_allocator(), sec.inits);
+    bh_free(bh_heap_allocator(), slot_of_sym);
+    bh_free(bh_heap_allocator(), map);
     return handle;
 }
 
@@ -1313,7 +1301,7 @@ static ovm_dl_export_t *find_export(ovm_dylib_t *dy, const char *name, u8 kind) 
     i32 i;
     int mismatch = 0;
     for (i = 0; i < bh_arr_length(dy->exports); i++) {
-        if (!dy->exports[i].name || strcmp(dy->exports[i].name, name) != 0) continue;
+        if (!dy->exports[i].name || bh_strcmp(dy->exports[i].name, name) != 0) continue;
         if (dy->exports[i].kind == kind) return &dy->exports[i];
         mismatch = 1;
     }
@@ -1329,7 +1317,7 @@ static int copy_guest_str(const wasm_val_vec_t *params, int data_i, int len_i, c
     len = (u32) params->data[len_i].of.i32;
     src = ONYX_PTR(params->data[data_i].of.i32);
     if (len == 0 || len > cap || !src) return -1;
-    memcpy(out, src, len);
+    bh_memcpy(out, src, len);
     out[len] = 0;
     return 0;
 }
@@ -1503,11 +1491,11 @@ ONYX_DEF(__dlsym_func, (WASM_I32, WASM_I32, WASM_I32), (WASM_I32)) {
 
 ONYX_DEF(__dlerror, (WASM_I32, WASM_I32), (WASM_I32)) {
     u32 cap = (u32) params->data[1].of.i32;
-    u32 n = (u32) strlen(dl_error);
+    u32 n = (u32) bh_strlen(dl_error);
     char *buf = ONYX_PTR(params->data[0].of.i32);
     if (buf && cap > 0) {
         u32 c = n < cap ? n : cap;
-        memcpy(buf, dl_error, c);
+        bh_memcpy(buf, dl_error, c);
     }
     results->data[0] = WASM_I32_VAL((i32) n);
     return NULL;

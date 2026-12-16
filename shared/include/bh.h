@@ -379,8 +379,8 @@ b32 bh_str_starts_with(char* str, char* start);
 b32 bh_str_ends_with(char* str, char* end);
 b32 bh_str_contains(char *str, char *needle);
 u32 bh_str_last_index_of(char *str, char needle);
-char* bh_strdup(bh_allocator a, char* str);
-char* bh_strdup_len(bh_allocator a, char* str, i32 len);
+char* bh_strdup(bh_allocator a, const char* str);
+char* bh_strdup_len(bh_allocator a, const char* str, i32 len);
 
 isize bh_strlen(const char *str);
 i32 bh_strcmp(const char *a, const char *b);
@@ -1638,30 +1638,17 @@ u32 bh_str_last_index_of(char *str, char needle) {
     return count;
 }
 
-char* bh_strdup(bh_allocator a, char* str) {
-    u32 len = strlen(str);
-    char* buf = bh_alloc(a, len + 1);
-
-    char* t = buf;
-    while ((*t++ = *str++));
-    return buf;
+char* bh_strdup(bh_allocator a, const char* str) {
+    return bh_strdup_len(a, str, -1);
 }
 
-char* bh_strdup_len(bh_allocator a, char* str, i32 len) {
+char* bh_strdup_len(bh_allocator a, const char* str, i32 len) {
     if (!str) return NULL;
-
-    if (len < 0) {
-        len = strlen(str);
-    }
-
-    char* buf = bh_alloc(a, len + 1);
-
-    char* t = buf;
-    while (len-- > 0) {
-        *t++ = *str++;
-    }
-
-    *t = '\0';
+    isize size = len < 0 ? bh_strlen(str) : len;
+    char* buf = bh_alloc(a, size + 1);
+    if (!buf) return NULL;
+    bh_memcpy(buf, str, size);
+    buf[size] = 0;
     return buf;
 }
 
@@ -2711,6 +2698,7 @@ isize bh__printf64(char* str, isize n, f64 value) {
     str += l1;
     n -= l1;
 
+    if (n <= 0) return l1;
     *str = '.';
     str += 1;
     n -= 1;
@@ -2720,20 +2708,22 @@ isize bh__printf64(char* str, isize n, f64 value) {
     return l1 + l2 + 1;
 }
 
-// TODO: This is very hacked together but for now it will work.
+// The returned length includes the terminator, even when truncated.
 isize bh_snprintf_va(char *str, isize n, char const *fmt, va_list va) {
     char const *text_start = str;
-    isize res;
+    if (n <= 0) return 0;
+    n--; // Reserve the terminator.
 
-    while (*fmt) {
+    while (n > 0 && *fmt) {
         bh__print_format format = { 0 };
         isize len = 0;
 
-        while (*fmt && *fmt != '%') {
+        while (n > 0 && *fmt && *fmt != '%') {
             *(str++) = *(fmt++);
+            n--;
         }
 
-        if (!*fmt) goto end_of_format;
+        if (!n || !*fmt) break;
 
         fmt++;
 
@@ -2746,11 +2736,17 @@ isize bh_snprintf_va(char *str, isize n, char const *fmt, va_list va) {
         switch (*fmt) {
         case 'c': {
             char c = (char) va_arg(va, int);
-            *(str++) = c;
+            *str = c;
+            len = 1;
         } break;
 
         case 'd': {
             i64 value = (i64) va_arg(va, int);
+            len = bh__printi64(str, n, format, value);
+        } break;
+
+        case 'u': {
+            unsigned int value = va_arg(va, unsigned int);
             len = bh__printi64(str, n, format, value);
         } break;
 
@@ -2773,7 +2769,7 @@ isize bh_snprintf_va(char *str, isize n, char const *fmt, va_list va) {
         case 'b': { // String with a length (not null terminated)
             char* s = va_arg(va, char *);
             i32 l = va_arg(va, int);
-            len = bh__print_string(str, bh_min(l, n), s);
+            if (l > 0) len = bh__print_string(str, bh_min(l, n), s);
         } break;
 
         case 'f': {
@@ -2786,11 +2782,11 @@ isize bh_snprintf_va(char *str, isize n, char const *fmt, va_list va) {
 
         fmt++;
 
-end_of_format:
         str += len;
         n -= len;
     }
 
+    *str = 0;
     return str - text_start + 1;
 }
 

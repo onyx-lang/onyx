@@ -7,6 +7,50 @@ use core {*}
 use onyx.toolchain {*}
 use onyx.ovm {*}
 
+// Read the compiler-generated section lengths and constructor records.
+read_uleb :: (bytes: &str) -> i32 {
+    value := 0;
+    shift := 0;
+    while bytes.count > 0 && shift < 32 {
+        b := cast(i32) bytes.data[0];
+        str.advance(bytes);
+        value |= (b & 0x7f) << shift;
+        if b < 128 do return value;
+        shift += 7;
+    }
+    return -1;
+}
+
+// An all-zero priority list would still pass the runtime test because
+// the loader preserves file order for ties. Check the encoded ranks too.
+check_priorities :: (wasm: str) -> bool {
+    sections := str.advance(wasm, 8);
+    in_linking := false;
+    while sections.count > 0 {
+        id := sections[0];
+        str.advance(&sections);
+        size := read_uleb(&sections);
+        if size < 0 || size > sections.count do return false;
+        payload := sections[0 .. size];
+        str.advance(&sections, size);
+
+        if !in_linking {
+            if id != 0 || !str.starts_with(payload, "\x07linking\x02") do continue;
+            sections = str.advance(payload, 9);
+            in_linking = true;
+        } elseif id == 6 {
+            count := read_uleb(&payload);
+            if count < 3 do return false;
+            for i in 0 .. count {
+                if read_uleb(&payload) != i do return false;
+                if read_uleb(&payload) < 0 do return false;
+            }
+            return payload.count == 0;
+        }
+    }
+    return false;
+}
+
 compile_plugin :: (source: str, out_path: str) -> bool {
     b := Builder.make();
     defer b->destroy();
@@ -40,6 +84,10 @@ compile_plugin :: (source: str, out_path: str) -> bool {
             return false;
         }
         case .Some as bytes {
+            if !check_priorities(bytes) {
+                println("fail: initializer priorities");
+                return false;
+            }
             if !os.File.write_contents(out_path, bytes) {
                 println("fail: plugin was not written");
                 return false;
@@ -67,7 +115,7 @@ main :: () {
         return;
     }
 
-    if read_ready() != 7 {
+    if read_ready() != 123 {
         println("fail: init");
         println(read_ready());
         return;
