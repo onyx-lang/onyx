@@ -1370,6 +1370,7 @@ static void free_image(ObjImage *img) {
 }
 
 static b32 emit_object(OnyxWasmModule *module, bh_buffer *out) {
+    onyx_wasm_finalize_type_info(module);
     ObjImage img = { 0 };
     img.module = module;
     img.stack_sym = -1;

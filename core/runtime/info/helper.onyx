@@ -313,16 +313,6 @@ enum_values :: (E: type_expr) -> [] Type_Info_Enum.Member {
     return info.members;
 }
 
-get_struct_by_name :: (name: str) -> type_expr {
-    for type_table {
-        if it.info.kind != .Struct do continue;
-
-        if (cast(&Type_Info_Struct) it.info).name == name do return it.type;
-    }
-
-    return void;
-}
-
 get_struct_method :: (type: type_expr, method_name: str) -> &any {
     info := cast(&Type_Info_Struct) get_type_info(type);
     if info.kind != .Struct do return null;
@@ -345,16 +335,5 @@ populate_struct_vtable :: (table: &$Table_Type, struct_type: type_expr, safe := 
 
         dest := cast(&()->void) (cast([&] u8) table + member.offset);
         *dest = *cast(&()->void) struct_method.data;
-    }
-}
-
-for_all_types :: macro (body: Code) {
-    use runtime
-
-    for runtime.info.type_table.count {
-        type_info := runtime.info.type_table[it].info;
-        type_idx  := runtime.info.type_table[it].type;
-
-        #unquote body(type_info, type_idx);
     }
 }

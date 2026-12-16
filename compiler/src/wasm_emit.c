@@ -906,6 +906,20 @@ EMIT_FUNC(data_relocation, u32 data_id) {
     *pcode = code;
 }
 
+static void emit_type_expr(OnyxWasmModule *mod, bh_arr(WasmInstruction) *pcode, Type *type) {
+    assert(type);
+
+    if (type_expr_is_pointer(mod)) {
+        u32 data_id = reserve_type_info_data(mod, type);
+        emit_data_relocation(mod, pcode, data_id);
+        return;
+    }
+
+    bh_arr(WasmInstruction) code = *pcode;
+    WID(NULL, WI_I32_CONST, type->id);
+    *pcode = code;
+}
+
 EMIT_FUNC(data_relocation_for_node, AstNode *node) {
     bh_arr(WasmInstruction) code = *pcode;
 
@@ -2148,10 +2162,10 @@ EMIT_FUNC(call, AstCall* call) {
     }
 
     u32* vararg_any_offsets=NULL;
-    u32* vararg_any_types=NULL;
+    Type** vararg_any_types=NULL;
     if (call->va_kind == VA_Kind_Any) {
         vararg_any_offsets = bh_alloc_array(mod->context->scratch_alloc, u32, bh_arr_length(call->args.values));
-        vararg_any_types   = bh_alloc_array(mod->context->scratch_alloc, u32, bh_arr_length(call->args.values));
+        vararg_any_types   = bh_alloc_array(mod->context->scratch_alloc, Type *, bh_arr_length(call->args.values));
     }
 
     bh_arr_each(AstTyped *, parg, call->args.values) {
@@ -2197,8 +2211,7 @@ EMIT_FUNC(call, AstCall* call) {
 
             if (arg->va_kind == VA_Kind_Any) {
                 vararg_any_offsets[vararg_count - 1] = reserve_size;
-                vararg_any_types[vararg_count - 1] = arg->value->type->id;
-                ensure_type_has_been_submitted_for_emission(mod, arg->value->type);
+                vararg_any_types[vararg_count - 1] = arg->value->type;
             }
 
             reserve_size += type_size_of(arg->value->type);
@@ -2215,9 +2228,8 @@ EMIT_FUNC(call, AstCall* call) {
                 emit_store_instruction(mod, &code, mod->context->types.basic[Basic_Kind_Rawptr], reserve_size + 0);
 
                 WIL(call_token, WI_LOCAL_GET, stack_top_store_local);
-                WID(call_token, WI_I32_CONST, arg->value->type->id);
+                emit_type_expr(mod, &code, arg->value->type);
                 emit_store_instruction(mod, &code, mod->context->types.basic[Basic_Kind_Type_Index], reserve_size + 4);
-                ensure_type_has_been_submitted_for_emission(mod, arg->value->type);
 
                 local_raw_free(mod->local_alloc, WASM_TYPE_PTR);
 
@@ -2244,7 +2256,7 @@ EMIT_FUNC(call, AstCall* call) {
                 emit_store_instruction(mod, &code, mod->context->types.basic[Basic_Kind_Rawptr], reserve_size);
 
                 WIL(call_token, WI_LOCAL_GET, stack_top_store_local);
-                WID(call_token, WI_I32_CONST, vararg_any_types[i]);
+                emit_type_expr(mod, &code, vararg_any_types[i]);
                 emit_store_instruction(mod, &code, mod->context->types.basic[Basic_Kind_Type_Index], reserve_size + POINTER_SIZE);
 
                 reserve_size += any_size;
@@ -3462,18 +3474,14 @@ EMIT_FUNC(expression, AstTyped* expr) {
         AstType* type = (AstType *) expr;
         if (type->flags & Ast_Flag_Expr_Ignored) return;
 
+        Type *t;
         if (type->type_id != 0) {
-            WID(NULL, WI_I32_CONST, type->type_id);
-
-            Type *t = type_lookup_by_id(mod->context, type->type_id);
+            t = type_lookup_by_id(mod->context, type->type_id);
             assert(t);
-            ensure_type_has_been_submitted_for_emission(mod, t);
         } else {
-            Type *t = type_build_from_ast(mod->context, type);
-            WID(NULL, WI_I32_CONST, t->id);
-
-            ensure_type_has_been_submitted_for_emission(mod, t);
+            t = type_build_from_ast(mod->context, type);
         }
+        emit_type_expr(mod, &code, t);
 
         *pcode = code;
         return;
@@ -4029,6 +4037,7 @@ EMIT_FUNC(cast, AstUnaryOp* cast) {
 
     Type* from = cast->expr->type;
     Type* to = cast->type;
+
     if (from->kind == Type_Kind_Enum) from = from->Enum.backing;
     if (to->kind == Type_Kind_Enum) to = to->Enum.backing;
 
@@ -4912,8 +4921,13 @@ static b32 emit_constexpr_(ConstExprContext *ctx, AstTyped *node, u32 offset) {
 
     if (node_is_type((AstNode *) node)) {
         Type* constructed_type = type_build_from_ast(ctx->module->context, (AstType *) node);
-        CE(i32, 0) = constructed_type->id;
-        ensure_type_has_been_submitted_for_emission(ctx->module, constructed_type);
+        if (!type_expr_is_pointer(ctx->module)) {
+            CE(i32, 0) = constructed_type->id;
+            return 1;
+        }
+
+        CE(i32, 0) = 0;
+        patch_type_expr_at(ctx->module, ctx->data_id, offset, constructed_type);
         return 1;
     }
 
@@ -5149,12 +5163,6 @@ static void emit_memory_reservation(OnyxWasmModule* mod, AstMemRes* memres) {
     u64 size = type_size_of(effective_type);
 
     if (mod->context->options.generate_type_info) {
-        if (mod->context->builtins.type_table_node != NULL && (AstMemRes *) mod->context->builtins.type_table_node == memres) {
-            u64 table_location = prepare_type_table(mod);
-            memres->data_id = table_location;
-            return;
-        }
-
         if (mod->context->builtins.tagged_procedures_node != NULL && (AstMemRes *) mod->context->builtins.tagged_procedures_node == memres) {
             u64 tagged_procedures_location = build_tagged_procedures(mod);
             memres->data_id = tagged_procedures_location;
@@ -5310,7 +5318,7 @@ static void emit_js_node(OnyxWasmModule* mod, AstJsNode *js) {
 }
 
 static void flush_enqueued_types_for_info(OnyxWasmModule *mod) {
-    if (mod->global_type_table_data_id < 0) return;
+    if (!mod->context->options.generate_type_info) return;
 
     while (bh_arr_length(mod->types_enqueued_for_info) > 0) {
         i32 type_id = bh_arr_pop(mod->types_enqueued_for_info);
@@ -5388,7 +5396,6 @@ void onyx_wasm_module_initialize(Context *context, OnyxWasmModule *module) {
         .procedures_with_tags = NULL,
 
         .types_enqueued_for_info = NULL,
-        .global_type_table_data_id = -1,
         .type_info_size = 0,
     });
 
@@ -5419,6 +5426,7 @@ void onyx_wasm_module_initialize(Context *context, OnyxWasmModule *module) {
     bh_imap_init(&module->index_map, context->gp_alloc, 128);
     bh_imap_init(&module->local_map, context->gp_alloc, 16);
     bh_imap_init(&module->elem_map,  context->gp_alloc, 16);
+    bh_imap_init(&module->type_info_data_ids, context->gp_alloc, 128);
 
     bh_arr_new(context->gp_alloc, module->deferred_stmts, 4);
     bh_arr_new(context->gp_alloc, module->local_allocations, 4);
@@ -5600,8 +5608,10 @@ void onyx_wasm_ensure_emitted(OnyxWasmModule *mod, AstNode *node) {
 }
 
 
-static i32 cmp_type_info(const void *a, const void *b) {
-    return *(i32 *) a - *(i32 *) b;
+void onyx_wasm_finalize_type_info(OnyxWasmModule *module) {
+    // Blobs are built with the Type_Info header at byte 0, so relocations
+    // that store offset 0 already point at the header.
+    flush_enqueued_types_for_info(module);
 }
 
 
@@ -5833,6 +5843,8 @@ void onyx_wasm_module_link(Context *context, OnyxWasmModule *module, OnyxWasmLin
     i32 stack_base = options->null_reserve_size + ONYX_STACK_RED_ZONE;
     i32 datum_offset = stack_base + options->stack_size;
 
+    onyx_wasm_finalize_type_info(module);
+
     bh_arr_each(WasmDatum, datum, module->data) {
         assert(datum->id > 0);
 
@@ -5889,11 +5901,6 @@ void onyx_wasm_module_link(Context *context, OnyxWasmModule *module, OnyxWasmLin
 
             default: assert(0);
         }
-    }
-
-    if (module->global_type_table_data_id >= 0) {
-        WasmDatum *type_table_data = &module->data[module->global_type_table_data_id - 1];
-        qsort(type_table_data->data, *module->type_info_entry_count, 2 * POINTER_SIZE, cmp_type_info);
     }
 
     emit_runtime_builtins(module);
@@ -5953,6 +5960,7 @@ void onyx_wasm_module_free(OnyxWasmModule* module) {
     bh_arr_free(module->funcs);
     bh_imap_free(&module->local_map);
     bh_imap_free(&module->index_map);
+    bh_imap_free(&module->type_info_data_ids);
     shfree(module->type_map);
     shfree(module->exports);
     shfree(module->loaded_file_info);

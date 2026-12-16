@@ -552,7 +552,7 @@ void initialize_builtins(Context *context) {
 void initalize_special_globals(Context *context) {
     Package *p = package_lookup(context, "runtime.info");
     if (p != NULL) {
-        context->builtins.type_table_node     = (AstTyped *) symbol_raw_resolve(context, p->scope, "type_table");
+        context->builtins.type_info_type      = (AstType *)  symbol_raw_resolve(context, p->scope, "Type_Info");
         context->builtins.foreign_blocks_node = (AstTyped *) symbol_raw_resolve(context, p->scope, "foreign_blocks");
         context->builtins.foreign_block_type  = (AstType *)  symbol_raw_resolve(context, p->scope, "foreign_block");
         context->builtins.tagged_procedures_node = (AstTyped *) symbol_raw_resolve(context, p->scope, "tagged_procedures");
@@ -565,6 +565,8 @@ void initalize_special_globals(Context *context) {
 }
 
 void introduce_build_options(Context *context) {
+    // type_expr is either a dense id or the address of a Type_Info.
+    type_expr_set_is_info_pointer(context, context->options.generate_type_info);
     bh_allocator a = context->ast_alloc;
 
     Package* p = package_lookup_or_create(context, "runtime", context->global_scope, context->global_scope->created_at);
@@ -605,6 +607,11 @@ void introduce_build_options(Context *context) {
     AstNumLit* stack_trace = make_int_literal(context, context->options.stack_trace_enabled);
     stack_trace->type_node = (AstType *) &context->basic_types.type_bool;
     symbol_builtin_introduce(context, p->scope, "Stack_Trace_Enabled", (AstNode *) stack_trace);
+
+    Package *info = package_lookup_or_create(context, "runtime.info", context->global_scope, context->global_scope->created_at);
+    AstNumLit *type_info_enabled = make_int_literal(context, context->options.generate_type_info ? 1 : 0);
+    type_info_enabled->type_node = (AstType *) &context->basic_types.type_bool;
+    symbol_builtin_introduce(context, info->scope, "Type_Info_Enabled", (AstNode *) type_info_enabled);
 
     AstNumLit* version_major = make_int_literal(context, VERSION_MAJOR);
     version_major->type_node = (AstType *) &context->basic_types.type_i32;

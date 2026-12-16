@@ -121,7 +121,7 @@ static void output_dummy_progress_bar(Context *context) {
     u64 duration = bh_time_duration(start_time);
 
     if (context->options.verbose_output > 0) {
-        printf("Type table size: %d bytes\n", context->wasm_module->type_info_size);
+        printf("Type info size: %d bytes\n", context->wasm_module->type_info_size);
     }
 
     if (context->options.running_perf) {

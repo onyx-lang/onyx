@@ -70,6 +70,12 @@ void types_init(Context *context) {
     }
 }
 
+void type_expr_set_is_info_pointer(Context *context, b32 enabled) {
+    Type *type_expr = context->types.basic[Basic_Kind_Type_Index];
+    if (enabled) type_expr->Basic.flags |= Basic_Flag_Pointer;
+    else         type_expr->Basic.flags &= ~(u32) Basic_Flag_Pointer;
+}
+
 void types_dump_type_info(Context *context) {
     bh_arr_each(bh__imap_entry, entry, context->types.type_map.entries) {
         bh_printf("%d -> %s\n", entry->key, type_get_name(context, (Type *) entry->value));
@@ -1618,7 +1624,7 @@ b32 type_lookup_member_by_idx(Context *context, Type* type, i32 idx, StructMembe
             *smem = func_members[idx];
             if (idx == 0) smem->type = context->types.basic[Basic_Kind_U32];
             if (idx == 1) smem->type = context->types.basic[Basic_Kind_Rawptr];
-            
+
             return 1;
         }
 
@@ -1800,8 +1806,10 @@ b32 type_is_integer(Type* type) {
     if (type->kind == Type_Kind_Distinct) return type_is_integer(type->Distinct.base_type);
     if (type->kind != Type_Kind_Basic) return 0;
 
-    return (type->Basic.kind >= Basic_Kind_I8 && type->Basic.kind <= Basic_Kind_U64)
-        || type->Basic.kind == Basic_Kind_Type_Index;
+    if (type->Basic.kind == Basic_Kind_Type_Index)
+        return (type->Basic.flags & Basic_Flag_Pointer) == 0;
+
+    return type->Basic.kind >= Basic_Kind_I8 && type->Basic.kind <= Basic_Kind_U64;
 }
 
 b32 type_is_numeric(Type* type) {

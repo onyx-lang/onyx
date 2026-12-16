@@ -869,9 +869,21 @@ static i32 output_ovm_debug_sections(OnyxWasmModule* module, bh_buffer* buff) {
                 // the entire compiler, but for now they will remain as
                 // a special type.
                 if (type->Basic.kind == Basic_Kind_Type_Index) {
-                    output_unsigned_integer(5, &section_buff);
-                    output_unsigned_integer(2, &section_buff);
-                    output_unsigned_integer(module->context->types.basic[Basic_Kind_U32]->id, &section_buff);
+                    if (type->Basic.flags & Basic_Flag_Pointer) {
+                        // Pointer to Type_Info. Fall back to void if that
+                        // struct was not part of this compilation.
+                        u32 elem_id = module->context->types.basic[Basic_Kind_Void]->id;
+                        if (module->context->builtins.type_info_type && module->context->builtins.type_info_type->type_id) {
+                            elem_id = (u32) module->context->builtins.type_info_type->type_id;
+                        }
+                        output_unsigned_integer(2, &section_buff);
+                        output_unsigned_integer(1, &section_buff);
+                        output_unsigned_integer(elem_id, &section_buff);
+                    } else {
+                        output_unsigned_integer(5, &section_buff);
+                        output_unsigned_integer(2, &section_buff);
+                        output_unsigned_integer(module->context->types.basic[Basic_Kind_U32]->id, &section_buff);
+                    }
                     continue;
                 }
 
