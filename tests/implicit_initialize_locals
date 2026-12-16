@@ -10,13 +10,13 @@ Untyped_Array {
     }
 }
 [
-    Map.Entry([] u8, i32) { 
+    Map([] u8, i32).Entry { 
         next = -1, 
         hash = 193461347, 
         key = "Joe", 
         value = 12
     }, 
-    Map.Entry([] u8, i32) { 
+    Map([] u8, i32).Entry { 
         next = 0, 
         hash = 2089242307, 
         key = "Jane", 

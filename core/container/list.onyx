@@ -2,17 +2,17 @@ package core.list
 
 use core
 
-ListElem :: struct (T: type_expr) {
-    next: &ListElem(T) = null;
-    prev: &ListElem(T) = null;
-    data: T;
-}
-
 List :: struct (Elem_Type: type_expr) {
     allocator: Allocator;
 
-    first: &ListElem(Elem_Type) = null;
-    last:  &ListElem(Elem_Type) = null;
+    Elem :: struct {
+        next: &Elem = null
+        prev: &Elem = null
+        data: Elem_Type
+    }
+
+    first: &Elem = null;
+    last:  &Elem = null;
 }
 
 builtin.List :: List
@@ -236,4 +236,4 @@ List.as_iter :: (list: &List) =>
 #overload
 core.iter.as_iter :: List.as_iter
 
-#local allocate_elem :: macro (list: &List($T)) => new(ListElem(T), allocator=list.allocator);
+#local allocate_elem :: macro (list: &List($T)) => new(List(T).Elem, allocator=list.allocator);

@@ -1,0 +1,239 @@
+// Bindings written inside a polymorphic procedure are copied and checked
+// once per instantiation. Macros are the exception: the call copies the
+// body, so the macro stays a single symbol.
+use core {*}
+
+// An outer procedure an inner `name :: name` binding must still find.
+outer_id :: (x: $T) -> T {
+    return x
+}
+
+size_of :: (x: $T) -> u32 {
+    N :: sizeof T
+    return N
+}
+
+box_value :: (x: $T) -> T {
+    Box :: struct { v: T }
+    read :: (b: &Box) -> T { return b.v }
+    b := Box.{ v = x }
+    return read(&b)
+}
+
+// The struct and the procedure name each other. Both see T.
+walk :: (x: $T) -> T {
+    Context :: struct {
+        v: T
+        seen: bool
+    }
+
+    step :: (use c: &Context) -> T {
+        seen = true
+        return v
+    }
+
+    c := Context.{ v = x, seen = false }
+    return step(&c)
+}
+
+through_alias :: (x: $T) -> T {
+    outer_id :: outer_id
+    return outer_id(x)
+}
+
+through_package :: (x: $T) -> T {
+    outer_id :: #this_package.outer_id
+    return outer_id(x)
+}
+
+through_helper :: (x: $T) -> T {
+    helper :: (y: T) -> T { return y }
+    return helper(x)
+}
+
+// The procedure uses a sibling constant that depends on T.
+tagged_size :: (x: $T) -> u32 {
+    N :: sizeof T
+    add :: (y: T) -> u32 { return N }
+    return add(x)
+}
+
+// Use the binding before it is written. The entity is introduced either way.
+before_define :: (x: $T) -> T {
+    result := identity(x)
+    identity :: (y: T) -> T { return y }
+    return result
+}
+
+nested_structs :: (x: $T) -> T {
+    Item :: struct { v: T }
+    Pair :: struct { a: Item; b: Item }
+    p := Pair.{ a = .{ v = x }, b = .{ v = x } }
+    return p.b.v
+}
+
+filled :: (x: $T) -> T {
+    N :: 3
+    buf: [N] T
+    buf[0] = x
+    buf[1] = x
+    buf[2] = x
+    return buf[2]
+}
+
+type_alias :: (x: $T) -> T {
+    Alias :: T
+    n: Alias = x
+    return n
+}
+
+Wrapper :: struct (T: type_expr) {
+    value: T
+}
+
+wrapped :: (x: $T) -> T {
+    W :: Wrapper(T)
+    w := W.{ value = x }
+    return w.value
+}
+
+late_macro :: (x: $T) -> T {
+    result := id()
+    id :: macro () => x
+    return result
+}
+
+// A macro body is copied at the call, so it sees the local and T.
+// The macro itself is not cloned per instantiation.
+macro_local :: (x: $T) -> T {
+    local := x
+    id :: macro () => local
+    return id()
+}
+
+macro_size :: (x: $T) -> u32 {
+    m :: macro () => sizeof T
+    return m()
+}
+
+// A polymorphic procedure bound inside another one.
+both_sizes :: (x: $T) -> u32 {
+    inner :: (y: $U) -> u32 {
+        N :: sizeof U + sizeof T
+        return N
+    }
+    return inner(0) + inner(x)
+}
+
+// A constant inside #if is still one binding, and it has to compile.
+static_constant :: (x: $T) -> i32 {
+    #if true {
+        N :: 3
+        return N
+    }
+    return 0
+}
+
+plain :: () -> i32 {
+    N :: 4
+    return N
+}
+
+// Quick procedures are polymorphic. A macro in the body sees the argument.
+quick_id :: (x) => {
+    id :: macro () => x
+    return id()
+}
+
+quick_const :: (x) => {
+    N :: 7
+    return N
+}
+
+enum_inside :: (x: $T) -> i32 {
+    Tag :: enum { A; B }
+    if Tag.A == Tag.B do return 0
+    return 1
+}
+
+same_twice :: (x: $T) -> T {
+    Box :: struct { v: T }
+    a := Box.{ v = x }
+    b := Box.{ v = x }
+    return a.v
+}
+
+computed_static_array :: ($N: i32) -> i32 {
+    Array_Size :: N * 4 + 10
+    a: [Array_Size] i32
+    return sizeof typeof a
+}
+
+main :: () {
+    println(size_of(1))
+    println(size_of(1.0))
+    println(size_of(true))
+
+    println(box_value(7))
+    println(box_value("hi"))
+
+    println(walk(9))
+    println(walk(false))
+
+    println(through_alias(4))
+    println(through_alias(2.5))
+
+    println(through_package(6))
+
+    println(through_helper(8))
+    println(through_helper("yo"))
+
+    println(tagged_size(1))
+    println(tagged_size(1.0))
+
+    println(before_define(11))
+    println(before_define("up"))
+
+    println(nested_structs(12))
+    println(filled(13))
+
+    println(type_alias(22))
+    println(wrapped(23))
+    println(late_macro(24))
+    println(late_macro("late"))
+
+    println(macro_local(14))
+    println(macro_local(true))
+    println(macro_size(1))
+    println(macro_size(1.0))
+
+    println(both_sizes(1))
+    println(both_sizes(1.0))
+
+    println(static_constant(1))
+    println(static_constant("x"))
+
+    println(plain())
+
+    println(quick_id(15))
+    println(quick_id("q"))
+    println(quick_const(1))
+    println(quick_const("no"))
+
+    local_poly :: (x: $T) -> u32 {
+        N :: sizeof T
+        return N
+    }
+    println(local_poly(1))
+    println(local_poly(1.0))
+
+    println(enum_inside(1))
+    println(same_twice(16))
+    println(same_twice(16))
+
+    // Second call hits the instantiation cache.
+    println(size_of(1))
+
+    println(computed_static_array(10))
+    println(computed_static_array(20))
+}

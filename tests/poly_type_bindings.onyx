@@ -1,0 +1,81 @@
+// Bindings written directly in a polymorphic struct or union are copied
+// onto each concrete type, so they see that type's parameters.
+use core {*}
+
+outer_id :: (x: $T) -> T {
+    return x
+}
+
+Foo :: struct (T: type_expr) {
+    item: Inner
+
+    Inner :: struct { v: T }
+    N :: sizeof T
+    read :: (f: &Foo) -> T { return f.item.v }
+    outer_id :: outer_id
+    pass :: macro (x) => x
+    echo_local :: macro () => local_value
+}
+
+Choice :: union (T: type_expr) {
+    None: void
+    Some: Wrapped
+
+    Wrapped :: struct { v: T }
+    N :: sizeof T
+    label :: () -> u32 { return N }
+}
+
+main :: () {
+    f: Foo(i32)
+    f.item.v = 7
+    println(f.item.v)
+    println(Foo(i32).read(&f))
+    println(Foo(i32).N)
+
+    slot: Foo(i32).Inner
+    slot.v = 3
+    println(slot.v)
+
+    g: Foo(str)
+    g.item.v = "hi"
+    println(g.item.v)
+    println(Foo(str).read(&g))
+    println(Foo(str).N)
+
+    println(Foo(i32).outer_id(4))
+    println(Foo(str).outer_id("z"))
+
+    local := 9
+    local_value := 11
+    println(Foo(i32).echo_local())
+    println(Foo(i32).pass(local))
+    word := "m"
+    println(Foo(str).pass(word))
+
+    c: Choice(i32)
+    c = .{ Some = .{ v = 5 } }
+    switch c {
+        case .Some as s {
+            println(s.v)
+        }
+        case .None {
+            println(0)
+        }
+    }
+    println(Choice(i32).N)
+    println(Choice(i32).label())
+
+    d: Choice(bool)
+    d = .{ Some = .{ v = true } }
+    switch d {
+        case .Some as s {
+            println(s.v)
+        }
+        case .None {
+            println(false)
+        }
+    }
+    println(Choice(bool).N)
+    println(Choice(bool).label())
+}

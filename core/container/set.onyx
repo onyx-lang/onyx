@@ -18,12 +18,12 @@ Set :: struct (Elem_Type: type_expr) where SetValue(Elem_Type) {
     allocator : Allocator;
 
     hashes  : [] i32;
-    entries : [..] Entry(Elem_Type);
+    entries : [..] Entry;
 
-    Entry :: struct (T: type_expr) {
+    Entry :: struct {
         next  : i32;
         hash  : u32;
-        value : T;
+        value : Elem_Type;
     }
 }
 

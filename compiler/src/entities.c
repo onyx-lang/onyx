@@ -870,3 +870,67 @@ void add_entities_for_node(EntityHeap *entities, bh_arr(Entity *) *target_arr, A
 
     node->entity = entity;
 }
+
+// Every entity payload is a pointer to an AST node, stored in the same union slot.
+static AstNode *entity_node(Entity *ent) {
+    return (AstNode *) ent->binding;
+}
+
+static void flush_nested_poly_body(Context *context, AstNode *value) {
+    if (!value) return;
+    if (value->kind == Ast_Kind_Polymorphic_Proc) {
+        AstFunction *fn = (AstFunction *) value;
+        flush_poly_captured_entities(context, &fn->poly_body_entities, &fn->nodes_that_need_entities_after_clone);
+    } else if (value->kind == Ast_Kind_Poly_Struct_Type) {
+        AstPolyStructType *ps = (AstPolyStructType *) value;
+        flush_poly_captured_entities(context, &ps->poly_body_entities, &ps->deferred_bindings);
+    } else if (value->kind == Ast_Kind_Poly_Union_Type) {
+        AstPolyUnionType *pu = (AstPolyUnionType *) value;
+        flush_poly_captured_entities(context, &pu->poly_body_entities, &pu->deferred_bindings);
+    }
+}
+
+// Bindings are queued to be cloned per instantiation. Macros and everything
+// else are submitted once. Procedures are left for the body or type clone.
+void flush_poly_captured_entities(Context *context, bh_arr(Entity *) *captured_slot, bh_arr(AstNode *) *deferred) {
+    if (!captured_slot || !*captured_slot) return;
+
+    bh_arr(Entity *) captured = *captured_slot;
+    *captured_slot = NULL;
+
+    bh_arr_each(Entity *, pent, captured) {
+        Entity *ent = *pent;
+        if (ent->type != Entity_Type_Binding || !ent->binding || !ent->binding->node) continue;
+        if (ent->binding->node->kind == Ast_Kind_Macro) continue;
+
+        flush_nested_poly_body(context, ent->binding->node);
+
+        ent->binding->flags |= Ast_Flag_Deferred_Poly_Entity;
+        ent->binding->node->flags |= Ast_Flag_Deferred_Poly_Entity;
+        ent->binding->entity = NULL;
+        ent->binding->node->entity = NULL;
+
+        if (deferred) {
+            bh_arr(AstNode *) list = *deferred;
+            if (list == NULL)
+                bh_arr_new(context->gp_alloc, list, 4);
+            bh_arr_push(list, (AstNode *) ent->binding);
+            *deferred = list;
+        }
+    }
+
+    bh_arr_each(Entity *, pent, captured) {
+        AstNode *node = entity_node(*pent);
+        if (!node) continue;
+        if (node->flags & Ast_Flag_Deferred_Poly_Entity) continue;
+        if (node->kind == Ast_Kind_Function || node->kind == Ast_Kind_Polymorphic_Proc) continue;
+        entity_heap_insert_existing(&context->entities, *pent);
+    }
+
+    bh_arr_free(captured);
+}
+
+void flush_poly_proc_captured_entities(Context *context, AstFunction *pp) {
+    if (!pp) return;
+    flush_poly_captured_entities(context, &pp->poly_body_entities, &pp->nodes_that_need_entities_after_clone);
+}
