@@ -1,65 +1,612 @@
+/// General-purpose heap.
+///
+/// Small requests (up to 16KB, alignment up to 1024) come from 64KB pages
+/// that each serve a single size class. Allocation and free of those objects
+/// is a free-list pop or push. Larger requests, and requests with a stricter
+/// alignment, are spans taken directly from the backing allocator.
+///
+/// The heap never asks WASM for memory. `init`, `get_watermark`, and
+/// `get_freed_size` are the only uses of `core.alloc.sbrk`: they install
+/// the global `alloc.heap_allocator` on that allocator and report its
+/// break. `Heap.make` can sit on any other allocator that honors alignment
+/// and can free a whole span from the pointer alone.
 package core.alloc.heap
 
-/// This is the implementation for the general purpose heap allocator.
-/// It is a simple bump allocator, with a free list. It is not very good
-/// but it suffices for the kinds of things being done in the early days
-/// of the language. You will not make your own instance of the heap
-/// allocator, since it controls WASM intrinsics such as memory_grow.
-
+/// Check block headers, double-frees, and cross-heap frees.
 #package_parameters(
-    // Enable this to enable checking for invalid blocks and other corruptions
-    // that may happen on the heap, with the added overhead of checking that
-    // on every alloc/resize/free.
+    // Enable header checks, double-free detection, and cross-heap checks.
     Debug: bool = false
 
-    // Enable this to clear all memory to 'CC' after it is freed.
-    // Must be used in conjunction with the Debug flag
+    // Fill freed bytes with 0xCC. Requires Debug.
     Clear_Freed_Memory: bool = false
 )
 
 use runtime
 use core
-
-#local Enable_Stack_Trace :: runtime.Stack_Trace_Enabled
-
-#load "core:intrinsics/wasm"
+use core.memory
+use core.alloc.gc
 
 #if runtime.Multi_Threading_Enabled {
     use core {sync}
-
-    heap_mutex: sync.Mutex
 }
 
-init :: () {
-    heap_state.free_list = null;
-    heap_state.next_alloc = cast(rawptr) (cast(uintptr) __heap_start + 8);
-    // 65536 pages << 16 overflows u32 to 0 and looks like an empty/huge heap.
-    pages := memory_size();
-    heap_start := cast(u32) __heap_start;
-    if pages >= 65536 {
-        heap_state.remaining_space = ~cast(u32) 0 - heap_start;
-    } else {
-        heap_state.remaining_space = (pages << 16) - heap_start;
+CLASS_COUNT :: 36
+MAX_SMALL   :: 16384
+// One WASM page. Small objects for a size class share a page of this size.
+PAGE_SIZE   :: 1 << 16
+PREFIX      :: 1024
+BITMAP_AT   :: 64
+SLOT_TABLE  :: (MAX_SMALL >> 4) + 1
+
+SMALL_MAGIC :: 0x51A11B01
+LARGE_MAGIC :: 0x1A64EB10
+LARGE_HEADER_SIZE :: 16
+
+// 16-byte steps through 128, then groups of four classes whose step doubles.
+#local CLASS_SIZES :: u32.[
+    16, 32, 48, 64, 80, 96, 112, 128,
+    160, 192, 224, 256,
+    320, 384, 448, 512,
+    640, 768, 896, 1024,
+    1280, 1536, 1792, 2048,
+    2560, 3072, 3584, 4096,
+    5120, 6144, 7168, 8192,
+    10240, 12288, 14336, 16384,
+];
+
+#local class_for_slot: [SLOT_TABLE] u8;
+#local classes_ready: bool;
+
+#local Page :: struct {
+    magic: u32;
+    block_size: u32;
+    free_count: u32;
+    capacity: u32;
+    free_list: rawptr;
+    next: &Page;
+    prev: &Page;
+    heap: &Heap;
+    class_index: u32;
+}
+
+#local LargeHeader :: struct {
+    magic: u32;
+    user_size: u32;
+    span: rawptr;
+    owner: &Heap;
+}
+
+/// A size-class heap over `backing`. Pages and large spans both come from that allocator.
+#if runtime.Multi_Threading_Enabled {
+    Heap :: struct {
+        backing: Allocator;
+        partial: [CLASS_COUNT] &Page;
+        empty: [CLASS_COUNT] &Page;
+        mutex: sync.Mutex;
+    }
+} else {
+    Heap :: struct {
+        backing: Allocator;
+        partial: [CLASS_COUNT] &Page;
+        empty: [CLASS_COUNT] &Page;
+    }
+}
+
+#local heap_state: Heap;
+
+#local ensure_classes :: () {
+    if classes_ready do return;
+
+    prev: u32 = 0;
+    for i in 0 .. CLASS_COUNT {
+        slot_end := CLASS_SIZES[i] >> 4;
+        slot := (prev >> 4) + 1;
+        while slot <= slot_end && slot < SLOT_TABLE {
+            class_for_slot[slot] = cast(u8) i;
+            slot += 1;
+        }
+        prev = CLASS_SIZES[i];
     }
 
-    use core.alloc { heap_allocator }
-    heap_allocator.data = &heap_state;
-    heap_allocator.func = heap_alloc_proc;
+    classes_ready = true;
+}
+
+/// `-1` when the request must take the large-span path.
+#local pick_class :: (size: u32, align: u32) -> i32 {
+    if size == 0 || size > MAX_SMALL do return -1;
+    if align > 1024 do return -1;
+    if (1024 % align) != 0 do return -1;
+
+    slot := (size + 15) >> 4;
+    if slot == 0 || slot >= SLOT_TABLE do return -1;
+
+    class := cast(i32) class_for_slot[slot];
+    while class < CLASS_COUNT {
+        csize := CLASS_SIZES[class];
+        if csize >= size && (csize % align) == 0 do return class;
+        class += 1;
+    }
+    return -1;
+}
+
+#local page_floor :: (ptr: rawptr) -> u32 {
+    addr := cast(u32) ptr;
+    return addr - (addr % PAGE_SIZE);
+}
+
+// `old` has to be a real `&Page`. `(*head).prev = page` stores through one
+// too few loads when `head` is a pointer to a pointer, and the write lands
+// in another size class's list head.
+#local link_front :: (head: & &Page, page: &Page) {
+    old := *head;
+    page.prev = null;
+    page.next = old;
+    if old != null do old.prev = page;
+    *head = page;
+}
+
+#local unlink_page :: (head: & &Page, page: &Page) {
+    if page.prev != null {
+        page.prev.next = page.next;
+    } else {
+        *head = page.next;
+    }
+
+    if page.next != null do page.next.prev = page.prev;
+    page.next = null;
+    page.prev = null;
+}
+
+#if Debug {
+    #local bitmap_byte :: (page: &Page, index: u32) -> &u8 {
+        return cast(&u8) ((cast(u32) page) + BITMAP_AT + (index >> 3));
+    }
+
+    #local bit_on :: (page: &Page, index: u32) -> bool {
+        mask := cast(u8) (1 << (index & 7));
+        return (*bitmap_byte(page, index) & mask) != 0;
+    }
+
+    #local set_bit :: (page: &Page, index: u32, on: bool) {
+        byte := bitmap_byte(page, index);
+        mask := cast(u8) (1 << (index & 7));
+        if on {
+            *byte = *byte | mask;
+        } else {
+            *byte = *byte & cast(u8) (~cast(u32) mask);
+        }
+    }
+
+    #local reject :: (msg: str) {
+        log(.Error, "Core", msg);
+    }
+}
+
+#local locate_small :: (h: &Heap, ptr: rawptr) -> (page: &Page, index: u32, ok: bool) {
+    if ptr == null do return null, 0, false;
+
+    page = cast(&Page) page_floor(ptr);
+    if page.magic != SMALL_MAGIC || page.heap != h || page.block_size == 0 {
+        return null, 0, false;
+    }
+
+    base := (cast(u32) page) + PREFIX;
+    addr := cast(u32) ptr;
+    if addr < base do return null, 0, false;
+
+    off := addr - base;
+    if (off % page.block_size) != 0 do return null, 0, false;
+
+    index = off / page.block_size;
+    if index >= page.capacity do return null, 0, false;
+    return page, index, true;
+}
+
+#local locate_large :: (h: &Heap, ptr: rawptr) -> &LargeHeader {
+    if (cast(u32) ptr) < LARGE_HEADER_SIZE do return null;
+
+    hdr := cast(&LargeHeader) ((cast(u32) ptr) - LARGE_HEADER_SIZE);
+    if hdr.magic != LARGE_MAGIC || hdr.owner != h do return null;
+    return hdr;
+}
+
+#local adjust_gc :: (ptr: rawptr) -> rawptr {
+    if (cast(u32) ptr) < cast(u32) sizeof gc.GCLink do return ptr;
+
+    link: &gc.GCLink = (cast([&] gc.GCLink) ptr) - 1;
+    if link.magic_number != gc.GC_Manually_Free_Magic_Number do return ptr;
+    return link;
+}
+
+#local create_page :: (h: &Heap, class: u32) -> &Page {
+    block_size := CLASS_SIZES[class];
+    if block_size == 0 || block_size > PAGE_SIZE - PREFIX do return null;
+
+    raw := raw_alloc(h.backing, PAGE_SIZE, PAGE_SIZE);
+    if raw == null do return null;
+    if (cast(u32) raw) % PAGE_SIZE != 0 {
+        raw_free(h.backing, raw);
+        return null;
+    }
+
+    memory.set(raw, 0, PREFIX);
+
+    page := cast(&Page) raw;
+    cap := (PAGE_SIZE - PREFIX) / block_size;
+    first := (cast(u32) page) + PREFIX;
+
+    i: u32 = 0;
+    while i < cap {
+        slot := first + (i * block_size);
+        link := cast(&rawptr) slot;
+        if i + 1 < cap {
+            *link = cast(rawptr) (slot + block_size);
+        } else {
+            *link = null;
+        }
+        i += 1;
+    }
+
+    page.magic = SMALL_MAGIC;
+    page.block_size = block_size;
+    page.free_count = cap;
+    page.capacity = cap;
+    page.free_list = cast(rawptr) first;
+    page.heap = h;
+    page.class_index = class;
+    page.next = null;
+    page.prev = null;
+    return page;
+}
+
+#local alloc_small :: (h: &Heap, class: u32) -> rawptr {
+    page := h.partial[class];
+    if page == null {
+        page = h.empty[class];
+        h.empty[class] = null;
+        if page == null {
+            page = create_page(h, class);
+            if page == null do return null;
+        }
+        link_front(&h.partial[class], page);
+    }
+
+    block := page.free_list;
+    if block == null do return null;
+
+    page.free_list = *cast(&rawptr) block;
+    page.free_count -= 1;
+
+    // The free-list link lived in this slot. Callers see the same zeros that
+    // a fresh WASM page used to provide.
+    memory.set(block, 0, cast(i32) page.block_size);
+
+    #if Debug {
+        set_bit(page, ((cast(u32) block) - ((cast(u32) page) + PREFIX)) / page.block_size, true);
+    }
+
+    if page.free_count == 0 do unlink_page(&h.partial[class], page);
+    return block;
+}
+
+#local release_empty :: (h: &Heap, page: &Page) {
+    class := page.class_index;
+    if h.empty[class] == null {
+        page.next = null;
+        page.prev = null;
+        h.empty[class] = page;
+        return;
+    }
+
+    page.magic = 0;
+    raw_free(h.backing, cast(rawptr) page);
+}
+
+#local free_small :: (h: &Heap, page: &Page, ptr: rawptr, index: u32) {
+    #if Debug {
+        if !bit_on(page, index) {
+            reject("INVALID DOUBLE FREE");
+            return;
+        }
+        set_bit(page, index, false);
+
+        #if Clear_Freed_Memory {
+            memory.set(ptr, 0xCC, cast(i32) page.block_size);
+        }
+    }
+
+    was_full := page.free_count == 0;
+    link := cast(&rawptr) ptr;
+    *link = page.free_list;
+    page.free_list = ptr;
+    page.free_count += 1;
+
+    if page.free_count == page.capacity {
+        if !was_full do unlink_page(&h.partial[page.class_index], page);
+        release_empty(h, page);
+    } else {
+        if was_full do link_front(&h.partial[page.class_index], page);
+    }
+}
+
+#local add_u32 :: (a: u32, b: u32) -> (u32, bool) {
+    if a > ~cast(u32) 0 - b do return 0, false;
+    return a + b, true;
+}
+
+// User address inside `span`, with the header immediately in front of it.
+// `(0, false)` when that header and `size` bytes do not fit in `total`.
+#local place_large :: (span: u32, total: u32, size: u32, align: u32) -> (u32, bool) {
+    user, ok := add_u32(span, LARGE_HEADER_SIZE);
+    if !ok do return 0, false;
+
+    rem := user % align;
+    if rem != 0 {
+        user, ok = add_u32(user, align - rem);
+        if !ok do return 0, false;
+    }
+
+    end: u32;
+    end, ok = add_u32(user, size);
+    if !ok || end - span > total do return 0, false;
+    return user, true;
+}
+
+#local alloc_large :: (h: &Heap, size: u32, align: u32) -> rawptr {
+    if align < 16 do align = 16;
+
+    extra, ok := add_u32(LARGE_HEADER_SIZE, align - 1);
+    if !ok do return null;
+    total: u32;
+    total, ok = add_u32(size, extra);
+    if !ok do return null;
+
+    span := raw_alloc(h.backing, total, align);
+    if span == null do return null;
+
+    user: u32;
+    user, ok = place_large(cast(u32) span, total, size, align);
+    if !ok {
+        raw_free(h.backing, span);
+        return null;
+    }
+
+    hdr := cast(&LargeHeader) (user - LARGE_HEADER_SIZE);
+    hdr.magic = LARGE_MAGIC;
+    hdr.user_size = size;
+    hdr.span = span;
+    hdr.owner = h;
+    if size > 0 do memory.set(cast(rawptr) user, 0, cast(i32) size);
+    return cast(rawptr) user;
+}
+
+#local free_large :: (h: &Heap, hdr: &LargeHeader) {
+    span := hdr.span;
+    bytes := hdr.user_size;
+
+    #if Debug && Clear_Freed_Memory {
+        if bytes > 0 do memory.set(cast(rawptr) ((cast(u32) hdr) + LARGE_HEADER_SIZE), 0xCC, cast(i32) bytes);
+    }
+
+    hdr.magic = 0;
+    hdr.owner = null;
+    hdr.span = null;
+    raw_free(h.backing, span);
+}
+
+#local heap_alloc :: (h: &Heap, size: u32, align: u32) -> rawptr {
+    if size == 0 do return null;
+    if align == 0 do align = 16;
+
+    class := pick_class(size, align);
+    if class >= 0 do return alloc_small(h, cast(u32) class);
+    return alloc_large(h, size, align);
+}
+
+// Small page, or large header, for `ptr`. A manually freed GC object is
+// identified by the link stored just before the user pointer, so that
+// address is tried when `ptr` itself is not a block.
+#local classify :: (h: &Heap, ptr: rawptr) -> (page: &Page, index: u32, hdr: &LargeHeader, ok: bool) {
+    page, index, ok = locate_small(h, ptr);
+    if ok do return page, index, null, true;
+
+    hdr = locate_large(h, ptr);
+    if hdr != null do return null, 0, hdr, true;
+    return null, 0, null, false;
+}
+
+#local resolve :: (h: &Heap, ptr: rawptr) -> (page: &Page, index: u32, hdr: &LargeHeader, user: rawptr) {
+    ok: bool;
+    page, index, hdr, ok = classify(h, ptr);
+    if ok {
+        user = ptr;
+        return;
+    }
+
+    adjusted := adjust_gc(ptr);
+    if adjusted != ptr {
+        page, index, hdr, ok = classify(h, adjusted);
+        if ok {
+            user = adjusted;
+            return;
+        }
+    }
+
+    page = null;
+    index = 0;
+    hdr = null;
+    user = null;
+    return;
+}
+
+#local heap_free :: (h: &Heap, ptr: rawptr) {
+    if ptr == null {
+        #if Debug {
+            assert(false, "Trying to free a null pointer.");
+        }
+        return;
+    }
+
+    page, index, hdr, user := resolve(h, ptr);
+    if page != null {
+        free_small(h, page, user, index);
+        return;
+    }
+    if hdr != null {
+        free_large(h, hdr);
+        return;
+    }
+
+    #if Debug {
+        reject("INVALID FREE");
+    }
+}
+
+#local move_block :: (h: &Heap, ptr: rawptr, old_bytes: u32, new_size: u32, align: u32) -> rawptr {
+    fresh := heap_alloc(h, new_size, align);
+    if fresh == null do return null;
+
+    n := old_bytes;
+    if n > new_size do n = new_size;
+    if n > 0 do memory.copy(fresh, ptr, cast(i32) n);
+    heap_free(h, ptr);
+    return fresh;
+}
+
+#local resize_large :: (h: &Heap, ptr: rawptr, hdr: &LargeHeader, new_size: u32, align: u32) -> rawptr {
+    if (cast(u32) ptr) % align != 0 {
+        return move_block(h, ptr, hdr.user_size, new_size, align);
+    }
+    if new_size <= hdr.user_size do return ptr;
+
+    offset := (cast(u32) ptr) - (cast(u32) hdr.span);
+    new_total, ok := add_u32(offset, new_size);
+    if ok {
+        // `ptr` already has the caller's alignment. The span itself was
+        // allocated at least 16 bytes aligned, which is all the backing
+        // allocator needs in order to grow it.
+        old_user := hdr.user_size;
+        grown := raw_resize(h.backing, hdr.span, new_total, LARGE_HEADER_SIZE);
+        if grown != null {
+            new_user := (cast(u32) grown) + offset;
+            nh := cast(&LargeHeader) (new_user - LARGE_HEADER_SIZE);
+            nh.magic = LARGE_MAGIC;
+            nh.user_size = new_size;
+            nh.span = grown;
+            nh.owner = h;
+            if new_size > old_user {
+                memory.set(cast(rawptr) (new_user + old_user), 0, cast(i32) (new_size - old_user));
+            }
+            return cast(rawptr) new_user;
+        }
+    }
+
+    return move_block(h, ptr, hdr.user_size, new_size, align);
+}
+
+#local heap_resize :: (h: &Heap, ptr: rawptr, size: u32, align: u32) -> rawptr {
+    if ptr == null do return heap_alloc(h, size, align);
+    if align == 0 do align = 16;
+    if size == 0 do return ptr;
+
+    page, _, hdr, user := resolve(h, ptr);
+    if page != null {
+        if size <= page.block_size && (cast(u32) user) % align == 0 do return user;
+        return move_block(h, user, page.block_size, size, align);
+    }
+    if hdr != null do return resize_large(h, user, hdr, size, align);
+    return null;
+}
+
+#local count_free_slots :: (h: &Heap) -> u32 {
+    total: u32 = 0;
+
+    for i in 0 .. CLASS_COUNT {
+        page := h.partial[i];
+        while page != null {
+            add := page.free_count * page.block_size;
+            if add != 0 && total <= ~cast(u32) 0 - add do total += add;
+            page = page.next;
+        }
+
+        empty := h.empty[i];
+        if empty != null {
+            add := empty.free_count * empty.block_size;
+            if add != 0 && total <= ~cast(u32) 0 - add do total += add;
+        }
+    }
+
+    return total;
+}
+
+#local heap_alloc_proc :: (data: rawptr, aa: AllocationAction, size: u32, align: u32, oldptr: rawptr) -> rawptr {
+    h := cast(&Heap) data;
+    if !classes_ready do ensure_classes();
 
     #if runtime.Multi_Threading_Enabled {
-        sync.mutex_init(&heap_mutex);
+        sync.scoped_mutex(&h.mutex);
     }
+
+    switch aa {
+        case .Alloc  do return heap_alloc(h, size, align);
+        case .Free   do heap_free(h, oldptr);
+        case .Resize do return heap_resize(h, oldptr, size, align);
+    }
+    return null;
 }
 
-get_watermark  :: () => cast(u32) heap_state.next_alloc;
-get_freed_size :: () => {
-    total := 0;
-    block := heap_state.free_list;
-    while block != null {
-        total += block.size;
-        block = block.next;
+/// Builds a heap that takes pages and large spans from `backing`.
+Heap.make :: (backing: Allocator) -> Heap {
+    h: Heap;
+    Heap.init(&h, backing);
+    return h;
+}
+
+/// Prepares `h` without allocating. Safe to call on uninitialized storage.
+Heap.init :: (h: &Heap, backing: Allocator) {
+    memory.set(cast(rawptr) h, 0, cast(i32) sizeof Heap);
+    h.backing = backing;
+
+    #if runtime.Multi_Threading_Enabled {
+        sync.mutex_init(&h.mutex);
     }
-    return total;
+
+    ensure_classes();
+}
+
+#match core.alloc.as_allocator Heap.as_allocator
+Heap.as_allocator :: (h: &Heap) -> Allocator {
+    return .{ data = h, func = heap_alloc_proc };
+}
+
+// The size-class heap above does not refer to sbrk. These three procedures
+// are the global heap: they install it on sbrk and report that allocator.
+use core.alloc.sbrk
+
+/// Installs `alloc.heap_allocator` on top of the sbrk allocator.
+init :: () {
+    Heap.init(&heap_state, sbrk.allocator());
+
+    use core.alloc { heap_allocator };
+    heap_allocator.data = &heap_state;
+    heap_allocator.func = heap_alloc_proc;
+}
+
+/// Break address of the global sbrk allocator.
+get_watermark :: () -> u32 {
+    return sbrk.break_address();
+}
+
+/// Free bytes in the global heap's size-class lists, plus bytes on the sbrk free list.
+get_freed_size :: () -> u32 {
+    #if runtime.Multi_Threading_Enabled {
+        sync.scoped_mutex(&heap_state.mutex);
+    }
+
+    slots := count_free_slots(&heap_state);
+    tail := sbrk.freed_bytes();
+    if slots > ~cast(u32) 0 - tail do return ~cast(u32) 0;
+    return slots + tail;
 }
 
 // See the comment in onyx_library.h as to why these don't exist anymore.
@@ -69,313 +616,3 @@ get_freed_size :: () => {
 //     #export "__heap_resize" heap_resize
 //     #export "__heap_free"   heap_free
 // }
-
-#local {
-    use core.intrinsics.wasm {
-        memory_size, memory_grow,
-        memory_copy, memory_fill,
-        memory_equal,
-    }
-
-    use core {memory, math}
-
-    uintptr :: #type u32
-
-    // The global heap state
-    heap_state : struct {
-        free_list       : &heap_freed_block;
-        next_alloc      : rawptr;
-        remaining_space : u32;
-    }
-
-    HEAP_BLOCK_SIZE :: 4 * sizeof rawptr
-
-    heap_block :: struct {
-        size         : u32;
-        magic_number : u32;
-    }
-
-    heap_freed_block :: struct #size HEAP_BLOCK_SIZE {
-        use base: heap_block;
-        next : &heap_freed_block;
-        prev : &heap_freed_block;
-    }
-
-    heap_allocated_block :: struct #size HEAP_BLOCK_SIZE  {
-        use base: heap_block;
-    }
-
-    Allocated_Flag           :: 0x1
-    Free_Block_Magic_Number  :: 0xdeadbeef
-    Alloc_Block_Magic_Number :: 0xbabecafe
-    Block_Split_Size         :: 256
-
-    // FIX: This does not respect the choice of alignment
-    heap_alloc :: (size_: u32, align: u32) -> rawptr {
-        if size_ == 0 do return null;
-
-        #if runtime.Multi_Threading_Enabled do sync.scoped_mutex(&heap_mutex);
-
-        size := size_ + sizeof heap_allocated_block;
-        size = math.max(size, sizeof heap_freed_block);
-        memory.align(~~&size, ~~align);
-
-        prev := &heap_state.free_list;
-        hb := heap_state.free_list;
-
-        best_extra := 0xffffffff;
-        best: typeof hb = null;
-        best_prev: typeof prev = null;
-
-        while hb != null {
-            if hb.size >= size {
-                extra := hb.size - size;
-                if extra < best_extra {
-                    best = hb;
-                    best_prev = prev;
-                    best_extra = extra;
-                }
-            }
-
-            prev = &hb.next;
-            hb = hb.next;
-        }
-
-        if best != null {
-            #if Debug {
-                assert(best.size & Allocated_Flag == 0, "Allocated block in free list.");
-                assert(best.magic_number == Free_Block_Magic_Number, "Malformed free block in free list.");
-            }
-
-            if best.size - size >= Block_Split_Size {
-                new_block := cast(&heap_freed_block) (cast(uintptr) best + size);
-                new_block.size = best.size - size;
-                new_block.next = best.next;
-                new_block.prev = best.prev;
-                new_block.magic_number = Free_Block_Magic_Number;
-                best.size = size;
-
-                if best.next != null do best.next.prev = new_block;
-                *best_prev = new_block;
-
-            } else {
-                if best.next != null do best.next.prev = best.prev;
-                *best_prev = best.next;
-            }
-
-            best.next = null;
-            best.prev = null;
-            best.magic_number = 0;
-            best.size |= Allocated_Flag;
-            best.magic_number = Alloc_Block_Magic_Number;
-            return cast(rawptr) (cast(uintptr) best + sizeof heap_allocated_block);
-        }
-
-        if size < heap_state.remaining_space {
-            ret := cast(&heap_allocated_block) heap_state.next_alloc;
-            ret.size = size;
-            ret.size |= Allocated_Flag;
-            ret.magic_number = Alloc_Block_Magic_Number;
-
-            heap_state.next_alloc = cast(rawptr) (cast(uintptr) heap_state.next_alloc + size);
-            heap_state.remaining_space -= size;
-
-            return cast(rawptr) (cast(uintptr) ret + sizeof heap_allocated_block);
-        }
-
-        new_pages := ((size - heap_state.remaining_space) >> 16) + 1;
-        if memory_grow(new_pages) == -1 {
-            // out of memory
-            return null;
-        }
-        heap_state.remaining_space += new_pages << 16;
-
-        ret := cast(&heap_allocated_block) heap_state.next_alloc;
-        ret.size = size;
-        ret.size |= Allocated_Flag;
-        ret.magic_number = Alloc_Block_Magic_Number;
-
-        heap_state.next_alloc = cast(rawptr) (cast(uintptr) heap_state.next_alloc + size);
-        heap_state.remaining_space -= size;
-
-        return cast(rawptr) (cast(uintptr) ret + sizeof heap_allocated_block);
-    }
-
-    heap_free :: (ptr: rawptr) {
-        #if Debug do assert(ptr != null, "Trying to free a null pointer.");
-
-        hb_ptr := cast(&heap_freed_block) (cast(uintptr) ptr - sizeof heap_allocated_block);
-
-        //
-        // If this block was originally allocated from the GC space,
-        // and then marked an "manually managed", we can free the block
-        // as normal here, but we have to go back some more bytes.
-        if hb_ptr.magic_number == core.alloc.gc.GC_Manually_Free_Magic_Number  {
-            hb_ptr = ~~(cast(uintptr) (cast([&] core.alloc.gc.GCLink, ptr) - 1) - sizeof heap_allocated_block);
-        }
-
-        #if runtime.Multi_Threading_Enabled do sync.scoped_mutex(&heap_mutex);
-
-        #if Debug {
-            // RELOCATE
-            trace :: macro () {
-                #if Enable_Stack_Trace {
-                    trace := runtime.info.get_stack_trace();
-                    for trace {
-                        log(.Error, "Core", core.tprintf("in {} ({}:{})", it.info.func_name, it.info.file, it.current_line));
-                    }
-                }
-            }
-
-            if cast(uintptr) hb_ptr < cast(uintptr) __heap_start {
-                log(.Error, "Core", "FREEING STATIC DATA");
-                trace();
-                return;
-            }
-
-            if hb_ptr.size & Allocated_Flag != Allocated_Flag {
-                log(.Error, "Core", "INVALID DOUBLE FREE");
-                trace();
-                return;
-            }
-
-            if hb_ptr.magic_number != Alloc_Block_Magic_Number {
-                log(.Error, "Core", "FREEING INVALID BLOCK");
-                trace();
-                return;
-            }
-
-        } else {
-            //
-            // If not in debug mode, still catch the wierd cases and prevent them from breaking
-            // the free list, as this will certainly cause terrible bugs that take hours to fix.
-            //
-
-            if cast(uintptr) hb_ptr < cast(uintptr) __heap_start {
-                return;
-            }
-
-            if hb_ptr.size & Allocated_Flag != Allocated_Flag {
-                return;
-            }
-
-            if hb_ptr.magic_number != Alloc_Block_Magic_Number {
-                return;
-            }
-        }
-
-        hb_ptr.size &= ~Allocated_Flag;
-        orig_size := hb_ptr.size - sizeof heap_allocated_block;
-
-        #if Debug && Clear_Freed_Memory {
-            memory_fill(ptr, ~~0xcc, orig_size);
-        }
-
-        if cast(uintptr) hb_ptr + hb_ptr.size < cast(uintptr) heap_state.next_alloc {
-            next_block := cast(&heap_freed_block) (cast(uintptr) hb_ptr + hb_ptr.size);
-
-            if next_block.size & Allocated_Flag == 0 && next_block.magic_number == Free_Block_Magic_Number {
-                hb_ptr.size += next_block.size;
-
-                if next_block.next != null do next_block.next.prev = next_block.prev;
-                if next_block.prev != null do next_block.prev.next = next_block.next;
-                else                       do heap_state.free_list = next_block.next;
-
-                next_block.next = null;
-                next_block.prev = null;
-            }
-        }
-
-        // This is an awful way to do this, BUT it works for now.
-        // This looks for the block before the block being freed in order
-        // to merge them into one large continuous block. This should just
-        // be able to peek behind the block being freed and see if it is
-        // another freed block, but in order to do that, a footer needs to
-        // be placed every freed block. This sounds like too much work right
-        // now as it will envitably require hours of debugging one incorrect
-        // statement.                               - brendanfh 2022/01/16
-        {
-            walker := heap_state.free_list;
-            while walker != null {
-                after_block := cast(&heap_freed_block) (cast(uintptr) walker + walker.size);
-                if after_block == hb_ptr {
-                    hb_ptr.next = null;
-                    hb_ptr.prev = null;
-
-                    walker.size += hb_ptr.size;
-                    return;
-                }
-                walker = walker.next;
-            }
-        }
-
-        hb_ptr.magic_number = Free_Block_Magic_Number;
-        hb_ptr.prev = null;
-        hb_ptr.next = heap_state.free_list;
-
-        if heap_state.free_list != null do heap_state.free_list.prev = hb_ptr;
-        heap_state.free_list = hb_ptr;
-    }
-
-    heap_resize :: (ptr: rawptr, new_size_: u32, align: u32) -> rawptr {
-        if ptr == null do return heap_alloc(new_size_, align);
-
-        #if runtime.Multi_Threading_Enabled do sync.scoped_mutex(&heap_mutex);
-
-        new_size := new_size_ + sizeof heap_allocated_block;
-        new_size = math.max(new_size, sizeof heap_freed_block);
-        new_size = ~~memory.align(cast(u64) new_size, ~~align);
-
-        hb_ptr := cast(&heap_allocated_block) (cast(uintptr) ptr - sizeof heap_allocated_block);
-        #if Debug do assert(hb_ptr.size & Allocated_Flag == Allocated_Flag, "Corrupted heap on resize.");
-        hb_ptr.size &= ~Allocated_Flag;
-
-        old_size := hb_ptr.size;
-
-        // If there is already enough space in the current allocated block,
-        // just return the block that already exists and has the memory in it.
-        if old_size >= new_size {
-            hb_ptr.size |= Allocated_Flag;
-            return ptr;
-        }
-
-        // If we are at the end of the allocation space, just extend it
-        if cast(uintptr) hb_ptr + hb_ptr.size >= cast(uintptr) heap_state.next_alloc {
-            needed_size := cast(u32) memory.align(cast(u64) (new_size - old_size), 16);
-
-            if needed_size >= heap_state.remaining_space {
-                new_pages := ((needed_size - heap_state.remaining_space) >> 16) + 1;
-                if memory_grow(new_pages) == -1 {
-                    // out of memory
-                    return null;
-                }
-                heap_state.remaining_space += new_pages << 16;
-            }
-
-            hb_ptr.size = new_size;
-            hb_ptr.size |= Allocated_Flag;
-            hb_ptr.magic_number = Alloc_Block_Magic_Number;
-            heap_state.next_alloc = cast(rawptr) (cast(uintptr) heap_state.next_alloc + needed_size);
-            heap_state.remaining_space -= needed_size;
-            return ptr;
-        }
-
-        hb_ptr.size |= Allocated_Flag;
-        new_ptr := heap_alloc(new_size_, align);
-        #if runtime.Multi_Threading_Enabled do sync.mutex_lock(&heap_mutex);
-
-        memory_copy(new_ptr, ptr, old_size - sizeof heap_allocated_block);
-        heap_free(ptr);
-        return new_ptr;
-    }
-
-    heap_alloc_proc :: (data: rawptr, aa: AllocationAction, size: u32, align: u32, oldptr: rawptr) -> rawptr {
-        switch aa {
-            case .Alloc  do return heap_alloc(size, align);
-            case .Resize do return heap_resize(oldptr, size, align);
-            case .Free   do heap_free(oldptr);
-        }
-
-        return null;
-    }
-}

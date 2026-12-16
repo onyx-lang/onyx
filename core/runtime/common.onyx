@@ -80,6 +80,7 @@ __assert_handler :: (msg: str, site: CallSite) {
 __runtime_initialize :: () {
     __initialize_data_segments();
 
+    alloc.sbrk.init();
     alloc.heap.init();
     __thread_initialize();
 

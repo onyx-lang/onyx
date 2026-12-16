@@ -3,6 +3,7 @@ package core.alloc
 #load "./arena"
 #load "./atomic"
 #load "./fixed"
+#load "./sbrk"
 #load "./heap"
 #load "./ring"
 #load "./pool"

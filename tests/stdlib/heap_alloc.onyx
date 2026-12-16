@@ -1,0 +1,164 @@
+use core {*}
+use core.alloc.heap { heap_pkg :: package, get_watermark, get_freed_size }
+use core.alloc.gc
+use core.intrinsics.wasm { memory_size }
+
+check_align :: (p: rawptr, alignment: u32, what: str) {
+    assert(p != null, what);
+    assert((cast(u32) p) % alignment == 0, what);
+}
+
+write_prefix :: (p: rawptr, n: u32, byte: u8) {
+    memory.set(p, byte, cast(i32) n);
+}
+
+prefix_is :: (p: rawptr, n: u32, byte: u8, what: str) {
+    bytes := cast([&] u8) p;
+    for i in 0 .. n {
+        assert(bytes[i] == byte, what);
+    }
+}
+
+Counter :: struct {
+    inner: Allocator;
+    allocs: u32;
+    frees: u32;
+}
+
+counter_proc :: (data: rawptr, aa: AllocationAction, size: u32, align: u32, oldptr: rawptr) -> rawptr {
+    c := cast(&Counter) data;
+    if aa == .Alloc do c.allocs += 1;
+    if aa == .Free  do c.frees += 1;
+    return c.inner.func(c.inner.data, aa, size, align, oldptr);
+}
+
+main :: () {
+    a := context.allocator;
+
+    before := get_watermark();
+    big := raw_alloc(a, 1 << 20);
+    check_align(big, 16, "1mb");
+    write_prefix(big, 64, 0xAB);
+    prefix_is(big, 64, 0xAB, "1mb bytes");
+    *cast(&u8) ((cast([&] u8) big) + ((1 << 20) - 1)) = 7;
+    after := get_watermark();
+    assert(after > before, "watermark grew");
+    raw_free(a, big);
+    rewound := get_watermark();
+    assert(rewound < after, "watermark rewound");
+
+    sizes := u32.[1, 15, 16, 17, 31, 32, 48, 127, 128, 129, 1024, 4096, 16384, 16385, 65536];
+    ptrs: [15] rawptr;
+    for i in 0 .. sizes.count {
+        ptrs[i] = raw_alloc(a, sizes[i]);
+        assert(ptrs[i] != null, "size alloc");
+        assert((cast(u32) ptrs[i]) % 16 == 0, "default align");
+        write_prefix(ptrs[i], 1, 0x11);
+    }
+    for i in 0 .. sizes.count {
+        prefix_is(ptrs[i], 1, 0x11, "size byte");
+    }
+    for i in 0 .. sizes.count {
+        raw_free(a, ptrs[sizes.count - 1 - i]);
+    }
+
+    p16 := raw_alloc(a, 8, 16);
+    p256 := raw_alloc(a, 8, 256);
+    p4096 := raw_alloc(a, 8, 4096);
+    check_align(p16, 16, "align 16");
+    check_align(p256, 256, "align 256");
+    check_align(p4096, 4096, "align 4096");
+    raw_free(a, p16);
+    raw_free(a, p256);
+    raw_free(a, p4096);
+
+    same := raw_alloc(a, 17);
+    write_prefix(same, 4, 0x5A);
+    resized := raw_resize(a, same, 32);
+    assert(resized == same, "same class resize");
+    prefix_is(resized, 4, 0x5A, "same class bytes");
+
+    grown := raw_resize(a, resized, 200);
+    assert(grown != null && grown != resized, "cross class resize");
+    prefix_is(grown, 4, 0x5A, "cross class bytes");
+    raw_free(a, grown);
+
+    from_null := raw_resize(a, null, 24);
+    assert(from_null != null, "resize null");
+    held := raw_resize(a, from_null, 0);
+    assert(held == from_null, "resize zero");
+    raw_free(a, held);
+    assert(raw_alloc(a, 0) == null, "alloc zero");
+    raw_free(a, null);
+
+    wave: [128] rawptr;
+    for i in 0 .. 128 {
+        wave[i] = raw_alloc(a, 24);
+        assert(wave[i] != null, "wave");
+        *cast(&u32) wave[i] = i;
+    }
+    mark := memory_size();
+    for i in 0 .. 128 {
+        if i % 2 == 0 do raw_free(a, wave[i]);
+    }
+    for i in 0 .. 128 {
+        if i % 2 == 0 {
+            wave[i] = raw_alloc(a, 24);
+            assert(wave[i] != null, "wave reuse");
+            *cast(&u32) wave[i] = i;
+        }
+    }
+    assert(memory_size() == mark, "reuse did not grow");
+    for i in 0 .. 128 {
+        assert(*cast(&u32) wave[i] == i, "wave value");
+        raw_free(a, wave[i]);
+    }
+
+    left := raw_alloc(a, 100000);
+    right := raw_alloc(a, 100000);
+    assert(left != null && right != null, "large pair");
+    raw_free(a, left);
+    raw_free(a, right);
+    pages := memory_size();
+    again := raw_alloc(a, 100000);
+    assert(again != null, "large reuse");
+    assert(memory_size() == pages, "sbrk reused spans");
+    raw_free(a, again);
+
+    g: gc.GCState = gc.GCState.make();
+    ga := g->as_allocator();
+    gp := raw_alloc(ga, 32);
+    assert(gp != null, "gc alloc");
+    *cast(&u32) gp = 99;
+    assert(gc.untrack(gp), "untrack");
+    held_by_gc := get_freed_size();
+    raw_free(a, gp);
+    assert(get_freed_size() > held_by_gc, "gc block returned");
+    g->clear();
+    replacement := raw_alloc(a, 32);
+    assert(replacement != null, "after gc free");
+    *cast(&u32) replacement = 5;
+    assert(*cast(&u32) replacement == 5, "after gc write");
+    raw_free(a, replacement);
+
+    counter: Counter;
+    counter.inner = a;
+    backing := Allocator.{ data = &counter, func = counter_proc };
+    inner := heap_pkg.Heap.make(backing);
+    ia := inner->as_allocator();
+    many := make([] rawptr, 5000);
+    defer delete(&many);
+    for i in 0 .. many.count {
+        many[i] = raw_alloc(ia, 16);
+        assert(many[i] != null, "nested alloc");
+        *cast(&u32) many[i] = 0xABC0 + (i & 0xF);
+    }
+    assert(counter.allocs >= 2, "nested pages");
+    for i in 0 .. many.count {
+        assert(*cast(&u32) many[i] == 0xABC0 + (i & 0xF), "nested value");
+        raw_free(ia, many[i]);
+    }
+    assert(counter.frees >= 1, "empty page returned");
+
+    println("ok");
+}

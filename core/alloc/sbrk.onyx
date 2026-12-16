@@ -1,0 +1,608 @@
+/// Page allocator over WASM linear memory.
+///
+/// `sbrk` owns the break: it hands out whole 64KB spans, grows the module
+/// with `memory.grow` when its own range runs out, and keeps an
+/// address-ordered free list so adjacent spans can be merged and reused.
+/// `memory.grow` returns the first page just acquired. When that page is
+/// not the current limit, another allocator owns the gap and sbrk skips it.
+/// WASM cannot shrink, so rewinding the break only reclaims the top of
+/// sbrk's own range. The bytes of a live span belong entirely to the caller;
+/// sizes live in a side table outside those spans.
+package core.alloc.sbrk
+
+use runtime
+use core
+use core.intrinsics.wasm { memory_size, memory_grow }
+
+#if runtime.Multi_Threading_Enabled {
+    use core {sync}
+
+    sbrk_mutex: sync.Mutex
+}
+
+PAGE_SHIFT :: 16
+PAGE_SIZE  :: 1 << PAGE_SHIFT
+
+#local LiveSpan :: struct {
+    next: &LiveSpan;
+    base: rawptr;
+    user: rawptr;
+    page_count: u32;
+}
+
+#local FreeSpan :: struct {
+    next: &FreeSpan;
+    page_count: u32;
+}
+
+#local State :: struct {
+    brk: u32;
+    limit: u32;
+    free_list: &FreeSpan;
+    live: &LiveSpan;
+    meta_free: &LiveSpan;
+    meta_bump: u32;
+    meta_end: u32;
+    ready: bool;
+}
+
+#local sbrk_state: State;
+
+#local META_SIZE :: 16
+
+#local span_bytes :: (pages: u32) -> u32 {
+    if pages >= 65536 do return 0;
+    return pages << PAGE_SHIFT;
+}
+
+#local align_up :: (value: u32, alignment: u32) -> (u32, bool) {
+    if alignment <= 1 do return value, true;
+
+    rem := value % alignment;
+    if rem == 0 do return value, true;
+
+    room := alignment - rem;
+    if value > ~cast(u32) 0 - room do return 0, false;
+    return value + room, true;
+}
+
+/// Rounds a request up to a power of two. `0` means the request cannot be represented.
+#local pow2_align :: (alignment: u32) -> u32 {
+    if alignment <= 1 do return 1;
+
+    result: u32 = 1;
+    while result < alignment {
+        if result > 0x80000000 do return 0;
+        result *= 2;
+    }
+    return result;
+}
+
+#local round_pages :: (size: u32) -> u32 {
+    if size == 0 do return 0;
+    if size > ~cast(u32) 0 - (PAGE_SIZE - 1) do return 0;
+    return (size + PAGE_SIZE - 1) >> PAGE_SHIFT;
+}
+
+#local Claim :: enum {
+    Failed     :: 0
+    Contiguous :: 1
+    Jumped     :: 2
+}
+
+#local recycle_meta :: (m: &LiveSpan) {
+    m.next = sbrk_state.meta_free;
+    m.base = null;
+    m.user = null;
+    m.page_count = 0;
+    sbrk_state.meta_free = m;
+}
+
+#local take_meta :: () -> &LiveSpan {
+    if sbrk_state.meta_free != null {
+        m := sbrk_state.meta_free;
+        sbrk_state.meta_free = m.next;
+        m.next = null;
+        return m;
+    }
+
+    bump, ok := align_up(sbrk_state.meta_bump, META_SIZE);
+    if ok && bump >= sbrk_state.meta_bump && bump <= ~cast(u32) 0 - META_SIZE {
+        end := bump + META_SIZE;
+        if end <= sbrk_state.meta_end {
+            sbrk_state.meta_bump = end;
+            return cast(&LiveSpan) bump;
+        }
+    }
+
+    page_end := sbrk_state.brk + PAGE_SIZE;
+    if page_end < sbrk_state.brk do return null;
+    if commit_end(page_end) == Claim.Failed do return null;
+
+    // After a jump, `brk` is the page `memory.grow` just returned.
+    // The precomputed `page_end` would pull the break back into the old tail.
+    page := sbrk_state.brk;
+    next := page + PAGE_SIZE;
+    if next < page || next > sbrk_state.limit do return null;
+
+    sbrk_state.brk = next;
+    sbrk_state.meta_bump = page + META_SIZE;
+    sbrk_state.meta_end = next;
+    return cast(&LiveSpan) page;
+}
+
+/// Inserts a span and merges it with free neighbors. A span that ends at the
+/// break is dropped and the break moves back over it.
+#local insert_free :: (base: u32, pages: u32) {
+    if pages == 0 do return;
+    if span_bytes(pages) == 0 do return;
+
+    prev: &FreeSpan = null;
+    prev_link := &sbrk_state.free_list;
+    span := sbrk_state.free_list;
+    while span != null && (cast(u32) span) < base {
+        prev = span;
+        prev_link = &span.next;
+        span = span.next;
+    }
+
+    node := cast(&FreeSpan) base;
+    node.page_count = pages;
+    node.next = span;
+
+    end := base + span_bytes(node.page_count);
+    if span != null && end == cast(u32) span {
+        node.page_count += span.page_count;
+        node.next = span.next;
+    }
+
+    result := node;
+    if prev != null {
+        prev_bytes := span_bytes(prev.page_count);
+        prev_end := (cast(u32) prev) + prev_bytes;
+        if prev_bytes != 0 && prev_end == base {
+            prev.page_count += node.page_count;
+            prev.next = node.next;
+            result = prev;
+        } else {
+            *prev_link = node;
+        }
+    } else {
+        *prev_link = node;
+    }
+
+    result_base := cast(u32) result;
+    result_bytes := span_bytes(result.page_count);
+    if result_bytes == 0 do return;
+
+    result_end := result_base + result_bytes;
+    if result_end != sbrk_state.brk do return;
+
+    link := &sbrk_state.free_list;
+    walker := sbrk_state.free_list;
+    while walker != null {
+        if walker == result {
+            *link = walker.next;
+            break;
+        }
+        link = &walker.next;
+        walker = walker.next;
+    }
+    sbrk_state.brk = result_base;
+}
+
+/// Pages past `limit` required to reach `end`. `0` when `end` is already inside.
+#local pages_past :: (end: u32) -> u32 {
+    if end <= sbrk_state.limit do return 0;
+
+    need := end - sbrk_state.limit;
+    pages := (need + PAGE_SIZE - 1) >> PAGE_SHIFT;
+    if pages == 0 do return 1;
+    return pages;
+}
+
+/// `memory.grow` returns the first page just acquired. That range is the only
+/// memory this call owns. A base past `limit` belongs to another allocator;
+/// the old tail is parked on the free list and the break moves to the new pages.
+#local claim_pages :: (pages: u32) -> Claim {
+    if pages == 0 do return Claim.Contiguous;
+
+    prev := memory_grow(pages);
+    if prev < 0 do return Claim.Failed;
+
+    // A page index at or past 65536 is not a 32-bit byte address.
+    if prev >= 65536 {
+        sbrk_state.limit = ~cast(u32) 0;
+        return Claim.Contiguous;
+    }
+
+    base := (cast(u32) prev) << PAGE_SHIFT;
+    total := cast(u32) prev + pages;
+    end: u32;
+    if total < cast(u32) prev || total >= 65536 {
+        end = ~cast(u32) 0;
+    } else {
+        end = total << PAGE_SHIFT;
+    }
+
+    old_limit := sbrk_state.limit;
+    if base == old_limit {
+        sbrk_state.limit = end;
+        return Claim.Contiguous;
+    }
+
+    old_brk := sbrk_state.brk;
+    sbrk_state.brk = base;
+    sbrk_state.limit = end;
+    if old_brk < old_limit && (old_brk % PAGE_SIZE) == 0 {
+        tail_pages := (old_limit - old_brk) >> PAGE_SHIFT;
+        if tail_pages > 0 do insert_free(old_brk, tail_pages);
+    }
+    return Claim.Jumped;
+}
+
+/// Grows so `end` is inside `[brk, limit)`, or reports that the grow landed elsewhere.
+#local commit_end :: (end: u32) -> Claim {
+    return claim_pages(pages_past(end));
+}
+
+/// Reserves `need` pages that begin exactly at `at`, either by extending the
+/// break or by taking them from a free span that starts there.
+#local extend_at :: (at: u32, need: u32) -> bool {
+    if need == 0 do return true;
+
+    need_bytes := span_bytes(need);
+    if need_bytes == 0 do return false;
+    if at > ~cast(u32) 0 - need_bytes do return false;
+    end_need := at + need_bytes;
+
+    if at == sbrk_state.brk {
+        claim := commit_end(end_need);
+        if claim == Claim.Failed do return false;
+        // The new pages are not adjacent, so this span cannot grow in place.
+        if claim == Claim.Jumped do return false;
+        sbrk_state.brk = end_need;
+        return true;
+    }
+    if at > sbrk_state.brk do return false;
+
+    prev_link := &sbrk_state.free_list;
+    span := sbrk_state.free_list;
+    while span != null && (cast(u32) span) < at {
+        prev_link = &span.next;
+        span = span.next;
+    }
+    if span == null || (cast(u32) span) != at do return false;
+
+    if span.page_count >= need {
+        if span.page_count == need {
+            *prev_link = span.next;
+            return true;
+        }
+
+        rest := span.page_count - need;
+        next := span.next;
+        new_base := at + need_bytes;
+        node := cast(&FreeSpan) new_base;
+        node.page_count = rest;
+        node.next = next;
+        *prev_link = node;
+        return true;
+    }
+
+    have_bytes := span_bytes(span.page_count);
+    if have_bytes == 0 do return false;
+    span_end := at + have_bytes;
+    if span_end != sbrk_state.brk do return false;
+
+    have := span.page_count;
+    next := span.next;
+    *prev_link = next;
+    saved_brk := sbrk_state.brk;
+    sbrk_state.brk = at;
+
+    claim := commit_end(end_need);
+    if claim == Claim.Failed {
+        sbrk_state.brk = saved_brk;
+        restored := cast(&FreeSpan) at;
+        restored.page_count = have;
+        restored.next = *prev_link;
+        *prev_link = restored;
+        return false;
+    }
+    // A jump already parked `[at, old limit)` and moved the break. Rolling
+    // back would put the break on top of that span.
+    if claim == Claim.Jumped do return false;
+
+    sbrk_state.brk = end_need;
+    return true;
+}
+
+#local place_in_span :: (span_base: u32, span_pages: u32, payload_pages: u32, alignment: u32) -> (u32, bool) {
+    span_size := span_bytes(span_pages);
+    payload_size := span_bytes(payload_pages);
+    if span_size == 0 || payload_size == 0 do return 0, false;
+    if span_base > ~cast(u32) 0 - span_size do return 0, false;
+
+    span_end := span_base + span_size;
+    aligned, ok := align_up(span_base, alignment);
+    if !ok || aligned < span_base || aligned > span_end do return 0, false;
+    if span_end - aligned < payload_size do return 0, false;
+    return aligned, true;
+}
+
+#local remember :: (meta: &LiveSpan, base: u32, pages: u32) {
+    meta.base = cast(rawptr) base;
+    meta.user = cast(rawptr) base;
+    meta.page_count = pages;
+    meta.next = sbrk_state.live;
+    sbrk_state.live = meta;
+}
+
+#local alloc_from_free :: (meta: &LiveSpan, payload_pages: u32, alignment: u32) -> bool {
+    prev_link := &sbrk_state.free_list;
+    span := sbrk_state.free_list;
+
+    while span != null {
+        span_base := cast(u32) span;
+        aligned, ok := place_in_span(span_base, span.page_count, payload_pages, alignment);
+        if ok {
+            payload_size := span_bytes(payload_pages);
+            span_size := span_bytes(span.page_count);
+            span_end := span_base + span_size;
+            prefix_pages := (aligned - span_base) >> PAGE_SHIFT;
+            suffix_base := aligned + payload_size;
+            suffix_pages := (span_end - suffix_base) >> PAGE_SHIFT;
+
+            *prev_link = span.next;
+            if prefix_pages > 0 do insert_free(span_base, prefix_pages);
+            if suffix_pages > 0 do insert_free(suffix_base, suffix_pages);
+            remember(meta, aligned, payload_pages);
+            return true;
+        }
+
+        prev_link = &span.next;
+        span = span.next;
+    }
+
+    return false;
+}
+
+#local take_break :: (meta: &LiveSpan, payload_pages: u32, alignment: u32) -> bool {
+    payload_size := span_bytes(payload_pages);
+    if payload_size == 0 do return false;
+
+    aligned, ok := align_up(sbrk_state.brk, alignment);
+    if !ok do return false;
+    if aligned > ~cast(u32) 0 - payload_size do return false;
+
+    final_end := aligned + payload_size;
+    if final_end > sbrk_state.limit do return false;
+
+    if aligned > sbrk_state.brk {
+        gap_pages := (aligned - sbrk_state.brk) >> PAGE_SHIFT;
+        gap_base := sbrk_state.brk;
+        // Publish the gap before the break advances, so a failure to represent
+        // it cannot hide pages above the new break.
+        sbrk_state.brk = final_end;
+        if gap_pages > 0 do insert_free(gap_base, gap_pages);
+    } else {
+        sbrk_state.brk = final_end;
+    }
+
+    remember(meta, aligned, payload_pages);
+    return true;
+}
+
+#local alloc_from_break :: (meta: &LiveSpan, payload_pages: u32, alignment: u32) -> bool {
+    payload_size := span_bytes(payload_pages);
+    if payload_size == 0 do return false;
+
+    // The first grow asks only for the overflow past `limit`. If that lands
+    // past another allocator, the second grow asks for the whole payload, so
+    // the returned range fits even when it is not contiguous.
+    attempt: u32 = 0;
+    while attempt < 2 {
+        aligned, ok := align_up(sbrk_state.brk, alignment);
+        if !ok do return false;
+        if aligned > ~cast(u32) 0 - payload_size do return false;
+        final_end := aligned + payload_size;
+
+        if final_end <= sbrk_state.limit {
+            return take_break(meta, payload_pages, alignment);
+        }
+
+        pages := pages_past(final_end);
+        if attempt == 1 do pages = payload_pages;
+
+        claim := claim_pages(pages);
+        if claim == Claim.Failed do return false;
+        if claim == Claim.Contiguous {
+            return take_break(meta, payload_pages, alignment);
+        }
+        attempt += 1;
+    }
+
+    return take_break(meta, payload_pages, alignment);
+}
+
+#local alloc_unlocked :: (size: u32, alignment: u32) -> rawptr {
+    if size == 0 do return null;
+
+    alignment = pow2_align(alignment);
+    if alignment == 0 do return null;
+    if alignment < PAGE_SIZE do alignment = PAGE_SIZE;
+
+    payload_pages := round_pages(size);
+    if payload_pages == 0 do return null;
+
+    meta := take_meta();
+    if meta == null do return null;
+
+    if alloc_from_free(meta, payload_pages, alignment) do return meta.user;
+    if alloc_from_break(meta, payload_pages, alignment) do return meta.user;
+
+    recycle_meta(meta);
+    return null;
+}
+
+#local find_live :: (user: rawptr) -> &LiveSpan {
+    m := sbrk_state.live;
+    while m != null {
+        if m.user == user do return m;
+        m = m.next;
+    }
+    return null;
+}
+
+#local unlink_live :: (m: &LiveSpan) {
+    link := &sbrk_state.live;
+    cur := sbrk_state.live;
+    while cur != null {
+        if cur == m {
+            *link = cur.next;
+            cur.next = null;
+            return;
+        }
+        link = &cur.next;
+        cur = cur.next;
+    }
+}
+
+#local free_unlocked :: (ptr: rawptr) {
+    if ptr == null do return;
+
+    m := find_live(ptr);
+    if m == null {
+        log(.Error, "Core", "INVALID SBRK FREE");
+        return;
+    }
+
+    base := cast(u32) m.base;
+    pages := m.page_count;
+    unlink_live(m);
+    recycle_meta(m);
+    insert_free(base, pages);
+}
+
+#local resize_unlocked :: (ptr: rawptr, size: u32, alignment: u32) -> rawptr {
+    if ptr == null do return alloc_unlocked(size, alignment);
+    if size == 0 do return null;
+
+    alignment = pow2_align(alignment);
+    if alignment == 0 do return null;
+    if (cast(u32) ptr) % alignment != 0 do return null;
+
+    m := find_live(ptr);
+    if m == null do return null;
+
+    new_pages := round_pages(size);
+    if new_pages == 0 do return null;
+
+    old_pages := m.page_count;
+    old_base := cast(u32) m.base;
+
+    if new_pages <= old_pages {
+        extra := old_pages - new_pages;
+        if extra > 0 {
+            tail_bytes := span_bytes(new_pages);
+            if tail_bytes == 0 do return null;
+            m.page_count = new_pages;
+            insert_free(old_base + tail_bytes, extra);
+        }
+        return ptr;
+    }
+
+    end_bytes := span_bytes(old_pages);
+    if end_bytes == 0 do return null;
+    if !extend_at(old_base + end_bytes, new_pages - old_pages) do return null;
+
+    m.page_count = new_pages;
+    return ptr;
+}
+
+#local sbrk_proc :: (data: rawptr, aa: AllocationAction, size: u32, align: u32, oldptr: rawptr) -> rawptr {
+    if data != &sbrk_state do return null;
+    if !sbrk_state.ready do init();
+
+    #if runtime.Multi_Threading_Enabled {
+        sync.scoped_mutex(&sbrk_mutex);
+    }
+
+    switch aa {
+        case .Alloc  do return alloc_unlocked(size, align);
+        case .Free   do free_unlocked(oldptr);
+        case .Resize do return resize_unlocked(oldptr, size, align);
+    }
+    return null;
+}
+
+/// Prepares the break from `__heap_start` and the memory already committed
+/// to the module. Safe to call more than once; later calls do nothing.
+init :: () {
+    if sbrk_state.ready do return;
+
+    #if runtime.Multi_Threading_Enabled {
+        sync.mutex_init(&sbrk_mutex);
+    }
+
+    heap_start := cast(u32) __heap_start;
+    pages := memory_size();
+    if pages >= 65536 {
+        sbrk_state.limit = ~cast(u32) 0;
+    } else {
+        sbrk_state.limit = pages << PAGE_SHIFT;
+    }
+
+    brk, ok := align_up(heap_start, PAGE_SIZE);
+    if ok {
+        sbrk_state.brk = brk;
+    } else {
+        sbrk_state.brk = heap_start;
+    }
+
+    // The partial page in front of the break holds span metadata so client
+    // spans stay page-aligned and fully usable.
+    sbrk_state.meta_bump = heap_start;
+    sbrk_state.meta_end = sbrk_state.brk;
+    sbrk_state.free_list = null;
+    sbrk_state.live = null;
+    sbrk_state.meta_free = null;
+    sbrk_state.ready = true;
+}
+
+/// The singleton sbrk allocator. Initializes sbrk if `init` has not run.
+allocator :: () -> Allocator {
+    if !sbrk_state.ready do init();
+    return .{ data = &sbrk_state, func = sbrk_proc };
+}
+
+/// Address of the next byte `sbrk` would hand out.
+break_address :: () -> u32 {
+    if !sbrk_state.ready do init();
+
+    #if runtime.Multi_Threading_Enabled {
+        sync.scoped_mutex(&sbrk_mutex);
+    }
+    return sbrk_state.brk;
+}
+
+/// Bytes sitting on the free-span list, not counting the unreserved tail above the break.
+freed_bytes :: () -> u32 {
+    if !sbrk_state.ready do return 0;
+
+    #if runtime.Multi_Threading_Enabled {
+        sync.scoped_mutex(&sbrk_mutex);
+    }
+
+    total: u32 = 0;
+    span := sbrk_state.free_list;
+    while span != null {
+        bytes := span_bytes(span.page_count);
+        if bytes != 0 && total <= ~cast(u32) 0 - bytes {
+            total += bytes;
+        }
+        span = span.next;
+    }
+    return total;
+}
