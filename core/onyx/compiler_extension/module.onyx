@@ -1,6 +1,97 @@
-/// Load `core:onyx/compiler_extension/module` when implementing an extension. Exchange
-/// protocol messages with the compiler over standard I/O and reserve standard error for
-/// diagnostics.
+/// Write a compiler extension to turn custom syntax into Onyx source or to run
+/// a callback at a particular stage of compilation. The compiler starts the
+/// extension as a separate program and exchanges messages over standard I/O.
+///
+/// ## Expand a size in KiB
+///
+/// Create two files in the same directory. The extension in `units.onyx` will
+/// translate `units.kib!{blocks + 1}` into `((blocks + 1) * 1024)`. The compiler
+/// checks the generated expression in the caller's scope, so only the caller
+/// needs to know what `blocks` means.
+///
+/// ### 1. Register the macro in `units.onyx`
+///
+/// Load the extension module explicitly. Register the handler before calling
+/// [[ExtensionContext.start]], which runs the message loop until the compiler
+/// disconnects. The empty callback leaves all macro handling to the registered
+/// handler.
+///
+/// ```onyx,compile
+/// #load "core:onyx/compiler_extension/module"
+///
+/// use core {*}
+/// use onyx.compiler_extension {*}
+///
+/// expand_kib :: (ext: &ExtensionContext, call: ExpansionInfo) -> Result(str, ExpansionFailureReason) {
+///     if call.location != .Expression do return .{ Err = .NotSupported };
+///
+///     expr := str.strip_whitespace(call.body);
+///     if !expr {
+///         ext->send(.{ ErrorReport = .{
+///             position = call.position,
+///             msg = "Expected a size in KiB, for example units.kib!{4}"
+///         } });
+///         return .{ Err = .BadSyntax };
+///     }
+///
+///     return .{ Ok = tprintf("(({}) * 1024)", expr) };
+/// }
+///
+/// main :: () {
+///     ext := ExtensionContext.make("Units");
+///     ext->handle_macro("kib", expand_kib);
+///     ext->start((_, _) => {});
+/// }
+/// ```
+///
+/// [[ExpansionInfo]] supplies the text inside the braces and the context in
+/// which the result must parse. This macro only produces expressions. Wrapping
+/// the input in parentheses makes the addition happen before multiplication.
+/// Return the generated source in `.Ok` and the context sends it to the compiler.
+///
+/// Keep standard output free for protocol messages. Use `eprintf` for debugging
+/// and `ErrorReport` for diagnostics that should point to the caller.
+///
+/// ### 2. Use the macro in `main.onyx`
+///
+/// The path in `#compiler_extension` is relative to this file. The name inside
+/// `{ kib }` must match the string passed to [[ExtensionContext.handle_macro]].
+/// The binding `units` gives the caller a namespace for the macro.
+///
+/// ```onyx,fragment
+/// units :: #compiler_extension "./units.onyx" { kib }
+///
+/// use core {*}
+///
+/// main :: () {
+///     blocks := 3;
+///     bytes := units.kib!{blocks + 1};
+///     assert(bytes == 4096, "size in bytes");
+///     println(bytes);
+/// }
+/// ```
+///
+/// ### 3. Run the caller
+///
+/// ```sh
+/// onyx run main.onyx
+/// ```
+///
+/// The compiler launches `units.onyx` automatically. The program prints `4096`.
+/// Try replacing the invocation with `units.kib!{}` and run again. The handler
+/// reports the missing size at the invocation and returns `.BadSyntax` to stop
+/// the expansion.
+///
+/// ## Listen for compilation events
+///
+/// For work that runs independently of a macro invocation, register a hook with
+/// [[ExtensionContext.handle_hook]] before starting the loop. A caller can load
+/// a hook-only extension with `_ :: #compiler_extension "./audit.onyx" {}`.
+///
+/// For example, call [[ExtensionContext.enable_compilation_events]] to populate
+/// `ext.compilation_info`, then inspect it in an `.All_Code_Checked` handler.
+/// If the handler injects more code, the compiler can call it again after checking
+/// that code. Track what you have already emitted to avoid duplicate declarations.
 package onyx.compiler_extension
 #allow_stale_code
 
