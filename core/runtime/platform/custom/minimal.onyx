@@ -1,0 +1,45 @@
+package runtime.platform
+
+// A single-threaded executable with output only. The host supplies
+// __output_string :: (s: str) -> u32 in this package.
+use main
+use runtime
+use core { __flush_stdio }
+use core.intrinsics.wasm { unreachable }
+
+Supports_Files       :: false
+Supports_Directories :: false
+Supports_Os          :: false
+Supports_Processes   :: false
+Supports_Time        :: false
+Supports_Networking  :: false
+Supports_Type_Info   :: true
+Supports_Threads     :: false
+Supports_Env_Vars    :: false
+Supports_Futexes     :: false
+Supports_TTY         :: false
+
+#if (typeof __output_string) != #type (str) -> u32 {
+    #error "The minimal platform requires __output_string :: (str) -> u32."
+}
+
+__read_from_input :: (buffer: [] u8) -> i32 do return 0;
+__wait_for_input :: (timeout: i32) -> bool do return false;
+
+// libc and core.time reference both clocks even when Supports_Time is
+// false. An unsupported clock read traps.
+__time :: () -> i64 { unreachable(); return 0; }
+__monotonic :: () -> i64 { unreachable(); return 0; }
+__exit :: (code: i32) { unreachable(); }
+
+__start :: () {
+    runtime.__runtime_initialize();
+    context.thread_id = 0;
+    #if (typeof main.main) == #type () -> void {
+        main.main();
+    } else {
+        args: [] cstr = .[];
+        main.main(args);
+    }
+    __flush_stdio();
+}

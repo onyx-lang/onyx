@@ -9,6 +9,10 @@ Runtime :: enum {
     Wasip2 :: 5;
 }
 
+// Has_Platform_File is set by the compiler for --platform-file.
+// Bare custom builds supply their own startup and builtin helpers.
+Use_Core_Helpers :: runtime != .Custom || Has_Platform_File || #defined(vars.Component_Build)
+
 // target_type: Target_Type    This is set by the compiler.
 Target_Type :: enum {
     Executable :: 0;

@@ -1,0 +1,45 @@
+package main
+
+#load "core:onyx/toolchain/module"
+
+use core {*}
+use onyx.toolchain { Builder }
+
+main :: () {
+    b := Builder.make();
+    defer b->destroy();
+    root := os.env("ONYX_PATH") ?? "";
+    defer str.free(root);
+
+    assert(!b->set_platform_file(""), "empty path accepted");
+    assert(b->set_platform_file("hosts:host.src"), "platform selection failed");
+    assert(!b->set_platform_file("another.src"), "duplicate platform accepted");
+    b->set_platform(.CUSTOM);
+    b->map_dir("core", tprintf("{}/core", root));
+    b->map_dir("hosts", "tests/platform");
+    b->overlay_file("tests/platform/host.src", """
+package runtime.platform
+#load "core:runtime/platform/custom/minimal"
+#load "./output.src"
+Overlay_Loaded :: true
+""");
+    b->inject_source("""
+package main
+use runtime.platform
+#if !platform.Overlay_Loaded { #error "Missing platform overlay" }
+""");
+    b->add_source("tests/platform/demo.src");
+    b->compile();
+    if b->has_errors() {
+        for err in b->get_errors() do println(err.message);
+        return;
+    }
+
+    wasm := b->generate_output(.WASM) ?? .[];
+    assert(wasm.count > 8, "missing Wasm output");
+    if os.env("ONYX_PLATFORM_TEST_OUTPUT") as path {
+        defer str.free(path);
+        assert(os.File.write_contents(path, wasm), "failed to write test output");
+    }
+    println("ok");
+}

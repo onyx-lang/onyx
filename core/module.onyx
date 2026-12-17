@@ -106,11 +106,18 @@ use runtime
     #load "./net/tcp"
 }
 
-#if runtime.platform.Supports_Type_Info {
+#if runtime.platform.Supports_Type_Info || runtime.Has_Platform_File {
     #load "./runtime/info/helper"
     #load "./io/stdio"
+}
+
+#if runtime.platform.Supports_Type_Info {
     #load "./misc/any_utils"
     #load "./encoding/csv"
+}
+
+#if runtime.Has_Platform_File && runtime.Multi_Threading_Enabled && !runtime.platform.Supports_Threads {
+    #error "The selected platform does not support --multi-threaded."
 }
 
 #if runtime.platform.Supports_Threads && runtime.Multi_Threading_Enabled {

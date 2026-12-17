@@ -1,0 +1,3 @@
+package runtime.platform
+
+__output_string :: (s: str) -> u32 #foreign "demo" "write" ---

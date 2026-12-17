@@ -70,6 +70,7 @@ static const char *build_docstring = DOCSTRING_HEADER
     C_BOLD "Flags:\n" C_NORM
     C_LBLUE "    -o, --output " C_GREY "target_file    " C_NORM "Specify the target file " C_GREY "(default: %s)\n"
     C_LBLUE "    -r, --runtime " C_GREY "runtime       " C_NORM "Specifies the runtime " C_GREY "(onyx, wasi, wasip2, js, custom)\n"
+    C_LBLUE "    --platform-file " C_GREY "path       " C_NORM "Load a custom runtime.platform source file (implies -r custom)\n"
     C_LBLUE "    --map-dir " C_GREY "name:folder       " C_NORM "Adds a mapped directory\n"
     C_LBLUE "    --param " C_GREY "pack.param=value    " C_NORM "Provide a package parameter\n"
     "\n"
@@ -370,7 +371,8 @@ static int32_t cli_determine_action(CLIArgs *cli_args, int *first_sub_arg, int a
 }
 
 static int32_t cli_parse_compilation_options(CLIArgs *cli_args, onyx_context_t *ctx, int arg_parse_start, int argc, char **argv) {
-    b32 using_onyx_runtime = 1;
+    onyx_platform_t platform = 0;
+    b32 has_platform_file = 0;
 
     fori(i, arg_parse_start, argc) {
         arg_parse_start = i;
@@ -455,17 +457,14 @@ static int32_t cli_parse_compilation_options(CLIArgs *cli_args, onyx_context_t *
             }
         }
         else if (!strcmp(argv[i], "--map-dir")) {
-            char *arg = argv[++i];
-            int len = strnlen(arg, 256);
-
-            char *name = arg;
-            char *folder = NULL;
-            fori (i, 0, len) if (arg[i] == ':') {
-                arg[i] = '\0';
-                folder = &arg[i + 1];
+            // Watch mode parses the same argv again after each edit.
+            char *arg = ++i < argc ? argv[i] : NULL;
+            char *separator = arg ? strchr(arg, ':') : NULL;
+            if (!separator || separator == arg || !separator[1]) {
+                bh_printf(C_RED "error" C_NORM ": --map-dir expects name:folder.\n");
+                return 0;
             }
-
-            onyx_add_mapped_dir(ctx, name, -1, folder, -1);
+            onyx_add_mapped_dir(ctx, arg, separator - arg, separator + 1, -1);
         }
         else if (!strncmp(argv[i], "-D", 2)) {
             i32 len = strlen(argv[i]);
@@ -498,17 +497,30 @@ static int32_t cli_parse_compilation_options(CLIArgs *cli_args, onyx_context_t *
 
             onyx_supply_package_parameter(ctx, key, key_len, value, value_len);
         }
+        else if (!strcmp(argv[i], "--platform-file")) {
+            if (++i >= argc || is_flag(argv[i])) {
+                bh_printf(C_RED "error" C_NORM ": --platform-file expects a path.\n");
+                return 0;
+            }
+            if (!onyx_set_option_cstr(ctx, ONYX_OPTION_PLATFORM_FILE, argv[i])) {
+                bh_printf(C_RED "error" C_NORM ": Specify one nonempty --platform-file path.\n");
+                return 0;
+            }
+            has_platform_file = 1;
+        }
         else if (!strcmp(argv[i], "-r") || !strcmp(argv[i], "--runtime")) {
-            using_onyx_runtime = 0;
-            i += 1;
-            if (!strcmp(argv[i], "onyx")) using_onyx_runtime = 1;
-            else if (!strcmp(argv[i], "wasi"))   onyx_set_option_int(ctx, ONYX_OPTION_PLATFORM, ONYX_PLATFORM_WASI);
-            else if (!strcmp(argv[i], "wasip2")) onyx_set_option_int(ctx, ONYX_OPTION_PLATFORM, ONYX_PLATFORM_WASIP2);
-            else if (!strcmp(argv[i], "js"))     onyx_set_option_int(ctx, ONYX_OPTION_PLATFORM, ONYX_PLATFORM_JS);
-            else if (!strcmp(argv[i], "custom")) onyx_set_option_int(ctx, ONYX_OPTION_PLATFORM, ONYX_PLATFORM_CUSTOM);
+            if (++i >= argc || is_flag(argv[i])) {
+                bh_printf(C_RED "error" C_NORM ": --runtime expects a runtime name.\n");
+                return 0;
+            }
+            if      (!strcmp(argv[i], "onyx"))   platform = ONYX_PLATFORM_ONYX;
+            else if (!strcmp(argv[i], "wasi"))   platform = ONYX_PLATFORM_WASI;
+            else if (!strcmp(argv[i], "wasip2")) platform = ONYX_PLATFORM_WASIP2;
+            else if (!strcmp(argv[i], "js"))     platform = ONYX_PLATFORM_JS;
+            else if (!strcmp(argv[i], "custom")) platform = ONYX_PLATFORM_CUSTOM;
             else {
                 bh_printf(C_YELLOW "warning" C_NORM ": '%s' is not a valid runtime. Defaulting to 'onyx'.\n", argv[i]);
-                using_onyx_runtime = 1;
+                platform = ONYX_PLATFORM_ONYX;
             }
         }
         else if (!strcmp(argv[i], "--doc")) {
@@ -611,7 +623,9 @@ static int32_t cli_parse_compilation_options(CLIArgs *cli_args, onyx_context_t *
         return 0;
     }
 
-    if (using_onyx_runtime) {
+    if (!platform && !has_platform_file) platform = ONYX_PLATFORM_ONYX;
+    if (platform) onyx_set_option_int(ctx, ONYX_OPTION_PLATFORM, platform);
+    if (platform == ONYX_PLATFORM_ONYX) {
         onyx_set_option_int(ctx, ONYX_OPTION_MULTI_THREADING, 1);
     }
 
@@ -942,7 +956,6 @@ static void onyx_watch(CLIArgs *cli_args, int arg_parse_start, int argc, char **
 
         onyx_context_t *ctx = onyx_context_create();
         onyx_add_mapped_dir(ctx, "core", -1, bh_bprintf("%s/core", cli_args->core_installation), -1);
-        onyx_set_option_int(ctx, ONYX_OPTION_PLATFORM, ONYX_PLATFORM_ONYX);
 
         if (!cli_parse_compilation_options(cli_args, ctx, arg_parse_start, argc, argv)) {
             return;
@@ -1064,9 +1077,9 @@ int main(int argc, char *argv[]) {
 
     onyx_context_t *ctx = onyx_context_create();
     onyx_add_mapped_dir(ctx, "core", -1, bh_bprintf("%s/core", cli_args.core_installation), -1);
-    onyx_set_option_int(ctx, ONYX_OPTION_PLATFORM, ONYX_PLATFORM_ONYX);
 
     if (cli_args.action == ONYX_COMPILE_ACTION_PACKAGE) {
+        onyx_set_option_int(ctx, ONYX_OPTION_PLATFORM, ONYX_PLATFORM_ONYX);
         onyx_set_option_int(ctx, ONYX_OPTION_GENERATE_METHOD_INFO, 1);
         onyx_set_option_int(ctx, ONYX_OPTION_MULTI_THREADING, 1);
         onyx_include_file(ctx, bh_aprintf(bh_heap_allocator(), "%s/tools/onyx-pkg.onyx", cli_args.core_installation), -1);

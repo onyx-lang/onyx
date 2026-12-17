@@ -339,21 +339,27 @@ static b32 process_load_entity(Context *context, Entity* ent) {
             context->gp_alloc
         );
 
-        if (filename) {
+        if (filename && include != context->options.platform_file) {
             return process_source_file(context, filename);
         }
 
-        filename = bh_search_for_mapped_file(
-            include->name,
-            parent_folder,
-            "",
-            context->options.mapped_folders,
-            context->gp_alloc
-        );
+        if (!filename) {
+            filename = bh_search_for_mapped_file(
+                include->name,
+                parent_folder,
+                "",
+                context->options.mapped_folders,
+                context->gp_alloc
+            );
+        }
 
         if (filename) {
             bh_file_stats stats;
             if (bh_file_stat(filename, &stats) && stats.file_type == BH_FILE_TYPE_DIRECTORY) {
+                if (include == context->options.platform_file) {
+                    ONYX_ERROR(include->token->pos, Error_Command_Line_Arg, "--platform-file expects a file, got directory '%s'.", filename);
+                    return 0;
+                }
                 return process_load_directory(context, include, filename);
             }
             return process_source_file(context, filename);
@@ -522,6 +528,31 @@ static b32 maybe_all_code_checked_barrier(Context *context) {
     return 1;
 }
 
+// Check the final combination here so mappings, runtime and platform file
+// can be supplied in any order by the CLI or a library client.
+static b32 configure_platform_file(Context *context) {
+    CompileOptions *options = &context->options;
+    if (!options->platform_file || options->parse_only) return 1;
+
+    if (options->runtime != Runtime_Unknown && options->runtime != Runtime_Custom) {
+        ONYX_ERROR((OnyxFilePos) {0}, Error_Command_Line_Arg, "--platform-file requires the custom runtime. Omit --runtime or specify --runtime custom.");
+        return 0;
+    }
+    if (options->no_core || options->emit_wasm_object || options->emit_wasm_dylib) {
+        ONYX_ERROR((OnyxFilePos) {0}, Error_Command_Line_Arg, "--platform-file requires an executable with core enabled.");
+        return 0;
+    }
+    bh_arr_each(DefinedVariable, var, context->defined_variables) {
+        if (!strcmp(var->key, "Component_Build")) {
+            ONYX_ERROR((OnyxFilePos) {0}, Error_Command_Line_Arg, "--platform-file cannot be combined with Component_Build.");
+            return 0;
+        }
+    }
+
+    options->runtime = Runtime_Custom;
+    return 1;
+}
+
 static void prime_pump(Context *context) {
     if (context->options.parse_only) {
         context->pump_is_primed = 1;
@@ -543,7 +574,15 @@ static void prime_pump(Context *context) {
         .include = create_load(context, "core:runtime/build_opts", -1),
     }));
 
-    if (context->options.runtime != Runtime_Custom) {
+    if (context->options.platform_file) {
+        entity_heap_insert(&context->entities, ((Entity) {
+            .state = Entity_State_Parse,
+            .type = Entity_Type_Load_File,
+            .include = context->options.platform_file,
+        }));
+    }
+
+    if (context->options.runtime != Runtime_Custom || context->options.platform_file) {
         // HACK
         context->special_global_entities.remaining = 5;
 
@@ -624,6 +663,10 @@ onyx_pump_t onyx_pump(onyx_context_t *ctx) {
     compiler_events_clear(context);
 
     if (!context->pump_is_primed) {
+        if (!configure_platform_file(context)) {
+            context->pump_is_primed = 1;
+            return pump_return(context, ONYX_PUMP_ERRORED);
+        }
         prime_pump(context);
     }
 
@@ -862,14 +905,22 @@ const char *onyx_event_field_str(onyx_context_t *ctx, int event_idx, char *field
 // Options
 //
 int32_t onyx_set_option_cstr(onyx_context_t *ctx, onyx_option_t opt, char *value) {
-    __library_code_entry(ctx);
-    return onyx_set_option_bytes(ctx, opt, value, strlen(value));
+    return onyx_set_option_bytes(ctx, opt, value, -1);
 }
 
 int32_t onyx_set_option_bytes(onyx_context_t *ctx, onyx_option_t opt, char *value, int32_t length) {
     __library_code_entry(ctx);
-    if (length < 0) length = strlen(value);
-    return 0;
+    Context *context = &ctx->context;
+    if (opt != ONYX_OPTION_PLATFORM_FILE || context->pump_is_primed || context->options.platform_file) return 0;
+    if (!value || !length) return 0;
+    if (length < 0) {
+        if (!*value) return 0;
+    } else if (memchr(value, 0, length)) {
+        return 0;
+    }
+
+    context->options.platform_file = create_load(context, value, length);
+    return context->options.platform_file != NULL;
 }
 
 int32_t onyx_set_option_int(onyx_context_t *ctx, onyx_option_t opt, int32_t value) {
@@ -892,7 +943,10 @@ int32_t onyx_set_option_int(onyx_context_t *ctx, onyx_option_t opt, int32_t valu
     case ONYX_OPTION_OPTIONAL_SEMICOLONS:    ctx->context.options.enable_optional_semicolons = value; return 1;
     case ONYX_OPTION_DISABLE_FILE_CONTENTS:  ctx->context.options.no_file_contents = value; return 1;
     case ONYX_OPTION_DISABLE_EXTENSIONS:     ctx->context.options.no_compiler_extensions = value; return 1;
-    case ONYX_OPTION_PLATFORM:               ctx->context.options.runtime = value; return 1;
+    case ONYX_OPTION_PLATFORM:
+        if (ctx->context.pump_is_primed && ctx->context.options.platform_file) return 0;
+        ctx->context.options.runtime = value;
+        return 1;
     case ONYX_OPTION_PARSE_ONLY:             ctx->context.options.parse_only = value; return 1;
     case ONYX_OPTION_JIT:                    ctx->context.options.enable_jit = value; return 1;
     case ONYX_OPTION_EMIT_WASM_OBJECT:       ctx->context.options.emit_wasm_object = value; return 1;

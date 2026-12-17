@@ -599,6 +599,10 @@ void introduce_build_options(Context *context) {
     add_entities_for_node(&context->entities, NULL, (AstNode *) target_type, NULL, NULL);
     symbol_builtin_introduce(context, p->scope, "target_type", (AstNode *) target_type);
 
+    AstNumLit *has_platform_file = make_int_literal(context, context->options.platform_file != NULL);
+    has_platform_file->type_node = (AstType *) &context->basic_types.type_bool;
+    symbol_builtin_introduce(context, p->scope, "Has_Platform_File", (AstNode *) has_platform_file);
+
     AstNumLit* multi_threaded = make_int_literal(context, context->options.use_multi_threading);
     multi_threaded->type_node = (AstType *) &context->basic_types.type_bool;
     symbol_builtin_introduce(context, p->scope, "Multi_Threading_Enabled", (AstNode *) multi_threaded);

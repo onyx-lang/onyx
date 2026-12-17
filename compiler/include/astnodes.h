@@ -2317,6 +2317,7 @@ struct CompileOptions {
     b32 emit_wasm_dylib  : 1;
 
     Runtime runtime;
+    AstInclude *platform_file;
 
     bh_arr(bh_mapped_folder) mapped_folders;
 

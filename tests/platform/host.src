@@ -1,0 +1,4 @@
+package runtime.platform
+
+#load "core:runtime/platform/custom/minimal"
+#load "./output.src"
