@@ -21,6 +21,7 @@
 #define SYM_UNDEFINED 0x10
 #define SYM_EXPORTED  0x20
 #define SYM_TLS       0x100
+#define SEG_TLS       2
 
 #define RELOC_FUNCTION_INDEX_LEB  0
 #define RELOC_TABLE_INDEX_SLEB    1
@@ -428,11 +429,6 @@ static int parse_symbols(Rd *r, DlSym **syms, i32 *nsyms) {
             set_error("unsupported symbol kind %d", kind);
             return -1;
         }
-        if ((flags & SYM_TLS) && !sym.is_undef) {
-            bh_free(bh_heap_allocator(), sym.name);
-            set_error("dylib defines thread-local data");
-            return -1;
-        }
         if (grow_bytes((void **) syms, &cap, *nsyms + 1, sizeof(DlSym)) != 0) {
             bh_free(bh_heap_allocator(), sym.name);
             return -1;
@@ -462,8 +458,8 @@ static int parse_segments(Rd *r, DlSeg **segs, i32 *nsegs, u32 *data_sizes, i32 
             set_error("dylib segment alignment is too large");
             return -1;
         }
-        if (flags & 2) {
-            set_error("dylib defines thread-local data");
+        if ((flags & SEG_TLS) && align_log2 > 4) {
+            set_error("dylib TLS alignment exceeds 16 bytes");
             return -1;
         }
         (*segs)[i].size = data_sizes[i];
@@ -683,24 +679,19 @@ static int resolve_symbols(ovm_program_t *parent, DlSym *syms, i32 nsyms,
     return 0;
 }
 
-static int layout_segments(DlSeg *segs, i32 nsegs, u32 *total, u32 *align_out) {
-    i32 i;
-    u32 cursor = 0;
-    u32 max_align = 16;
-    for (i = 0; i < nsegs; i++) {
+static int layout_segments(DlSeg *segs, i32 nsegs, u32 *total, u32 *align_out, u32 *tls_size) {
+    for (i32 i = 0; i < nsegs; i++) {
         u32 al = 1u << segs[i].align_log2;
-        u32 next;
-        if (al > max_align) max_align = al;
-        next = align_up_u32(cursor, al);
-        if (next < cursor || next + segs[i].size < next) {
+        u32 *cursor = (segs[i].flags & SEG_TLS) ? tls_size : total;
+        if (al > *align_out) *align_out = al;
+        u32 next = align_up_u32(*cursor, al);
+        if (next < *cursor || next + segs[i].size < next) {
             set_error("dylib data is too large");
             return -1;
         }
         segs[i].off = next;
-        cursor = next + segs[i].size;
+        *cursor = next + segs[i].size;
     }
-    *total = cursor;
-    *align_out = max_align;
     return 0;
 }
 
@@ -712,6 +703,7 @@ static int symbol_address(DlSym *sym, DlSeg *segs, i32 nsegs, u32 load_base, u32
         return 0;
     }
     if (sym->kind != SYM_DATA || sym->index >= (u32) nsegs) return -1;
+    if (segs[sym->index].flags & SEG_TLS) return -1;
     base = load_base + segs[sym->index].off + sym->offset;
     *out = base;
     return 0;
@@ -757,11 +749,18 @@ static int apply_relocs(u8 *payload, u32 len, u8 *reloc, u32 reloc_len,
                 return -1;
             }
             sym = &syms[index];
-            if (!sym->is_undef || !sym->name) {
-                set_error("dylib defines thread-local data");
+            if (sym->kind != SYM_DATA || !(sym->flags & SYM_TLS)) {
+                set_error("TLS relocation requires a thread-local symbol");
                 return -1;
             }
-            if (dynsym_lookup(parent, sym->name, 4, &off) != 0) {
+            if (!sym->is_undef) {
+                if (sym->index >= (u32) nsegs || !(segs[sym->index].flags & SEG_TLS)
+                    || sym->offset > segs[sym->index].size || sym->size > segs[sym->index].size - sym->offset) {
+                    set_error("invalid dylib TLS symbol");
+                    return -1;
+                }
+                off = segs[sym->index].off + sym->offset;
+            } else if (dynsym_lookup(parent, sym->name, 4, &off) != 0) {
                 set_error("undefined symbol %s", sym->name);
                 return -1;
             }
@@ -832,35 +831,46 @@ static int apply_relocs(u8 *payload, u32 len, u8 *reloc, u32 reloc_len,
     return r.err ? -1 : 0;
 }
 
-static u32 allocate_data(ovm_state_t *state, u32 size, u32 align) {
-    u32 func_id;
-    ovm_func_t *func;
-    ovm_value_t params[2];
-    ovm_value_t result;
-    if (dynsym_lookup(state->program, "__ovm_dl_alloc", 1, &func_id) != 0) {
-        set_error("runtime is missing __ovm_dl_alloc");
-        return 0;
+static int call_allocator(ovm_state_t *state, const char *name, u32 a, u32 b, u32 *out) {
+    u32 id;
+    ovm_program_t *p = state->program;
+    if (dynsym_lookup(p, name, 1, &id) || id >= (u32) bh_arr_length(p->funcs)
+        || p->funcs[id].kind != OVM_FUNC_INTERNAL || p->funcs[id].param_count != 2) {
+        set_error("runtime is missing a compatible %s", name);
+        return -1;
     }
-    if (func_id >= (u32) bh_arr_length(state->program->funcs)) {
-        set_error("runtime is missing __ovm_dl_alloc");
-        return 0;
+    ovm_value_t args[2] = { { .type = OVM_TYPE_I32, .u32 = a }, { .type = OVM_TYPE_I32, .u32 = b } };
+    ovm_value_t result = ovm_func_call(state->engine, state, p, id, 2, args);
+    if (result.type == OVM_TYPE_ERR) {
+        set_error("%s failed", name);
+        return -1;
     }
-    func = &state->program->funcs[func_id];
-    if (func->kind != OVM_FUNC_INTERNAL || func->param_count != 2) {
-        set_error("__ovm_dl_alloc has an unexpected type");
-        return 0;
+    *out = result.u32;
+    return 0;
+}
+
+// Find the first aligned gap among live libraries. Publication reserves
+// the range, so a failed load or dlclose needs no separate TLS bookkeeping.
+static int assign_tls(ovm_state_t *state, ovm_dylib_t *dy, DlSeg *segs, i32 nsegs) {
+    u32 start = 0, offset;
+    bh_arr(ovm_dylib_t) libs = state->program->dylibs;
+    for (i32 i = 0; i < bh_arr_length(libs); ) {
+        ovm_dylib_t *other = &libs[i++];
+        if (!other->tls_size || other->tls_start + other->tls_size <= start
+            || (u64) start + dy->tls_size <= other->tls_start) continue;
+        start = align_up_u32(other->tls_start + other->tls_size, 16);
+        i = 0;
     }
-    bh_memset(params, 0, sizeof params);
-    params[0].type = OVM_TYPE_I32;
-    params[0].u32 = size;
-    params[1].type = OVM_TYPE_I32;
-    params[1].u32 = align;
-    result = ovm_func_call(state->engine, state, state->program, (i32) func_id, 2, params);
-    if (result.type == OVM_TYPE_ERR || result.u32 == 0) {
-        set_error("heap allocation failed");
-        return 0;
+    if (call_allocator(state, "__ovm_dl_tls", start, dy->tls_size, &offset)) return -1;
+    if (offset == 0xffffffffu) {
+        set_error("dylib TLS reserve exhausted (need %u bytes at offset %u)", dy->tls_size, start);
+        return -1;
     }
-    return result.u32;
+    dy->tls_start = start;
+    for (i32 i = 0; i < nsegs; i++) {
+        if (segs[i].flags & SEG_TLS) segs[i].off += offset;
+    }
+    return 0;
 }
 
 static int cleanup_guest(ovm_state_t *state, ovm_dylib_t *dy) {
@@ -1087,11 +1097,15 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
     }
     if (resolve_symbols(parent, syms, nsyms, func_imps, nfunc_imps, global_imps, nglobal_imps) != 0)
         goto fail;
-    if (layout_segments(segs, nsegs, &total, &align) != 0) goto fail;
+    if (layout_segments(segs, nsegs, &total, &align, &dy.tls_size) != 0) goto fail;
+    if (dy.tls_size && assign_tls(state, &dy, segs, nsegs)) goto fail;
 
     if (total > 0) {
-        load_base = allocate_data(state, total, align);
-        if (load_base == 0) goto fail;
+        if (call_allocator(state, "__ovm_dl_alloc", total, align, &load_base)) goto fail;
+        if (!load_base) {
+            set_error("heap allocation failed");
+            goto fail;
+        }
         if ((i64) load_base + (i64) total > state->engine->memory_size) {
             set_error("dylib data exceeds linear memory");
             goto fail;
@@ -1124,17 +1138,27 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
         goto fail;
     }
 
-    if (total > 0) {
+    if (total || dy.tls_size) {
         if ((i32) mod->data_count != nsegs || !mod->data_entries) {
             set_error("dylib data count changed during parse");
             goto fail;
         }
-        bh_memset((u8 *) state->engine->memory + load_base, 0, total);
+        if (total) bh_memset((u8 *) state->engine->memory + load_base, 0, total);
         for (i = 0; i < nsegs; i++) {
             struct wasm_data_t *entry = &mod->data_entries[i];
             if (entry->length != segs[i].size) {
                 set_error("dylib data segment size changed during parse");
                 goto fail;
+            }
+            if (segs[i].flags & SEG_TLS) {
+                // Future threads start with zeroed TLS and no dynamic image.
+                for (u32 j = 0; j < entry->length; j++) {
+                    if (((u8 *) entry->data)[j]) {
+                        set_error("initialized dylib TLS is unsupported");
+                        goto fail;
+                    }
+                }
+                continue;
             }
             if (entry->length && entry->data) {
                 bh_memcpy((u8 *) state->engine->memory + load_base + segs[i].off, entry->data, entry->length);

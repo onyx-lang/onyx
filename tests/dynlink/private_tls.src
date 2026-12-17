@@ -3,6 +3,7 @@ package plugin
 #thread_local mine: i32
 
 touch :: () -> i32 {
+    mine += 1;
     return mine;
 }
 #export "touch" touch

@@ -18,9 +18,12 @@ answer :: (n: i32) -> i32 {
 """
 
 v2 :: """
+#thread_local thread_calls: i32
 answer :: (n: i32) -> i32 {
     #persist calls: i32
+    thread_calls += 1;
     calls += 1;
+    if thread_calls != calls do return -1;
     return n * 10 + calls - 1;
 }
 #foreign "dyn" {

@@ -165,6 +165,7 @@ typedef struct ovm_dylib_t {
     bh_arr(i32) imports;
     u32 load_base;
     u32 load_size;
+    u32 tls_start, tls_size;
     bh_arr(ovm_dl_export_t) exports;
 } ovm_dylib_t;
 

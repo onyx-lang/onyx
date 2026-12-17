@@ -5287,6 +5287,8 @@ static void emit_memory_reservation(OnyxWasmModule* mod, AstMemRes* memres) {
     }
 
     if (memres->threadlocal) {
+        // Shared TLS references in dylibs resolve to the host's offsets.
+        if (memres->shared && mod->context->options.emit_wasm_dylib) return;
         memres->tls_offset = mod->next_tls_offset;
         bh_align(memres->tls_offset, alignment);
         mod->next_tls_offset = memres->tls_offset + size;

@@ -1,6 +1,12 @@
 package onyx.ovm
 
+// Bytes reserved per thread for all simultaneously loaded libraries.
+// Each library starts on a 16-byte boundary. Configure in the host with
+// #package_parameters onyx.ovm(TLS_Reserve = 16384)
+#package_parameters(TLS_Reserve: u32 = 4096)
+
 use runtime
+use core
 
 #if runtime.runtime == .Onyx {
     #foreign "ovm" {
@@ -11,11 +17,34 @@ use runtime
         __dlerror :: (buf: rawptr, cap: u32) -> u32 ---
     }
 
+    #if runtime.target_type == .Executable {
+        // Keep private library TLS addressable with ordinary __tls_base
+        // relocations, including on threads created before load_library.
+        #local Library_TLS :: struct #align 16 {
+            bytes: [cast(i32) TLS_Reserve] u8;
+        }
+        #local #thread_local library_tls: Library_TLS
+
+        #export "__ovm_dl_tls" (start: u32, size: u32) -> u32 {
+            if start > TLS_Reserve || size > TLS_Reserve - start do return 0xffffffff;
+            offset := cast(u32) &library_tls - cast(u32) __tls_base + start;
+            #if runtime.Multi_Threading_Enabled {
+                core.thread.__clear_dylib_tls(offset, size);
+            } else {
+                core.memory.set(&library_tls.bytes[start], 0, size);
+            }
+            return offset;
+        }
+    }
+
     // Loads a relocatable wasm32 object with a version 2 linking section.
     // Initializers run in ascending priority order before this returns.
     // For C, compile with clang --target=wasm32 -O2 -c plugin.c -o plugin.o
     // and mark exports with e.g. __attribute__((export_name("answer"))).
     // Imports and relocations must be supported by OVM.
+    // Private TLS must be zero-initialized and aligned to at most 16 bytes.
+    // Loading fails if no contiguous range fits in TLS_Reserve. Closing a
+    // library makes its range available for reuse on every thread.
     load_library :: (path: str) -> u32 {
         return __dlopen(path.data, cast(u32) path.count);
     }

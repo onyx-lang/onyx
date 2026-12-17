@@ -5,6 +5,7 @@ use core {*}
 use core.intrinsics.atomics {*}
 
 #package {
+    main_tls_base  : rawptr;
     thread_mutex   : sync.Mutex;
     next_thread_id := 1;
     thread_map     : Map(Thread_ID, &Thread);
@@ -90,7 +91,18 @@ kill :: (t: &Thread) -> i32 {
 /// Special procedure that should only be called once globally
 /// that initialize the map of thread ids to thread data.
 __initialize :: () {
+    main_tls_base = __tls_base;
     thread_map->init();
+}
+
+// New threads already start with zeroed TLS. Reset a reused library range
+// on the main thread and every worker whose TLS is still live.
+__clear_dylib_tls :: (offset: u32, size: u32) {
+    sync.scoped_mutex(&thread_mutex)
+    memory.set(memory.ptr_add(main_tls_base, offset), 0, size)
+    for &entry in thread_map.entries {
+        memory.set(memory.ptr_add(entry.value.tls_base, offset), 0, size)
+    }
 }
 
 /// Special procedure that is called when a thread exits,

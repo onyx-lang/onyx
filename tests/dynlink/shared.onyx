@@ -4,6 +4,8 @@ package main
 #load "core:onyx/ovm"
 #load "./shared_pkg.src"
 
+#package_parameters onyx.ovm(TLS_Reserve = 32)
+
 use core {*}
 use onyx.toolchain {*}
 use onyx.ovm {*}
@@ -49,6 +51,19 @@ compile_plugin :: (source: str, out_path: str) -> bool {
         }
     }
     return true;
+}
+
+Worker :: struct {
+    barrier: sync.Barrier;
+    touch: () -> i32;
+    before, after: i32;
+}
+
+check_worker :: (w: &Worker) {
+    w.before = w.touch();
+    sync.barrier_wait(&w.barrier);
+    sync.barrier_wait(&w.barrier);
+    w.after = w.touch();
 }
 
 main :: () {
@@ -124,31 +139,35 @@ main :: () {
         return;
     }
 
-    rejected := Builder.make();
-    defer rejected->destroy();
-    core_root := os.env("ONYX_PATH") ?? "";
-    defer str.free(core_root);
-    rejected->map_dir("core", tprintf("{}/core", core_root));
-    rejected->set_platform(.ONYX);
-    rejected->enable(.MULTI_THREADING);
-    rejected->enable(.EMIT_WASM_DYLIB);
-    rejected->add_source("tests/dynlink/private_tls.src");
-    rejected->compile();
-    if !rejected->has_errors() {
-        println("fail: private tls compiled");
-        return;
-    }
-    saw_tls := false;
-    for err in rejected->get_errors() {
-        if err.message->contains("thread-local") do saw_tls = true;
-    }
-    if !saw_tls {
-        println("fail: private tls error");
-        for err in rejected->get_errors() {
-            println(err.message);
-        }
-        return;
-    }
+    path := "/tmp/onyx-dynlink-private-tls.wasm";
+    if !compile_plugin("tests/dynlink/private_tls.src", path) do return;
+    first := load_library(path);
+    second := load_library(path);
+    assert(first != 0 && second != 0, last_error());
+    assert(load_library(path) == 0 && str.contains(last_error(), "TLS reserve exhausted"), "TLS capacity");
+    a := lookup_function(first, "touch", #type () -> i32);
+    b := lookup_function(second, "touch", #type () -> i32);
+    assert(a() == 1 && a() == 2 && b() == 1, "private TLS");
+
+    // Keep a worker alive across slot reuse. Both threads must start
+    // at zero, even though the first copy wrote to both TLS blocks.
+    w := Worker.{ touch = a };
+    sync.barrier_init(&w.barrier, 2);
+    defer sync.barrier_destroy(&w.barrier);
+    t: thread.Thread;
+    thread.spawn(&t, &w, check_worker);
+    sync.barrier_wait(&w.barrier);
+
+    assert(close_library(first), last_error());
+    third := load_library(path);
+    assert(third != 0, last_error());
+    c := lookup_function(third, "touch", #type () -> i32);
+    w.touch = c;
+    sync.barrier_wait(&w.barrier);
+    thread.join(&t);
+    assert(w.before == 1 && w.after == 1, "worker TLS isolation and reuse");
+    assert(c() == 1 && b() == 2 && tls_slot == 40, "private TLS");
+    assert(close_library(second) && close_library(third), "private TLS");
 
     println("ok");
 }

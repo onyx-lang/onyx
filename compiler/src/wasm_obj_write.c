@@ -534,7 +534,12 @@ static void scan_function(ObjImage *img, i32 func_idx, i32 *queue, i32 *qt) {
         if (patch->func_idx != (u32) func_idx) continue;
         if (patch->kind == Code_Patch_Tls_Offset) {
             AstMemRes *mem = (AstMemRes *) patch->node_related_to_patch;
-            if (!(img->dylib && mem && mem->shared)) img->need_tls_data = 1;
+            if (img->dylib && mem && mem->shared) continue;
+            if (img->dylib && mem && type_alignment_of(mem->type) > 16) {
+                werr(img, mem->token ? mem->token->pos : pos,
+                    "A dylib thread-local cannot require more than 16-byte alignment.");
+            }
+            img->need_tls_data = 1;
         }
     }
 }
@@ -718,10 +723,6 @@ static void collect_image(ObjImage *img) {
         }
         for (i32 qh = 0; qh < mt && !img->failed; qh++) scan_function(img, more[qh], more, &mt);
         bh_free(alloc, more);
-    }
-
-    if (img->dylib && img->need_tls_data) {
-        werr(img, fallback_pos(module), "A wasm dylib cannot define thread-local data.");
     }
 
     if (img->need_tls_data) img->need_tls = 1;
@@ -1577,6 +1578,7 @@ static void encode_object(ObjImage *img, bh_buffer *out) {
             buf_uleb(&data, img->tls_size);
             if (img->tls_size) {
                 u8 *zeros = bh_alloc_array(alloc, u8, img->tls_size);
+                memset(zeros, 0, img->tls_size);
                 bh_buffer_append(&data, zeros, (i32) img->tls_size);
                 bh_free(alloc, zeros);
             }
