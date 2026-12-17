@@ -1,162 +1,332 @@
+/// Read the API reference produced by `onyx build --doc`. Load the companion
+/// `.odoc` file with [[core.doc.load]], then use each declaration's package
+/// and file IDs to look up its qualified name and source location.
+///
+/// ```onyx
+/// use core {*}
+/// main :: () {
+///     // Reject a file from the previous documentation format.
+///     assert(!doc.load("ODOC\x01\x00\x00\x00"), "Expected a version error");
+/// }
+/// ```
 package core.doc
 #allow_stale_code
 
+use core.encoding.osad
+use core.bytes
+
+/// Current binary layout. Regenerate older files with the matching compiler.
+Version :: 2
+
+/// Decode one documentation file, returning None for an invalid header or
+/// incompatible version. The returned arrays and strings use `allocator`.
+load :: (data: str, allocator := context.allocator) -> ?Doc {
+    if data.count < 52 || data[0 .. 4] != Doc_Magic_Bytes do return .{};
+    if bytes.read_u32_le(data, 4)->unwrap() != Version do return .{};
+    // Header, length-prefixed output name, build timestamp and nine array offsets.
+    name_size := bytes.read_u32_le(data, 8)->unwrap();
+    if name_size > cast(u32) (data.count - 52) do return .{};
+    table := 16 + cast(i32) name_size;
+    minimum := table + 36;
+    for i in 0 .. 9 {
+        offset := bytes.read_u32_le(data, table + 4 * i)->unwrap();
+        if offset < cast(u32) minimum || offset > cast(u32) (data.count - 4) do return .{};
+        minimum = cast(i32) offset + 4;
+    }
+    return osad.deserialize(Doc, data, allocator);
+}
+
+/// All packages and declarations from a single compilation, including private
+/// declarations. Filter by [[Doc_Visibility]] before publishing.
 Doc :: struct {
+    /// Version and offsets for this compilation.
     header: Doc_Header;
 
+    /// Package table indexed by package ID.
     packages:       [] Doc_Package;
+    /// Top-level functions, macros and overload groups.
     procedures:     [] Doc_Procedure;
+    /// Record definitions, including generic records.
     structures:     [] Doc_Structure;
+    /// Enum definitions in the compilation.
     enumerations:   [] Doc_Enum;
-    distinct_types: [] Doc_Distinct_Type; 
+    /// Nominal types with a separate underlying representation.
+    distinct_types: [] Doc_Distinct_Type;
+    /// Tagged unions and their alternatives.
     unions:         [] Doc_Union;
+    /// Values, aliases and interfaces outside the callable and aggregate tables.
+    declarations:   [] Doc_Declaration;
+    /// Operator registrations with their implementing signatures.
+    operators:      [] Doc_Operator;
+    /// File table indexed by source locations.
     files:          [] Doc_File;
 }
 
 
+/// Four-byte signature at the beginning of every documentation file.
 Doc_Magic_Bytes :: "ODOC"
 
+/// Format version, build metadata and byte offsets to each counted array.
 Doc_Header :: struct {
+    /// Four bytes spelling ODOC.
     magic_bytes: [4] u8;
+    /// Binary format version required by the reader.
     version: u32;
-    
+
+    /// Output name recorded by the compiler.
     program_name: str;
+    /// Build timestamp in seconds.
     build_time: u32;
 
+    /// Byte offset of the packages array from the start of the file.
     packages_info_start: u32;
+    /// Byte offset of the procedures array from the start of the file.
     procedures_info_start: u32;
+    /// Byte offset of the structures array from the start of the file.
     structures_info_start: u32;
+    /// Byte offset of the enumerations array from the start of the file.
     enumerations_info_start: u32;
+    /// Byte offset of the distinct types array from the start of the file.
     distinct_types_info_start: u32;
+    /// Byte offset of the union types array from the start of the file.
     union_types_info_start: u32;
+    /// Byte offset of the declarations array from the start of the file.
+    declarations_info_start: u32;
+    /// Byte offset of the operators array from the start of the file.
+    operators_info_start: u32;
+    /// Byte offset of the files array from the start of the file.
     files_info_start: u32;
 }
 
+/// Source path indexed by a zero-based file ID.
 Doc_File :: struct {
+    /// Index into the file table of a single compilation.
     Id :: #distinct i32
 
+    /// Reserved for package association. The writer currently emits zero.
     package_id: Doc_Package.Id;
+    /// Path recorded when the compiler loaded the file.
     name: str;
 }
 
+/// Source position with one-based line and column numbers.
 Doc_Location :: struct {
+    /// Zero-based index in the source file table.
     file_id: Doc_File.Id;
+    /// One-based line number.
     line: i32;
+    /// One-based column number.
     col: i32;
 }
 
+/// Package hierarchy and introduction blocks collected across source files.
 Doc_Package :: struct {
+    /// Index into the package table of a single compilation.
     Id :: #distinct i32
 
+    /// Index of this package in the document.
     id: Id;
+    /// Unqualified source name.
     name: str;             // i.e. 'io'
+    /// Full dotted path including parent packages.
     qualified_name: str;   // i.e. 'core.io'
 
+    /// Parent package identifier, with -1 for a root.
     parent: Id;
+    /// IDs of directly nested packages.
     subpackages: [] Id;
 
+    /// Documentation comments in source order, with the comment markers removed.
     notes: [] str;
 }
 
+/// Name, visibility, source location and Markdown shared by declarations.
 Doc_Entity :: struct {
+    /// Unqualified source name.
     name: str;
 
+    /// Scope from which this binding is accessible.
     visibility: Doc_Visibility;
+    /// Zero-based index in the package table.
     package_id: Doc_Package.Id;
+    /// Position of the definition in its source file.
     location: Doc_Location;
 
+    /// Documentation comments in source order, with the comment markers removed.
     notes: str;
 }
 
+/// Access scope. Only Public declarations belong in the published reference.
 Doc_Visibility :: enum {
+    /// Visible outside the declaring package.
     Public  :: 1;
+    /// Accessible within the declaring package.
     Package :: 2;
+    /// Restricted to the declaring file.
     Local   :: 3;
 }
 
+/// Callable signature. Overload groups store alternatives in `overloads`.
 Doc_Procedure :: struct {
+    /// Name, visibility, location and declaration notes.
     use base: Doc_Entity;
-    
+
+    /// Properties of a callable declaration.
     Flags :: enum #flags (u32) {
+        /// The body expands at the call site.
         Is_Macro      :: 1;
+        /// The implementation is supplied by the host.
         Is_Foreign    :: 2;
+        /// The callable groups alternative signatures.
         Is_Overloaded :: 4;
     }
+    /// Additional properties encoded by this type's Flags enum.
     flags: Flags;
 
+    /// Parameters in call order.
     params: [] Doc_Param;
+    /// Displayed result type, empty on an overload group.
     return_type: str;   // TODO: Make this not a string
 
     // Only used if this is an overloaded procedure
+    /// Alternatives of a matched procedure. Empty for an individual signature.
     overloads: [] Doc_Procedure;
 
+    /// Requirements on generic arguments.
     constraints: [] str;
 }
 
+/// Parameter spelling, displayed type and optional default expression.
 Doc_Param :: struct {
+    /// Unqualified source name.
     name: str;
+    /// Type as displayed in the signature.
     type: str;          // TODO: Make this not a string
+    /// Source expression for the default, empty when required.
     default_value: str;
 }
 
+/// Record definition with ordered fields, generic parameters and methods.
 Doc_Structure :: struct {
+    /// Name, visibility, location and declaration notes.
     use base: Doc_Entity;
 
+    /// Fields in definition order.
     members: [] Doc_Structure_Member;
+    /// Arguments used to specialize the type.
     polymorph_arguments: [] Doc_Param;
 
+    /// Requirements on generic arguments.
     constraints: [] str;
 
+    /// Procedures callable through this type, using their exposed names.
     methods: [] Doc_Procedure;
 }
 
+/// One field, including its initializer and whether it promotes members with `use`.
 Doc_Structure_Member :: struct {
+    /// Unqualified source name.
     name: str;
+    /// Type as displayed in the signature.
     type: str;          // TODO: Make this not a string
+    /// Source expression for the default, empty when required.
     default_value: str;
 
+    /// Field modifiers preserved from the source.
     Flags :: enum #flags {
+        /// The field exposes members through `use`.
         Is_Used;
     }
+    /// Additional properties encoded by this type's Flags enum.
     flags: Flags;
+    /// Documentation comments in source order, with the comment markers removed.
+    notes: str;
 }
 
+/// Enumeration with ordered values and a flag for bit sets.
 Doc_Enum :: struct {
+    /// Name, visibility, location and declaration notes.
     use base: Doc_Entity;
 
+    /// Named constants in declaration order.
     values: [] Doc_Enum_Value;
 
+    /// Options controlling interpretation of member values.
     Flags :: enum #flags {
+        /// Values can be combined as a bit mask.
         Is_Flags;
     }
+    /// Additional properties encoded by this type's Flags enum.
     flags: Flags;
 }
 
+/// Named enumeration constant with its integer representation.
 Doc_Enum_Value :: struct {
+    /// Unqualified source name.
     name: str;
+    /// Integer bit pattern assigned to the enum case.
     value: u64;
+    /// Documentation comments in source order, with the comment markers removed.
+    notes: str;
 }
 
+/// Nominal type, its underlying representation and associated methods.
 Doc_Distinct_Type :: struct {
+    /// Name, visibility, location and declaration notes.
     use base: Doc_Entity;
 
+    /// Underlying type of the distinct value.
     wrapped_type: str; // TODO: Make this not a string
 
+    /// Procedures callable through this type, using their exposed names.
     methods: [] Doc_Procedure;
 }
 
+/// Tagged alternatives, type parameters, constraints and associated methods.
 Doc_Union :: struct {
+    /// Name, visibility, location and declaration notes.
     use base: Doc_Entity;
 
+    /// Named alternatives in declaration order.
     variants: [] Doc_Union_Variant;
+    /// Arguments used to specialize the type.
     polymorph_arguments: [] Doc_Param;
 
+    /// Requirements on generic arguments.
     constraints: [] str;
 
+    /// Procedures callable through this type, using their exposed names.
     methods: [] Doc_Procedure;
 }
 
+/// One union case and the type of its payload.
 Doc_Union_Variant :: struct {
+    /// Unqualified source name.
     name: str;
+    /// Type as displayed in the signature.
     type: str;          // TODO: Make this not a string
+    /// Documentation comments in source order, with the comment markers removed.
+    notes: str;
+}
+
+/// A constant, variable, alias or interface. The source preserves the
+/// expression or requirements as written, before constant folding.
+Doc_Declaration :: struct {
+    /// Name, visibility, location and declaration notes.
+    use base: Doc_Entity;
+    /// One of constant, variable, alias, interface or builtin.
+    kind: str;
+    /// Source spelling of the declaration after its name and binding operator, or the type of a compiler builtin.
+    source: str;
+}
+
+/// A registered operator and its implementing signature. Inline definitions
+/// have no separately named implementation.
+Doc_Operator :: struct {
+    /// Operator symbol, including compound forms such as `[]=`.
+    spelling: str;
+    /// Name of the implementing binding, empty for anonymous implementations.
+    implementation: str;
+    /// Callable signature registered for this operator.
+    procedure: Doc_Procedure;
 }

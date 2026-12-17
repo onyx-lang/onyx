@@ -75,6 +75,7 @@ decode_as :: (j: Json, $T: type_expr) -> Result(T, Error) {
     return from_value(j.root, T);
 }
 
+/// Interprets the root as the requested Onyx type and returns conversion errors.
 Json.decode_as :: (use j: Json, $T: type_expr) -> Result(T, Error) {
     return from_value(root, T);
 }
@@ -134,10 +135,13 @@ decode_jsonl :: (data: str, $T: type_expr, allocator := context.allocator) -> Re
 /// Streaming decoder over a `Reader`. Each `decode` / `decode_as` reads the next JSON value
 /// and keeps leftover bytes for the next call, so JSONL and concatenated values both work.
 Decoder :: struct {
+    /// Parser state retained between consecutive values.
     parser: Parser
+    /// Storage for decoded values.
     allocator: Allocator
 }
 
+/// Initializes a decoder over a borrowed reader for repeated reads.
 Decoder.make :: (r: &io.Reader, allocator := context.allocator) -> Decoder {
     return .{
         parser = make_parser_reader(r, allocator)
@@ -145,6 +149,7 @@ Decoder.make :: (r: &io.Reader, allocator := context.allocator) -> Decoder {
     }
 }
 
+/// Releases parser resources. The caller manages the reader separately.
 Decoder.delete :: (d: &Decoder) {
     parser_free(&d.parser)
 }
@@ -157,6 +162,7 @@ Decoder.more :: (d: &Decoder) -> bool {
     return d.parser.current_token.kind != .Invalid
 }
 
+/// Reads the next JSON value from the input, returning a document or a parse error.
 Decoder.decode :: (d: &Decoder) -> Result(Json, Error) {
     if !d->more() {
         return .{ Err = .{ .EOF, d.parser.tokenizer.position } }
@@ -171,6 +177,7 @@ Decoder.decode :: (d: &Decoder) -> Result(Json, Error) {
     return .{ Ok = .{ d.allocator, root } }
 }
 
+/// Reads the next value into T, reporting incompatible fields as decoding errors.
 Decoder.decode_as :: (d: &Decoder, $T: type_expr) -> Result(T, Error) {
     obj := d->decode()->catch([err] {
         return return .{ Err = err }

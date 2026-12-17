@@ -7,19 +7,31 @@ use runtime
 /// A span of time, stored as nanoseconds. Can be negative.
 Duration :: #distinct i64
 
+/// Converts nanoseconds to a signed nanosecond interval. The result must fit in i64.
 Duration.from_ns :: (n: i64) -> Duration { return ~~n; }
+/// Converts microseconds to a signed nanosecond interval. The result must fit in i64.
 Duration.from_us :: (n: i64) -> Duration { return ~~(n * 1000); }
+/// Converts milliseconds to a signed nanosecond interval. The result must fit in i64.
 Duration.from_ms :: (n: i64) -> Duration { return ~~(n * 1000000); }
+/// Converts seconds to a signed nanosecond interval. The result must fit in i64.
 Duration.from_s  :: (n: i64) -> Duration { return ~~(n * 1000000000); }
+/// Converts minutes to a signed nanosecond interval. The result must fit in i64.
 Duration.from_min :: (n: i64) -> Duration { return ~~(n * 60000000000); }
+/// Converts hours to a signed nanosecond interval. The result must fit in i64.
 Duration.from_hour :: (n: i64) -> Duration { return ~~(n * 3600000000000); }
 
+/// Returns whole nanoseconds, truncating toward zero.
 Duration.as_ns  :: (d: Duration) -> i64 { return cast(i64) d; }
+/// Returns whole microseconds, truncating toward zero.
 Duration.as_us  :: (d: Duration) -> i64 { return cast(i64) d / 1000; }
+/// Returns whole milliseconds, truncating toward zero.
 Duration.as_ms  :: (d: Duration) -> i64 { return cast(i64) d / 1000000; }
+/// Returns whole seconds, truncating toward zero.
 Duration.as_s   :: (d: Duration) -> i64 { return cast(i64) d / 1000000000; }
+/// Returns seconds including the fractional part.
 Duration.as_s_f :: (d: Duration) -> f64 { return cast(f64, cast(i64) d) / 1000000000.0; }
 
+/// Returns the magnitude of the interval, provided it fits in signed 64-bit nanoseconds.
 Duration.abs :: (d: Duration) -> Duration {
     n := cast(i64) d;
     if n < 0 do n = -n;
@@ -31,25 +43,43 @@ Duration.sleep :: (d: Duration) {
     sleep(d);
 }
 
+/// An interval of one nanosecond.
 NANOSECOND  :: Duration.from_ns(1)
+/// An interval of one microsecond.
 MICROSECOND :: Duration.from_us(1)
+/// An interval of one millisecond.
 MILLISECOND :: Duration.from_ms(1)
+/// An interval of one second.
 SECOND      :: Duration.from_s(1)
+/// An interval of one minute.
 MINUTE      :: Duration.from_min(1)
+/// An interval of one hour.
 HOUR        :: Duration.from_hour(1)
 
+/// Adds a duration to the left operand.
 #operator + (a, b: Duration) -> Duration { return ~~(cast(i64) a + cast(i64) b); }
+/// Subtracts the second operand from the first.
 #operator - (a, b: Duration) -> Duration { return ~~(cast(i64) a - cast(i64) b); }
+/// Scales an interval by an integer factor.
 #operator * (d: Duration, n: i64) -> Duration { return ~~(cast(i64) d * n); }
+/// Scales an interval by an integer factor.
 #operator * (n: i64, d: Duration) -> Duration { return ~~(n * cast(i64) d); }
+/// Divides by a nonzero operand, truncating toward zero.
 #operator / (d: Duration, n: i64) -> Duration { return ~~(cast(i64) d / n); }
+/// Divides by a nonzero operand, truncating toward zero.
 #operator / (a, b: Duration) -> i64 { return cast(i64) a / cast(i64) b; }
 
+/// Tests equality of the stored values.
 #operator == (a, b: Duration) => cast(i64) a == cast(i64) b
+/// Tests whether the stored values differ.
 #operator != (a, b: Duration) => cast(i64) a != cast(i64) b
+/// Tests strict ascending order.
 #operator <  (a, b: Duration) => cast(i64) a <  cast(i64) b
+/// Tests ascending order including equality.
 #operator <= (a, b: Duration) => cast(i64) a <= cast(i64) b
+/// Tests strict descending order.
 #operator >  (a, b: Duration) => cast(i64) a >  cast(i64) b
+/// Tests descending order including equality.
 #operator >= (a, b: Duration) => cast(i64) a >= cast(i64) b
 
 @conv.Custom_Format_Proc.{ Duration }

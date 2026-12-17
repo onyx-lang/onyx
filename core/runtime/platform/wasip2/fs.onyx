@@ -3,12 +3,18 @@ package runtime.platform
 use core {*}
 use wasi.cli.v0_2_12 {*}
 
+/// Platform handle and state for an open file.
 FileData :: struct {
+    /// Component filesystem resource for this file.
     desc: Descriptor;
+    /// Access mode used when opening the file.
     mode: os.OpenMode = .Invalid;
+    /// Current byte position for sequential transfers.
     offset: u64;
+    /// Opens a path with the requested file mode.
     open: bool;
     // 0 is a filesystem descriptor. 1, 2 and 3 are stdin, stdout and stderr.
+    /// Wraps a standard stream as a file.
     stdio: u8;
 }
 
@@ -115,6 +121,7 @@ fill_stat :: (st: DescriptorStat, out: &os.FileStat) {
     }
 }
 
+/// Opens a path with the requested access mode.
 __file_open :: (path: str, mode := os.OpenMode.Read, flags := os.OpenFlags.{}) -> (FileData, os.FileError) {
     if mode == .Invalid do return .{}, .BadMode;
 
@@ -176,6 +183,7 @@ __file_open :: (path: str, mode := os.OpenMode.Read, flags := os.OpenFlags.{}) -
     }
 }
 
+/// Releases the file handle.
 __file_close :: (file: FileData) -> os.FileError {
     if !file.open || file.stdio != 0 do return .None;
     Descriptor.drop(file.desc);
@@ -197,14 +205,17 @@ stat_at :: (path: str, out: &os.FileStat, follow: bool) -> bool {
     }
 }
 
+/// Queries file metadata by path.
 __file_stat :: (path: str, out: &os.FileStat) -> bool {
     return stat_at(path, out, true);
 }
 
+/// Queries metadata without following the final symbolic link.
 __file_lstat :: (path: str, out: &os.FileStat) -> bool {
     return stat_at(path, out, false);
 }
 
+/// Creates a symbolic link to a target path.
 __file_symlink :: (target: str, link_path: str) -> bool {
     parent, relative := resolve(link_path);
     if parent.handle == 0 do return false;
@@ -214,6 +225,7 @@ __file_symlink :: (target: str, link_path: str) -> bool {
     }
 }
 
+/// Creates another hard link to the same file.
 __file_link :: (target: str, link_path: str) -> bool {
     old_dir, old_path := resolve(target);
     new_dir, new_path := resolve(link_path);
@@ -225,6 +237,7 @@ __file_link :: (target: str, link_path: str) -> bool {
     }
 }
 
+/// Reads the target path stored in a symbolic link.
 __file_readlink :: (path: str, buf: [] u8) -> i32 {
     parent, relative := resolve(path);
     if parent.handle == 0 do return -1;
@@ -240,6 +253,7 @@ __file_readlink :: (path: str, buf: [] u8) -> i32 {
     }
 }
 
+/// Changes a file's length in bytes.
 __file_truncate :: (file: FileData, size: i64) -> bool {
     if !file.open || file.stdio != 0 do return false;
     switch Descriptor.set_size(file.desc, cast(u64) size) {
@@ -248,11 +262,13 @@ __file_truncate :: (file: FileData, size: i64) -> bool {
     }
 }
 
+/// Tests whether a path resolves to a file.
 __file_exists :: (path: str) -> bool {
     st: os.FileStat;
     return stat_at(path, &st, true);
 }
 
+/// Unlinks the named file.
 __file_remove :: (path: str) -> bool {
     parent, relative := resolve(path);
     if parent.handle == 0 do return false;
@@ -262,6 +278,7 @@ __file_remove :: (path: str) -> bool {
     }
 }
 
+/// Moves a file to a new path.
 __file_rename :: (old_path: str, new_path: str) -> bool {
     old_dir, old_rel := resolve(old_path);
     new_dir, new_rel := resolve(new_path);
@@ -303,6 +320,7 @@ write_at_desc :: (desc: Descriptor, at: u64, buffer: [] u8) -> Result(u32, io.Er
     }
 }
 
+/// Dispatch table used by the stream interface for files.
 __file_stream_vtable := io.Stream_Vtable.{
     seek = (use fs: &os.File, to: i32, whence: io.SeekFrom) -> io.Error {
         if data.stdio != 0 do return .NotImplemented;
@@ -434,13 +452,18 @@ __file_stream_vtable := io.Stream_Vtable.{
     },
 }
 
+/// Directory enumeration state owned by the caller. Close after the final read.
 WasiDirectory :: struct {
+    /// Component directory resource.
     desc: Descriptor;
+    /// Iterator over directory entries.
     stream: DirectoryEntryStream;
 }
 
+/// Platform handle for an open directory enumeration.
 DirectoryData :: &WasiDirectory;
 
+/// Opens a directory for sequential enumeration.
 __dir_open :: (path: str, dir: &DirectoryData) -> bool {
     parent, relative := resolve(path);
     if parent.handle == 0 do return false;
@@ -465,6 +488,7 @@ __dir_open :: (path: str, dir: &DirectoryData) -> bool {
     return false;
 }
 
+/// Releases directory enumeration state.
 __dir_close :: (dir: DirectoryData) {
     if !dir do return;
     DirectoryEntryStream.drop(dir.stream);
@@ -472,6 +496,7 @@ __dir_close :: (dir: DirectoryData) {
     cfree(dir);
 }
 
+/// Retrieves the next directory entry.
 __dir_read :: (dir: DirectoryData, out_entry: &os.DirectoryEntry) -> bool {
     while true {
         switch DirectoryEntryStream.read_directory_entry(dir.stream) {
@@ -510,6 +535,7 @@ __dir_read :: (dir: DirectoryData, out_entry: &os.DirectoryEntry) -> bool {
     return false;
 }
 
+/// Creates one directory at the requested path.
 __dir_create :: (path: str) -> bool {
     parent, relative := resolve(path);
     if parent.handle == 0 do return false;
@@ -519,6 +545,7 @@ __dir_create :: (path: str) -> bool {
     }
 }
 
+/// Removes an empty directory.
 __dir_remove :: (path: str) -> bool {
     parent, relative := resolve(path);
     if parent.handle == 0 do return false;
@@ -528,11 +555,13 @@ __dir_remove :: (path: str) -> bool {
     }
 }
 
+/// Changes the working directory for relative paths.
 __chdir :: (path: str) -> bool {
     _ := path;
     return false;
 }
 
+/// Reads the working directory used for relative paths.
 __getcwd :: () -> str {
     switch Environment.initial_cwd() {
         case .Some as path do return path;

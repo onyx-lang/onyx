@@ -8,9 +8,11 @@ package core.sync
 /// course, you store the pointer somewhere else, but then you are just being
 /// a bad citizen of the programming language ;) ).
 MutexGuard :: struct (T: type_expr) {
+    /// Opaque storage for the mutex and protected value.
     _: [(sizeof T) + (sizeof Mutex)] u8;
 }
 
+/// Initializes a mutex around a default or supplied value.
 MutexGuard.make :: #match #local {}
 
 #overload
@@ -28,6 +30,7 @@ MutexGuard.make :: (v: $T) -> MutexGuard(T) {
     return *cast(&MutexGuard(T)) &mg;
 }
 
+/// Locks the guard while the block uses a pointer to the value. Never retain that pointer after the block.
 MutexGuard.with :: macro (__guard: &MutexGuard, body: Code) -> u32 {
     _unwrap_mutex_guard :: _unwrap_mutex_guard
 

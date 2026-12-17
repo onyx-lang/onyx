@@ -1,226 +1,373 @@
 // A lot of these names have been copied from JAI's introspection system. This is just because
 // I don't want to mentally bike-shed about the names; I just want to get something working.
 
+/// Inspect the representation of a `type_expr` at runtime. Check the kind before reading
+/// type-specific metadata. Reflection requires the target to include type information.
+///
+/// Look up the offset of a field by its source name.
+///
+/// ```onyx
+/// use core {*}
+/// use runtime.info
+/// main :: () {
+///     Pair :: struct { x: i32; y: i32; }
+///     field := info.get_struct_member(Pair, "y");
+///     assert(field != null && field.offset == 4, "second field");
+/// }
+/// ```
 package runtime.info
 
+/// Common header for runtime type records. Inspect `kind` before using a cast helper.
 Type_Info :: struct {
     // This must match the order of the elements in onyxtypes.h
+    /// Selects the concrete metadata record after the common header.
     Kind :: enum {
+        /// Unused discriminator.
         Invalid            :: 0x00; // Unused
+        /// Use the `Type_Info_Basic` layout.
         Basic              :: 0x01;
+        /// Use the `Type_Info_Pointer` layout.
         Pointer            :: 0x02;
+        /// Use the `Type_Info_Multi_Pointer` layout.
         Multi_Pointer      :: 0x03;
+        /// Use the `Type_Info_Function` layout.
         Function           :: 0x04;
+        /// Use the `Type_Info_Struct` layout.
         Struct             :: 0x05;
+        /// Use the `Type_Info_Polymorphic_Struct` layout.
         Polymorphic_Struct :: 0x06;
+        /// Use the `Type_Info_Compound` layout.
         Compound           :: 0x07;
+        /// Use the `Type_Info_Array` layout.
         Array              :: 0x08;
+        /// Use the `Type_Info_Slice` layout.
         Slice              :: 0x09;
+        /// Use the `Type_Info_Dynamic_Array` layout.
         Dynamic_Array      :: 0x0A;
+        /// Use the `Type_Info_Variadic_Argument` layout.
         Variadic_Argument  :: 0x0B;
+        /// Use the `Type_Info_Enum` layout.
         Enum               :: 0x0C;
+        /// Use the `Type_Info_Distinct` layout.
         Distinct           :: 0x0D;
+        /// Use the `Type_Info_Union` layout.
         Union              :: 0x0E;
+        /// Use the `Type_Info_Polymorphic_Union` layout.
         Polymorphic_Union  :: 0x0F;
     }
 
+    /// Selects the record layout following this header.
     kind := Kind.Invalid;
+    /// Storage required for one value in bytes.
     size: u32;
 
     // Does this need to know alignment? Probably?
+    /// Required byte alignment for a value.
     alignment: u32;
 }
 
+/// Reflection metadata for basic types.
 Type_Info_Basic :: struct {
+    /// Common layout and kind information used by reflection helpers.
     use base : Type_Info;
 
     // This must match the order of the elements in BasicKind in onyxtypes.h
+    /// Primitive layout, including lane width for vector types.
     Kind :: enum {
+        /// Absence of a returned value.
         Void  :: 0x00;
+        /// Boolean truth value.
         Bool  :: 0x01;
 
+        /// Integer literal before width selection.
         Unsized_Int :: 0x02;
+        /// 8-bit signed integer representation.
         I8    :: 0x03;
+        /// 8-bit unsigned integer representation.
         U8    :: 0x04;
+        /// 16-bit signed integer representation.
         I16   :: 0x05;
+        /// 16-bit unsigned integer representation.
         U16   :: 0x06;
+        /// 32-bit signed integer representation.
         I32   :: 0x07;
+        /// 32-bit unsigned integer representation.
         U32   :: 0x08;
+        /// 64-bit signed integer representation.
         I64   :: 0x09;
+        /// 64-bit unsigned integer representation.
         U64   :: 0x0a;
 
+        /// Floating literal before precision selection.
         Unsized_Float :: 0x0b;
+        /// 32-bit floating-point representation.
         F32   :: 0x0c;
+        /// 64-bit floating-point representation.
         F64   :: 0x0d;
 
+        /// Pointer with no element type.
         Rawptr :: 0x0e;
 
+        /// 16 lanes of 8-bit signed integer representation.
         I8X16 :: 0x0f;
+        /// 8 lanes of 16-bit signed integer representation.
         I16X8 :: 0x10;
+        /// 4 lanes of 32-bit signed integer representation.
         I32X4 :: 0x11;
+        /// 2 lanes of 64-bit signed integer representation.
         I64X2 :: 0x12;
+        /// 4 lanes of 32-bit floating-point representation.
         F32X4 :: 0x13;
+        /// 2 lanes of 64-bit floating-point representation.
         F64X2 :: 0x14;
+        /// Uninterpreted 128-bit vector.
         V128  :: 0x15;
 
+        /// Runtime identifier for a type.
         Type_Index :: 0x16;
     }
 
+    /// Primitive representation, including numeric width and signedness.
     basic_kind: Kind;
 }
 
+/// Reflection metadata for pointer types.
 Type_Info_Pointer :: struct {
+    /// Common layout and kind information used by reflection helpers.
     use base : Type_Info;
 
     // @Rename
+    /// Type addressed by the pointer.
     to: type_expr;
 }
 
+/// Reflection metadata for multi pointer types.
 Type_Info_Multi_Pointer :: struct {
+    /// Common layout and kind information used by reflection helpers.
     use base : Type_Info;
 
     // @Rename
+    /// Type addressed by the pointer.
     to: type_expr;
 }
 
+/// Reflection metadata for function types.
 Type_Info_Function :: struct {
+    /// Common layout and kind information used by reflection helpers.
     use base : Type_Info;
 
+    /// Runtime type of the result, including compound returns.
     return_type:        type_expr;
+    /// Argument types in call order.
     parameter_types: [] type_expr;
 
+    /// Whether the procedure accepts a variable number of arguments.
     is_variadic: bool;
+    /// Whether calls use the C calling convention.
     is_cproc: u32;
 }
 
+/// Reflection metadata for array types.
 Type_Info_Array :: struct {
+    /// Common layout and kind information used by reflection helpers.
     use base : Type_Info;
 
     // @Rename
+    /// Runtime type of each element.
     of: type_expr;
+    /// Fixed number of array elements.
     count: u32;
 }
 
+/// Reflection metadata for slice types.
 Type_Info_Slice :: struct {
+    /// Common layout and kind information used by reflection helpers.
     use base : Type_Info;
 
     // @Rename
+    /// Runtime type of each element.
     of: type_expr;
 }
 
+/// Reflection metadata for dynamic array types.
 Type_Info_Dynamic_Array :: struct {
+    /// Common layout and kind information used by reflection helpers.
     use base : Type_Info;
 
     // @Rename
+    /// Runtime type of each element.
     of: type_expr;
 }
 
+/// Reflection metadata for variadic argument types.
 Type_Info_Variadic_Argument :: struct {
+    /// Common layout and kind information used by reflection helpers.
     use base : Type_Info;
 
     // @Rename
+    /// Runtime type of each element.
     of: type_expr;
 }
 
+/// Reflection metadata for enum types.
 Type_Info_Enum :: struct {
+    /// Common layout and kind information used by reflection helpers.
     use base : Type_Info;
 
+    /// Name and backing value of one enum constant.
     Member :: struct {
+        /// Name as declared in the enclosing type.
         name: str;
+        /// Integer representation assigned to the member.
         value: u64; // This assumes enums are always represented as ints.
     }
 
     // This is first for better alignment
+    /// Integer representation used for enum values.
     backing_type: type_expr;
+    /// Declared type name.
     name: str;
+    /// Member descriptors in declaration order.
     members: [] Member;
 
+    /// Whether multiple values can be combined as a bit mask.
     is_flags: bool;
 }
 
+/// Reflection metadata for struct types.
 Type_Info_Struct :: struct {
+    /// Common layout and kind information used by reflection helpers.
     use base : Type_Info;
 
+    /// Location, type and initialization metadata for one field.
     Member :: struct {
+        /// Name as declared in the enclosing type.
         name: str;
+        /// Byte displacement from the start of the struct.
         offset: u32;
+        /// Declared type of the field.
         type: type_expr;
 
+        /// Whether `use` promotes this field's members.
         used: bool;
+        /// Pointer to the compile-time default, or null when absent or unknown.
         default: rawptr; // Pointer to the initial value of the same type as the member.
                          // null if no default value is given, or if it is not compile time known.
 
                          // As another thought. This could become a thunk that get the default value
                          // at runtime or returns the value.
 
+        /// Annotations attached to this declaration.
         tags: [] any;
     }
 
+    /// Polymorphic declaration from which this concrete type was built.
     constructed_from: type_expr;
+    /// Declared type name.
     name: str;
+    /// Member descriptors in declaration order.
     members: [] Member;
+    /// Arguments supplied when specializing the declaration.
     parameters: [] any;
+    /// Tags on the type declaration.
     tags: [] any;
 
+    /// Named procedure available on this type.
     Method :: struct {
+        /// Name exposed by the type.
         name: str;
+        /// Type-erased procedure value.
         func: any;
     }
+    /// Method names and type-erased procedure values.
     methods: [] Method;
 }
 
+/// Reflection metadata for polymorphic struct types.
 Type_Info_Polymorphic_Struct :: struct {
+    /// Common layout and kind information used by reflection helpers.
     use base : Type_Info;
 
+    /// Declared type name for diagnostic output.
     name: str;
+    /// Annotations attached to this declaration.
     tags: [] any;
 }
 
+/// Reflection metadata for compound types.
 Type_Info_Compound :: struct {
+    /// Common layout and kind information used by reflection helpers.
     use base : Type_Info;
 
+    /// Component types in positional order.
     components : [] type_expr;
 }
 
+/// Reflection metadata for distinct types.
 Type_Info_Distinct :: struct {
+    /// Common layout and kind information used by reflection helpers.
     use base : Type_Info;
 
+    /// Underlying representation of the distinct type.
     base_type: type_expr;
+    /// Declared type name for diagnostic output.
     name: str;
 }
 
+/// Reflection metadata for union types.
 Type_Info_Union :: struct {
+    /// Common layout and kind information used by reflection helpers.
     use base : Type_Info;
 
+    /// Discriminant and payload type for a union alternative.
     Variant :: struct {
+        /// Name as declared in the enclosing type.
         name: str;
+        /// Numeric discriminant selecting this variant.
         tag_value: u32;
+        /// Type of the variant payload.
         type: type_expr;
 
+        /// Annotations attached to this declaration.
         tags: [] any;
     }
 
+    /// Polymorphic declaration from which this concrete type was built.
     constructed_from: type_expr;
+    /// Enum that discriminates the active union variant.
     tag_enum: type_expr;
+    /// Declared type name.
     name: str;
+    /// Variant names, discriminants and payload types.
     variants: [] Variant;
+    /// Arguments supplied when specializing the declaration.
     parameters: [] any;
+    /// Tags on the type declaration.
     tags: [] any;
 
+    /// Named procedure available on this type.
     Method :: struct {
+        /// Name exposed by the type.
         name: str;
+        /// Type-erased procedure value.
         func: any;
     }
+    /// Method names and type-erased procedure values.
     methods: [] Method;
 }
 
+/// Reflection metadata for polymorphic union types.
 Type_Info_Polymorphic_Union :: struct {
+    /// Common layout and kind information used by reflection helpers.
     use base : Type_Info;
 
+    /// Declared type name for diagnostic output.
     name: str;
+    /// Annotations attached to this declaration.
     tags: [] any;
 }
 
+/// Looks up the runtime record for a type identifier.
 get_type_info :: (t: type_expr) -> &Type_Info {
     #if Type_Info_Enabled {
         return cast(&Type_Info) t;
@@ -233,20 +380,35 @@ get_type_info :: (t: type_expr) -> &Type_Info {
 
 type_expr.info :: get_type_info
 
+/// Cast to `Type_Info_Basic` without checking the kind. Verify the discriminator first.
 Type_Info.as_basic             :: (t: &Type_Info) => cast(&Type_Info_Basic, t);
+/// Cast to `Type_Info_Pointer` without checking the kind. Verify the discriminator first.
 Type_Info.as_pointer           :: (t: &Type_Info) => cast(&Type_Info_Pointer, t);
+/// Cast to `Type_Info_Multi_Pointer` without checking the kind. Verify the discriminator first.
 Type_Info.as_multi_pointer     :: (t: &Type_Info) => cast(&Type_Info_Multi_Pointer, t);
+/// Cast to `Type_Info_Function` without checking the kind. Verify the discriminator first.
 Type_Info.as_function          :: (t: &Type_Info) => cast(&Type_Info_Function, t);
+/// Cast to `Type_Info_Array` without checking the kind. Verify the discriminator first.
 Type_Info.as_array             :: (t: &Type_Info) => cast(&Type_Info_Array, t);
+/// Cast to `Type_Info_Slice` without checking the kind. Verify the discriminator first.
 Type_Info.as_slice             :: (t: &Type_Info) => cast(&Type_Info_Slice, t);
+/// Cast to `Type_Info_Dynamic_Array` without checking the kind. Verify the discriminator first.
 Type_Info.as_dynamic_array     :: (t: &Type_Info) => cast(&Type_Info_Dynamic_Array, t);
+/// Cast to `Type_Info_Variadic_Argument` without checking the kind. Verify the discriminator first.
 Type_Info.as_variadic_argument :: (t: &Type_Info) => cast(&Type_Info_Variadic_Argument, t);
+/// Cast to `Type_Info_Enum` without checking the kind. Verify the discriminator first.
 Type_Info.as_enum              :: (t: &Type_Info) => cast(&Type_Info_Enum, t);
+/// Cast to `Type_Info_Struct` without checking the kind. Verify the discriminator first.
 Type_Info.as_struct            :: (t: &Type_Info) => cast(&Type_Info_Struct, t);
+/// Cast to `Type_Info_Polymorphic_Struct` without checking the kind. Verify the discriminator first.
 Type_Info.as_poly_struct       :: (t: &Type_Info) => cast(&Type_Info_Polymorphic_Struct, t);
+/// Cast to `Type_Info_Union` without checking the kind. Verify the discriminator first.
 Type_Info.as_union             :: (t: &Type_Info) => cast(&Type_Info_Union, t);
+/// Cast to `Type_Info_Polymorphic_Union` without checking the kind. Verify the discriminator first.
 Type_Info.as_poly_union        :: (t: &Type_Info) => cast(&Type_Info_Polymorphic_Union, t);
+/// Cast to `Type_Info_Distinct` without checking the kind. Verify the discriminator first.
 Type_Info.as_distinct          :: (t: &Type_Info) => cast(&Type_Info_Distinct, t);
+/// Cast to `Type_Info_Compound` without checking the kind. Verify the discriminator first.
 Type_Info.as_compound          :: (t: &Type_Info) => cast(&Type_Info_Compound, t);
 
 

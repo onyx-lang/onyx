@@ -13,8 +13,10 @@ use core.net {
 }
 use core {Result, string, io}
 
+/// Platform representation of a socket handle.
 SocketData :: wasi.FileDescriptor
 
+/// Creates a socket for the selected address family and protocol.
 __net_sock_create :: (af: SocketFamily, type: SocketType, proto: SocketProto) -> Result(SocketData, io.Error) {
     family    := cast(wasi.AddressFamily) cast(u32) af;
     socktype  := switch type {
@@ -33,6 +35,7 @@ __net_sock_create :: (af: SocketFamily, type: SocketType, proto: SocketProto) ->
     return .{ Err = .CreationFailed };
 }
 
+/// Queries the socket's current state.
 __net_sock_status :: (s: SocketData) -> SocketStatus {
     status: wasi.SockStatus;
     if wasi.sock_status(s, &status) != .Success {
@@ -47,6 +50,7 @@ __net_sock_status :: (s: SocketData) -> SocketStatus {
     };
 }
 
+/// Configures a boolean socket option.
 __net_sock_opt_flag :: (s: SocketData, sockopt: SocketOption, flag: bool) -> bool {
     if sockopt == .NonBlocking {
         return wasi.fd_fdstat_set_flags(s, wasi.FDFlags.NonBlock if flag else 0) == .Success;
@@ -60,14 +64,17 @@ __net_sock_opt_flag :: (s: SocketData, sockopt: SocketOption, flag: bool) -> boo
     return wasi.sock_set_opt_flag(s, opt, flag) == .Success;
 }
 
+/// Configures a time-valued socket option.
 __net_sock_opt_time :: (s: SocketData, sockopt: SocketOption, time: ? u64) -> bool {
     return false;
 }
 
+/// Configures a size-valued socket option.
 __net_sock_opt_size :: (s: SocketData, sockopt: SocketOption, size: i64) -> bool {
     return false;
 }
 
+/// Associates the socket with a local address.
 __net_sock_bind :: (s: SocketData, addr: &SocketAddress) -> bool {
     target: wasi.AddrPort;
     socket_addr_to_wasix_addr(addr, &target);
@@ -75,10 +82,12 @@ __net_sock_bind :: (s: SocketData, addr: &SocketAddress) -> bool {
     return wasi.sock_bind(s, &target) == .Success;
 }
 
+/// Queues incoming connection requests.
 __net_sock_listen :: (s: SocketData, backlog: i32) -> bool {
     return wasi.sock_listen(s, backlog) == .Success;
 }
 
+/// Accepts an incoming connection on a listening socket.
 __net_sock_accept :: (s: SocketData, out: &SocketAddress) -> Result(SocketData, io.Error) {
     new_sock: SocketData;
     addr: wasi.AddrPort;
@@ -93,6 +102,7 @@ __net_sock_accept :: (s: SocketData, out: &SocketAddress) -> Result(SocketData, 
     return .{ Ok = new_sock };
 }
 
+/// Initiates a connection to a remote address.
 __net_sock_connect :: (s: SocketData, addr: &SocketAddress) -> io.Error {
     target: wasi.AddrPort;
     socket_addr_to_wasix_addr(addr, &target);
@@ -107,6 +117,7 @@ __net_sock_connect :: (s: SocketData, addr: &SocketAddress) -> io.Error {
     };
 }
 
+/// Receives a datagram and its sender address.
 __net_sock_recv_from :: (s: SocketData, buf: [] u8, out: &SocketAddress) -> Result(i32, io.Error) {
     vec := wasi.IOVec.{ buf = cast(i32) buf.data, len = buf.count };
 
@@ -123,6 +134,7 @@ __net_sock_recv_from :: (s: SocketData, buf: [] u8, out: &SocketAddress) -> Resu
     };
 }
 
+/// Sends a datagram to a specified address.
 __net_sock_send_to :: (s: SocketData, buf: [] u8, addr: &SocketAddress) -> Result(i32, io.Error) {
     vec := wasi.IOVec.{ buf = cast(i32) buf.data, len = buf.count };
 
@@ -136,6 +148,7 @@ __net_sock_send_to :: (s: SocketData, buf: [] u8, addr: &SocketAddress) -> Resul
     };
 }
 
+/// Receives bytes from a connected socket.
 __net_sock_recv :: (s: SocketData, buf: [] u8) -> Result(i32, io.Error) {
     vec := wasi.IOVec.{ buf = cast(i32) buf.data, len = buf.count };
 
@@ -148,6 +161,7 @@ __net_sock_recv :: (s: SocketData, buf: [] u8) -> Result(i32, io.Error) {
     };
 }
 
+/// Sends bytes on a connected socket.
 __net_sock_send :: (s: SocketData, buf: [] u8) -> Result(i32, io.Error) {
     vec := wasi.IOVec.{ buf = cast(i32) buf.data, len = buf.count };
 
@@ -159,6 +173,7 @@ __net_sock_send :: (s: SocketData, buf: [] u8) -> Result(i32, io.Error) {
     };
 }
 
+/// Disables transfers in the selected direction.
 __net_sock_shutdown :: (s: SocketData, how: SocketShutdown) -> io.Error {
     sd := switch how {
         case .Read => wasi.SDFlags.RD;
@@ -172,10 +187,12 @@ __net_sock_shutdown :: (s: SocketData, how: SocketShutdown) -> io.Error {
     };
 }
 
+/// Releases a socket handle.
 __net_sock_close :: (s: SocketData) -> void {
     wasi.fd_close(s);
 }
 
+/// Resolves a host name to network addresses.
 __net_resolve :: (host: str, port: u16, out_addrs: [] ResolveResult) -> i32 {
     use addrbuf := make([] wasi.Addr, out_addrs.count);
 

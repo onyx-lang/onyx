@@ -1,3 +1,21 @@
+/// Build lazy pipelines with `Iterator.from`. Transform or filter items before consuming
+/// them with a loop or collection operation. An iterator may own state and should be
+/// consumed or closed once.
+///
+/// Sum the squares of even numbers without building an intermediate array.
+///
+/// ```onyx
+/// use core {*}
+///
+/// main :: () {
+///     squares := Iterator.from(1 .. 7)
+///         ->filter(x => x % 2 == 0)
+///         ->map(x => x * x);
+///     total := 0;
+///     for square in squares do total += square;
+///     assert(total == 56, "4 + 16 + 36");
+/// }
+/// ```
 package core.iter
 
 use core
@@ -26,11 +44,15 @@ use core.intrinsics.types {type_is_struct}
 /// be used to create "resources" that automatically close when you
 /// are done with them.
 Iterator :: struct (Iter_Type: type_expr) {
+    /// Opaque state passed to the callbacks.
     data:   rawptr;
+    /// Advances the state and returns None at exhaustion.
     next:   (data: rawptr) -> Optional(Iter_Type);
+    /// Releases resources associated with the state.
     close:  (data: rawptr) -> void = null_proc;
 }
 
+/// Convenient name for [[core.iter.Iterator]].
 builtin.Iterator :: Iterator
 
 #overload
@@ -84,6 +106,7 @@ __for_expansion :: macro (iterator: Iterator($T), $flags: __For_Expansion_Flags,
 }
 
 
+/// Method form of [[core.iter.as_iter]].
 Iterator.from :: as_iter
 Iterator.next :: next
 Iterator.close :: close
@@ -91,36 +114,54 @@ Iterator.next_opt :: next_opt
 Iterator.empty :: empty
 Iterator.counter :: counter
 
+/// Method form of [[core.iter.filter]].
 Iterator.filter :: filter;
+/// Method form of [[core.iter.map]].
 Iterator.map :: map;
+/// Method form of [[core.iter.flat_map]].
 Iterator.flat_map :: flat_map;
 Iterator.zip :: zip;
 
 Iterator.take :: take;
 Iterator.take_while :: take_while;
 Iterator.skip :: skip;
+/// Method form of [[core.iter.skip_while]].
 Iterator.skip_while :: skip_while;
 
 Iterator.flatten :: flatten;
+/// Method form of [[core.iter.enumerate]].
 Iterator.enumerate :: enumerate;
 Iterator.group_by :: group_by;
 
+/// Method form of [[core.iter.find]].
 Iterator.find :: find;
+/// Method form of [[core.iter.fold]].
 Iterator.fold :: fold;
+/// Method form of [[core.iter.fold1]].
 Iterator.fold1 :: fold1;
+/// Method form of [[core.iter.scan]].
 Iterator.scan :: scan
+/// Method form of [[core.iter.scan1]].
 Iterator.scan1 :: scan1
+/// Method form of [[core.iter.count]].
 Iterator.count :: count;
+/// Method form of [[core.iter.some]].
 Iterator.some :: some;
+/// Method form of [[core.iter.every]].
 Iterator.every :: every;
+/// Method form of [[core.iter.sum]].
 Iterator.sum   :: sum;
 Iterator.collect :: to_array;
 Iterator.collect_map :: to_map;
 Iterator.collect_set :: to_set;
 
+/// Method form of [[core.iter.generator]].
 Iterator.generator :: generator
+/// Method form of [[core.iter.generator_no_copy]].
 Iterator.generator_no_copy :: generator_no_copy
+/// Method form of [[core.iter.comp]].
 Iterator.comp :: comp
+/// Method form of [[core.iter.prod]].
 Iterator.prod :: prod
 
 Iterator.single :: single
@@ -776,6 +817,7 @@ as_iter :: (r: range64) => generator(
 // Iterator reducing
 //
 
+/// Consumes items until the predicate succeeds. Returns None if the input ends first.
 find :: #match #local {}
 
 #overload
@@ -838,7 +880,7 @@ fold1 :: (it: Iterator($T), combine: (T, T) -> T) -> ? T {
 
 
 
-///
+/// Yields each new accumulator after combining the next input with the running value.
 scan :: #match #local {}
 
 #overload
@@ -867,7 +909,7 @@ scan :: (it: Iterator($T), initial_value: $R, combine: (T, R) -> R) -> Iterator(
 }
 
 
-///
+/// Yields the first item, then successive accumulated values. Empty input produces no results.
 scan1 :: #match #local {}
 
 #overload
@@ -1122,6 +1164,7 @@ generator :: (ctx: &$Ctx, gen: (&Ctx) -> ? $T, close: (&Ctx) -> void) -> Iterato
     };
 }
 
+/// Wraps an existing context pointer without copying it. Keep it valid until the close callback runs.
 generator_no_copy :: #match #local {}
 
 #overload
@@ -1181,6 +1224,7 @@ group_by :: (it: Iterator($T), cmp: (T, T) -> bool) -> Iterator(Pair(T, Iterator
     // A simple iterator transformer that protects
     // the retrieving of the next value by using
     // a mutex, making the iterator thread-safe.
+    /// Serializes access to a shared iterator with a mutex so workers can claim successive items.
     distributor :: #match #local {}
 
     #overload

@@ -1,3 +1,6 @@
+/// Coordinate work between threads. Protect shared state with a mutex, send values over a
+/// channel, or use a barrier to wait for a group. Build with threading enabled on a
+/// supported platform.
 package core.sync
 
 use runtime
@@ -24,7 +27,9 @@ use core.thread { Thread_ID }
 ///     Atomically set it to 0.
 ///     Notify at most 1 other thread about this change.
 Mutex :: struct {
+    /// Atomic word recording lock state.
     lock  : i32;
+    /// Identifier of the thread holding the lock.
     owner : Thread_ID;
 }
 

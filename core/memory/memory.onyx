@@ -1,3 +1,6 @@
+/// Allocate slices, align byte offsets and copy ranges of linear memory. A slice stores a
+/// pointer and count. Keep track of its allocator separately and free only the original
+/// allocation.
 package core.memory
 
 use core
@@ -12,6 +15,7 @@ set  :: core.intrinsics.wasm.memory_fill
 
 //
 // Initializes a slice by allocating memory for it out of the allocator.
+/// Allocates space for count elements and sets the slice length. Release it through the same allocator.
 alloc_slice :: (sl: &[] $T, count: i32, allocator := context.allocator) {
     sl.data  = raw_alloc(allocator, sizeof T * count);
     sl.count = count;
@@ -34,6 +38,7 @@ copy_slice :: Slice.copy
 // Aligns a number to the next multiple of `align`. Can be used
 // in place when a pointer is passed, otherwise returns the new
 // aligned number.
+/// Rounds a byte count up to a multiple of a positive alignment. The pointer overload updates its argument in place.
 align :: #match #local {}
 
 #overload
@@ -59,6 +64,7 @@ align :: (size: u32, align: u32) -> u32 {
     return size;
 }
 
+/// Offsets a raw pointer by a signed byte count. The caller must keep accesses within the allocation.
 ptr_add :: macro (p: rawptr, d: i32) -> rawptr {
     return cast([&] u8, p) + d;
 }

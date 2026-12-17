@@ -1,3 +1,6 @@
+/// Inspect values whose type is known only at runtime. Use the type information in `any`
+/// before accessing a member or interpreting the underlying storage. A borrowed view
+/// cannot outlive its source.
 package core.misc
 
 use runtime
@@ -20,8 +23,10 @@ use runtime.info {
 // much of the rest of the standard library uses `as_...` for
 // conversion.
 as_any :: to_any
+/// Captures a pointer and its static pointee type. The resulting view borrows the pointed-to value.
 to_any :: macro (x: &$T) => any.{x, T};
 
+/// Returns a typed pointer when the stored type exactly matches T, otherwise null.
 any_as :: (a: any, $T: type_expr) -> &T {
     if a.type != T do return null;
     return cast(&T) a.data;
@@ -99,6 +104,7 @@ any_nested_selector :: (v: any, member_name: str) -> any {
     return .{null, void};
 }
 
+/// Builds a borrowed view of a member using runtime type information and its byte offset.
 any_member :: #match #locked {
     (v: any, member_type: type_expr, member_offset: u32) -> any {
         return any.{

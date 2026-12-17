@@ -1,3 +1,6 @@
+/// @internal
+/// Low-level bindings to the native compiler library. Prefer [[onyx.toolchain]]
+/// for managing contexts and retrieving diagnostics.
 package onyx.toolchain.native
 #allow_stale_code
 

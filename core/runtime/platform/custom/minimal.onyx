@@ -1,3 +1,5 @@
+/// Implement host services here for a custom runtime. Check the corresponding `Supports_*` flag before invoking an optional operation. Application code should use `core.os`, `core.io` and `core.net`.
+/// @internal
 package runtime.platform
 
 // A single-threaded executable with output only. The host supplies
@@ -7,31 +9,48 @@ use runtime
 use core { __flush_stdio }
 use core.intrinsics.wasm { unreachable }
 
+/// Whether the platform provides files.
 Supports_Files       :: false
+/// Whether the platform provides directories.
 Supports_Directories :: false
+/// Whether the platform provides operating system services.
 Supports_Os          :: false
+/// Whether the platform provides processes.
 Supports_Processes   :: false
+/// Whether the platform provides time.
 Supports_Time        :: false
+/// Whether the platform provides networking.
 Supports_Networking  :: false
+/// Whether the platform provides runtime reflection.
 Supports_Type_Info   :: true
+/// Whether the platform provides threads.
 Supports_Threads     :: false
+/// Whether the platform provides environment variables.
 Supports_Env_Vars    :: false
+/// Whether the platform provides futexes.
 Supports_Futexes     :: false
+/// Whether the platform provides terminal control.
 Supports_TTY         :: false
 
 #if (typeof __output_string) != #type (str) -> u32 {
     #error "The minimal platform requires __output_string :: (str) -> u32."
 }
 
+/// Reads into the supplied buffer. Platforms without input may return zero.
 __read_from_input :: (buffer: [] u8) -> i32 do return 0;
+/// Checks for input availability within a timeout.
 __wait_for_input :: (timeout: i32) -> bool do return false;
 
 // libc and core.time reference both clocks even when Supports_Time is
 // false. An unsupported clock read traps.
+/// Reads wall-clock time. Check `Supports_Time` before calling.
 __time :: () -> i64 { unreachable(); return 0; }
+/// Reads an elapsed-time clock. Check `Supports_Time` before calling.
 __monotonic :: () -> i64 { unreachable(); return 0; }
+/// Terminates execution with a host status code or traps on hosts without an exit service.
 __exit :: (code: i32) { unreachable(); }
 
+/// Host entry point responsible for runtime initialization and application startup.
 __start :: () {
     runtime.__runtime_initialize();
     context.thread_id = 0;

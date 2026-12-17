@@ -16,11 +16,16 @@ use wasi {
     FileStat, Whence
 }
 
+/// Platform handle and state for an open file.
 FileData :: struct {
+    /// Descriptor associated with the open file.
     fd     : FileDescriptor = -1;
 
+    /// Access mode used when opening the file.
     mode   : os.OpenMode = .Invalid;
+    /// Operations permitted on this descriptor.
     rights : Rights   = ~~ 0;
+    /// Descriptor behavior such as append or nonblocking mode.
     flags  : FDFlags  = ~~ 0;
 }
 
@@ -37,6 +42,7 @@ wasi_file_error :: (err: Errno) -> os.FileError {
     }
 }
 
+/// Opens a path with the requested access mode.
 __file_open :: (path: str, mode := os.OpenMode.Read, flags := os.OpenFlags.{}) -> (FileData, os.FileError) {
     rights     := wasi.Rights.{}
     open_flags := cast(OFlags) 0
@@ -106,6 +112,7 @@ __file_open :: (path: str, mode := os.OpenMode.Read, flags := os.OpenFlags.{}) -
     return .{}, wasi_file_error(err);
 }
 
+/// Releases the file handle.
 __file_close :: (file: FileData) -> os.FileError {
     if wasi.fd_close(file.fd) != .Success {
         return .BadFile;
@@ -114,10 +121,12 @@ __file_close :: (file: FileData) -> os.FileError {
     return .None;
 }
 
+/// Queries file metadata by path.
 __file_stat :: (path: str, out: &os.FileStat) -> bool {
     return wasi_stat(path, out, follow=true);
 }
 
+/// Queries metadata without following the final symbolic link.
 __file_lstat :: (path: str, out: &os.FileStat) -> bool {
     return wasi_stat(path, out, follow=false);
 }
@@ -149,12 +158,14 @@ wasi_stat :: (path: str, out: &os.FileStat, follow: bool) -> bool {
     return true;
 }
 
+/// Creates a symbolic link to a target path.
 __file_symlink :: (target: str, link_path: str) -> bool {
     fd, resolved_path := resolve_fd_and_path(link_path)
     err := wasi.path_symlink(target.data, ~~target.count, fd, resolved_path);
     return err == .Success;
 }
 
+/// Creates another hard link to the same file.
 __file_link :: (target: str, link_path: str) -> bool {
     old_fd, old_path := resolve_fd_and_path(target)
     new_fd, new_path := resolve_fd_and_path(link_path)
@@ -162,6 +173,7 @@ __file_link :: (target: str, link_path: str) -> bool {
     return err == .Success;
 }
 
+/// Reads the target path stored in a symbolic link.
 __file_readlink :: (path: str, buf: [] u8) -> i32 {
     used: Size;
     fd, resolved_path := resolve_fd_and_path(path)
@@ -170,10 +182,12 @@ __file_readlink :: (path: str, buf: [] u8) -> i32 {
     return ~~used;
 }
 
+/// Changes a file's length in bytes.
 __file_truncate :: (file: FileData, size: i64) -> bool {
     return wasi.fd_filestat_set_size(file.fd, ~~size) == .Success;
 }
 
+/// Tests whether a path resolves to a file.
 __file_exists :: (path: str) -> bool {
     fs: wasi.FileStat;
 
@@ -185,6 +199,7 @@ __file_exists :: (path: str) -> bool {
     return exists;
 }
 
+/// Unlinks the named file.
 __file_remove :: (path: str) -> bool {
     removed := false;
     fd, resolved_path := resolve_fd_and_path(path)
@@ -194,6 +209,7 @@ __file_remove :: (path: str) -> bool {
     return removed;
 }
 
+/// Moves a file to a new path.
 __file_rename :: (old_path: str, new_path: str) -> bool {
     renamed := false;
     fd, resolved_path := resolve_fd_and_path(old_path)
@@ -204,6 +220,7 @@ __file_rename :: (old_path: str, new_path: str) -> bool {
     return renamed;
 }
 
+/// Dispatch table used by the stream interface for files.
 __file_stream_vtable := io.Stream_Vtable.{
     seek = (use fs: &os.File, to: i32, whence: io.SeekFrom) -> io.Error {
         // Currently, the new offset is just ignored.
@@ -312,13 +329,18 @@ __file_stream_vtable := io.Stream_Vtable.{
 }
 
 
+/// Directory enumeration state owned by the caller. Close after the final read.
 WasiDirectory :: struct {
+    /// Open directory descriptor.
     dir_fd: FileDescriptor;
+    /// Position to resume from on the next read.
     last_cookie: wasi.DirCookie;
 }
 
+/// Platform handle for an open directory enumeration.
 DirectoryData :: &WasiDirectory;
 
+/// Opens a directory for sequential enumeration.
 __dir_open :: (path: str, dir: &DirectoryData) -> bool {
     dir_fd: FileDescriptor;
 
@@ -338,11 +360,13 @@ __dir_open :: (path: str, dir: &DirectoryData) -> bool {
     return true;
 }
 
+/// Releases directory enumeration state.
 __dir_close :: (dir: DirectoryData) {
     wasi.fd_close(dir.dir_fd);
     if dir do cfree(dir);
 }
 
+/// Retrieves the next directory entry.
 __dir_read :: (dir: DirectoryData, out_entry: &os.DirectoryEntry) -> bool {
     buffer: [512] u8;
     bufused: u32;
@@ -370,6 +394,7 @@ __dir_read :: (dir: DirectoryData, out_entry: &os.DirectoryEntry) -> bool {
     return true;
 }
 
+/// Creates one directory at the requested path.
 __dir_create :: (path: str) -> bool {
     created := false;
     fd, resolved_path := resolve_fd_and_path(path)
@@ -379,6 +404,7 @@ __dir_create :: (path: str) -> bool {
     return created;
 }
 
+/// Removes an empty directory.
 __dir_remove :: (path: str) -> bool {
     removed := false;
     fd, resolved_path := resolve_fd_and_path(path)
@@ -460,6 +486,8 @@ __dir_remove :: (path: str) -> bool {
 
 
 #if !#defined(runtime.vars.WASIX) {
+    /// Changes the working directory for relative paths.
     __chdir  :: (path: str) => false
+    /// Reads the working directory used for relative paths.
     __getcwd :: () => ""
 }

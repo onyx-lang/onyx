@@ -682,6 +682,9 @@ static void prime_pump(Context *context) {
     if (context->options.generate_odoc) {
         context->doc_info = bh_alloc_item(context->gp_alloc, OnyxDocInfo);
         memset(context->doc_info, 0, sizeof(OnyxDocInfo));
+        bh_arr_new(context->gp_alloc, context->doc_info->builtins, 16);
+        bh_arr_new(context->gp_alloc, context->doc_info->declarations, 128);
+        bh_arr_new(context->gp_alloc, context->doc_info->operators, 32);
         bh_arr_new(context->gp_alloc, context->doc_info->procedures, 128);
         bh_arr_new(context->gp_alloc, context->doc_info->structures, 128);
         bh_arr_new(context->gp_alloc, context->doc_info->enumerations, 128);

@@ -17,7 +17,9 @@ use core {Optional}
 /// of type T, or an Err value of type E. `status` contains either
 /// .Ok, or .Err depending on which is currently held.
 Result :: union (Ok_Type: type_expr, Err_Type: type_expr) {
+    /// Error explaining the failure.
     Err: Err_Type;
+    /// Payload of a successful operation.
     Ok: Ok_Type;
 }
 
@@ -170,8 +172,10 @@ Result.catch :: macro (r: Result($T, $E), on_err: Code) -> T {
 #overload
 __implicit_bool_cast :: macro (r: Result($O, $E)) => cast(Result(O, E).tag_enum, r) == .Ok;
 
+/// Unwraps the success case, asserting if it is absent.
 #operator! :: macro (r: Result($T, $E)) => r->unwrap()
 
+/// Extracts a value or propagates the unsuccessful case from the enclosing procedure.
 #operator? :: macro (r: Result($T, $E)) -> T {
     switch res := r; res {
         case .Ok as v do return v;
@@ -179,6 +183,7 @@ __implicit_bool_cast :: macro (r: Result($O, $E)) => cast(Result(O, E).tag_enum,
     }
 }
 
+/// Uses the contained value on success and evaluates the fallback only when needed.
 #operator?? :: macro (r: Result($T, $E), v: T) -> T {
     return switch res := r; res {
         case .Ok as val => val;
@@ -186,6 +191,7 @@ __implicit_bool_cast :: macro (r: Result($O, $E)) => cast(Result(O, E).tag_enum,
     };
 }
 
+/// Uses the contained value on success and evaluates the fallback only when needed.
 #operator?? :: macro (r: Result($T, $E), handler: Code) -> T {
     switch res := r; res {
         case .Ok as val do return val;

@@ -1,3 +1,6 @@
+/// Generate native bindings from foreign declarations. Enable foreign block information
+/// when compiling the generator so it can inspect the declarations and emit matching C
+/// signatures.
 package cbindgen
 
 //
@@ -41,12 +44,17 @@ package cbindgen
 
 use runtime
 
+/// Selects a C symbol whose name differs from its Onyx binding.
 link_name :: struct {
+    /// External symbol to call.
     symbol_name: str;
 }
+/// Overrides the C body generated for a tagged foreign procedure.
 func_body :: struct {
+    /// C source inserted into the generated wrapper.
     body: str;
 }
+/// Treats the final argument as storage for the returned value.
 last_arg_is_return_value :: #distinct void
 
 #if #defined (runtime.Generated_Foreign_Info) {
@@ -68,25 +76,39 @@ use simd {*}
 }
 
 
+/// Associates an Onyx representation with a C cast.
 Cast_Mapping :: struct {
+    /// Type used in the Onyx foreign declaration.
     type: type_expr;
+    /// C type spelling used when dereferencing guest memory.
     name: str;
 }
 
+/// Replaces automatic wrapper generation for a selected procedure.
 Impl_Mapping :: struct {
+    /// Name of the imported procedure to override.
     name: str;
+    /// C source to emit in place of the generated wrapper.
     impl: str;
 }
 
+/// Selects the foreign module, generated C path and overrides for one binding run.
 Binding_Config :: struct {
+    /// Compiler metadata for the imported procedures.
     foreign_block: runtime.info.foreign_block;
+    /// Lines of C declarations or includes placed above the wrapper code.
     preamble: [] str;
+    /// Destination C source path. Existing contents are replaced.
     output_file: str;
+    /// Maps struct arguments and indirect results to C type names.
     cast_map: [] Cast_Mapping;
+    /// Wrappers supplied by hand, selected by foreign procedure name.
     custom_implementations: [] Impl_Mapping;
+    /// Optional rewrite applied to the C function name before emission.
     name_map: (str) -> str = null_proc;
 }
 
+/// Writes wrappers for the selected foreign block. Enable `--generate-foreign-info` when compiling the generator.
 generate_c_binding :: (use binding_config: Binding_Config) -> bool {
     use file := os.File.open(output_file, .Write)->or_return(false);
     use writer := io.Writer.make(&file);
@@ -113,6 +135,7 @@ generate_c_binding :: (use binding_config: Binding_Config) -> bool {
 
 //
 // Call as module_path(#file)
+/// Returns the directory prefix including its final separator, or an empty slice for a bare filename.
 module_path :: (file_path: str) -> str {
     out := file_path;
     while out.count > 0 {
@@ -128,6 +151,7 @@ module_path :: (file_path: str) -> str {
 // I don't know the best, most compatible way to compile DLLs on Windows.
 // Maybe those DLL can be shipped with the library, as most Windows is x86_64.
 //
+/// Invokes the configured host compiler to build a shared library from the generated source and any additional inputs.
 compile_c_file :: (
     path: str, dest: str,
     includes: [] str = .[],
@@ -248,12 +272,7 @@ compile_c_file :: (
             case .None {
                 print_body(
                     writer, method_name, method_info, cast_map,
-                    Slice.some(ff.tags, [it](
-                        misc.any_as(*it, type_expr)
-                        |> Optional.from_ptr()
-                        |> Optional.transform(x => x == last_arg_is_return_value)
-                        |> Optional.value_or(false)
-                    ))
+                    Slice.some(ff.tags, [it](it.type == type_expr && *misc.any_as(*it, type_expr) == last_arg_is_return_value))
                 );
             }
         }
@@ -270,6 +289,8 @@ compile_c_file :: (
         io.Writer.write(writer, "    NULL\n");
         io.Writer.write(writer, "};");
     }
+
+    cast_name :: (mapping: Cast_Mapping) -> str { return mapping.name; }
 
     print_body :: (writer, method_name, method_info, cast_map, last_arg_is_return_value) => {
         use runtime.info {*};
@@ -290,7 +311,7 @@ compile_c_file :: (
                 io.Writer.write_format(&callw, "ONYX_PTR(P({}, i32)), P({}, i32)", param_num, param_num + 1);
                 param_num += 1;
 
-            } elseif is_pointer(it) {
+            } elseif runtime.info.is_pointer(it) {
                 io.Writer.write_format(&callw, "ONYX_PTR(P({}, i32))", param_num);
             
             } elseif it_info.kind == .Function {
@@ -329,7 +350,7 @@ compile_c_file :: (
                         case f32  do dyn_str.append(call_signature, "f");
                         case f64  do dyn_str.append(call_signature, "d");
                         case _ {
-                            if is_pointer(p) {
+                            if runtime.info.is_pointer(p) {
                                 dyn_str.append(call_signature, "p");
                             } else {
                                 panic(tprintf("Unsupported type in function pointer: {}", p));
@@ -341,7 +362,7 @@ compile_c_file :: (
             } elseif it_info.kind == .Struct && it_info->as_struct().constructed_from != cptr {
                 param_type := it;
                 name := Slice.find_opt(cast_map, [x](x.type == param_type))
-                    ->transform(x => x.name)
+                    ->transform(cast_name)
                     ->expect(tprintf("Structures used as parameter arguments MUST have a definition in the 'cast_map' in '{}'.", method_name));
 
                 io.Writer.write_format(&callw, "*({} *) ONYX_PTR(P({}, i32))", name, param_num); // This is dependent on the pointer size
@@ -375,7 +396,7 @@ compile_c_file :: (
 
             return_type = return_type->info()->as_pointer().to;
             type_name := Slice.find_opt(cast_map, [x](x.type == return_type))
-                ->transform(x => x.name)
+                ->transform(cast_name)
                 ->expect(tprintf("Types used as last argument return values MUST have a definition in the 'cast_map' in '{}'.", method_name));
 
             io.Writer.write_format(writer, "    *({} *) ONYX_PTR(P({}, i32)) = {}({});\n", type_name, param_num, method_name, call_str);

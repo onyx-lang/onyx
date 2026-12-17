@@ -6,11 +6,15 @@ use runtime
 use runtime.info {*}
 use core.encoding.json
 
+/// Status returned by writer-based encoding operations.
 Encoding_Error :: enum {
+    /// Encoding succeeded.
     None;
+    /// The value has no supported JSON representation.
     Unsupported_Type;
 }
 
+/// Internal indentation state saved and restored by encoder operations.
 #thread_local
 _enc: struct {
     indent: i32;
@@ -58,6 +62,7 @@ pretty_colon :: (w: &io.Writer) {
     if _enc.indent > 0 do io.Writer.write_byte(w, ' ');
 }
 
+/// Returns newly allocated JSON text or an encoding error. Use zero indentation for compact output.
 encode_string :: (v: $T, allocator := context.allocator, indent := 0) -> Result(str, Encoding_Error) {
     old_indent := _enc.indent;
     old_depth := _enc.depth;
@@ -81,6 +86,7 @@ encode_string :: (v: $T, allocator := context.allocator, indent := 0) -> Result(
     return .{ Ok = s };
 }
 
+/// Returns encoded text on success and None on any encoding error.
 encode_string_opt :: (v: $T, allocator := context.allocator) -> ? str {
     switch encode_string(v, allocator) {
         case .Ok as s do return s;
@@ -88,6 +94,7 @@ encode_string_opt :: (v: $T, allocator := context.allocator) -> ? str {
     }
 }
 
+/// Writes a value with line breaks and the specified number of spaces per level.
 encode_pretty :: (w: &io.Writer, v: $T, indent := 2) -> Encoding_Error {
     old_indent := _enc.indent;
     old_depth := _enc.depth;
@@ -103,15 +110,20 @@ encode_pretty :: (w: &io.Writer, v: $T, indent := 2) -> Encoding_Error {
 
 /// Streaming encoder over a `Writer`. `newline=true` writes a `\n` after each value (JSONL).
 Encoder :: struct {
+    /// Borrowed output destination.
     writer: &io.Writer
+    /// Spaces per nesting level. Zero requests compact output.
     indent: i32
+    /// Append a line break after each successful encoding.
     newline: bool
 }
 
+/// Constructs an encoder over a borrowed writer with the selected layout.
 Encoder.make :: (w: &io.Writer, indent := 0, newline := false) -> Encoder {
     return .{ w, indent, newline }
 }
 
+/// Writes one value using the configured indentation and record separator.
 Encoder.encode :: (e: &Encoder, v: $T) -> Encoding_Error {
     old_indent := _enc.indent
     old_depth := _enc.depth
@@ -133,6 +145,7 @@ Encoder.encode :: (e: &Encoder, v: $T) -> Encoding_Error {
 // represented as a json value. However, this eliminates the control that you get from
 // this way.
 //
+/// Writes JSON to an existing writer and reports the encoding status.
 encode :: #match {
     (w: &io.Writer, v: i32) -> Encoding_Error {
         io.Writer.write_i32(w, ~~v);
@@ -374,7 +387,11 @@ encode :: (w: &io.Writer, data: any) -> Encoding_Error {
 //     @json.Custom_Key.{"other_key"}
 //     x: u32;
 // }
-Custom_Key :: struct {key: str;}
+/// Member tag overriding the field name used in JSON.
+Custom_Key :: struct {
+    /// Object key to use instead of the Onyx member name.
+    key: str;
+}
 
 
 //
@@ -385,9 +402,11 @@ Custom_Key :: struct {key: str;}
 //     @json.Ignore
 //     x: u32;
 // }
+/// Tag excluding a field from JSON conversion.
 Ignore :: #distinct void
 
 
+/// Builds a JSON tree from the runtime representation of an Onyx value.
 from_any :: #match #local {}
 
 #overload #order 100
@@ -414,6 +433,7 @@ from_any :: macro (v: $T, allocator := context.allocator) -> Value {
     return from_any(T, &x, allocator)
 }
 
+/// Converts a string-keyed map into a JSON object using the supplied allocator.
 from_str_map :: (m: &Map(str, $V), allocator := context.allocator) -> Value {
     obj := empty_object(allocator);
     for i in m.entries.count {
@@ -526,8 +546,10 @@ from_any :: (type: type_expr, input: rawptr, allocator := context.allocator) -> 
 
 
 
+/// Alias of [[as_any]] for converting a node into typed data.
 to_any :: as_any
 
+/// Converts a value to a specified Onyx type or writes it into supplied storage. Prefer decode_as to inspect failures.
 as_any :: #match #local {}
 
 #overload

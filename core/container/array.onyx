@@ -1,3 +1,20 @@
+/// Use `Array` operations to grow, search and reorder a dynamic array. Growth can relocate
+/// the backing allocation. Reacquire pointers and slices after resizing and release the
+/// array when finished.
+///
+/// Remove a job while preserving the order of the remaining jobs.
+///
+/// ```onyx
+/// use core {*}
+///
+/// main :: () {
+///     jobs := Array.make(.[10, 20, 30, 40]);
+///     defer delete(&jobs);
+///     cancelled := Array.remove_at(&jobs, 1);
+///     assert(cancelled == 20, "removed job");
+///     assert(jobs.count == 3 && jobs[1] == 30 && jobs[2] == 40, "queue order");
+/// }
+/// ```
 package core.array
 
 use core
@@ -54,6 +71,7 @@ Array.init :: (arr: &[..] $T, capacity := 4, allocator := context.allocator) {
     arr.data = raw_alloc(allocator, sizeof T * arr.capacity);
 }
 
+/// Reuses slice storage without copying. Supply the allocator that owns the whole slice and transfer ownership to the array.
 Array.raw_from_slice :: (sl: [] $T, allocator: Allocator) -> (arr: [..] T) {
     arr.data = sl.data
     arr.count = sl.count
@@ -76,6 +94,7 @@ builtin.delete :: macro (x: &[..] $T) {
     Array.free(x);
 }
 
+/// Duplicates element storage with the requested allocator. Nested pointers and slices are copied shallowly.
 Array.copy :: #match #locked {
     (arr: &[..] $T, allocator := context.allocator) -> [..] T {
         new_arr : [..] T;
@@ -162,6 +181,7 @@ Array.push :: (arr: &[..] $T, x: T) -> bool {
 }
 
 // Semi-useful shortcut for adding something to an array.
+/// Appends one element, growing the array when necessary. Existing pointers may be invalidated.
 #operator << macro (arr: [..] $T, v: T) {
     Array.push(&arr, v);
 }
@@ -346,8 +366,12 @@ __for_expansion :: macro (_s: &[..] $T, $flags: __For_Expansion_Flags, $body: Co
 /// Useful structure when talking about dynamic arrays where you don't know of what
 /// type they store. For example, when passing a dynamic array as an 'any' argument.
 Untyped_Array :: struct {
+    /// Address of the contiguous elements.
     data: rawptr;
+    /// Number of live elements.
     count: u32;
+    /// Number of elements that fit before reallocation.
     capacity: u32;
+    /// Owns the backing allocation.
     allocator: Allocator;
 }

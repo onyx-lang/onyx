@@ -1,3 +1,6 @@
+/// Supply a hash for keys used in [[core.map]] and [[core.set]]. Equal keys must produce
+/// the same hash. Use a digest subpackage when a particular byte representation is
+/// required.
 package core.hash
 
 use core.intrinsics.types {type_is_enum}
@@ -47,6 +50,7 @@ hash :: #match -> u32 {
 // Interface that holds true when the type has a hash() overload defined.
 // Useful in datastructure when the ability to hash is dependent on whether
 // the stored type is hashable. See core/container/pair.onyx for an example.
+/// Requires a hash operation for T. For use in maps, equal values must produce identical hashes.
 Hashable :: interface (T: type_expr) {
     t as T;
     { hash(t) } -> u32;

@@ -5,6 +5,7 @@ use core {io, tprintf, misc, memory, Result}
 use core.array {Untyped_Array}
 use runtime.info {*}
 
+/// Serializes a document to an existing writer. Use zero indent for compact output.
 write :: (doc: &Document, w: &io.Writer, indent := 0) {
     if doc.doctype.name.count > 0 {
         write_doctype(doc, w);
@@ -16,6 +17,7 @@ write :: (doc: &Document, w: &io.Writer, indent := 0) {
 
 Document.write :: write
 
+/// Serializes a document into a new string with the requested indentation.
 write_string :: (doc: &Document, allocator := context.allocator, indent := 0) -> str {
     stream := io.BufferStream.make(256);
     writer := io.Writer.make(&stream, 0);
@@ -125,6 +127,7 @@ write_element :: (doc: &Document, w: &io.Writer, idx: Element.Index, indent: i32
     io.Writer.write_byte(w, '>');
 }
 
+/// Writes a document or typed value through a writer, returning an error status.
 encode :: #match #local {}
 
 #overload #order 100
@@ -139,6 +142,7 @@ encode :: (w: &io.Writer, v: $T, indent := 0) -> Error {
     return encode_any(w, any.{&local, T}, indent, 0)
 }
 
+/// Returns newly allocated XML text or a mapping error.
 encode_string :: #match #local {}
 
 #overload #order 100

@@ -1,3 +1,6 @@
+/// These names are available without an import. Start with `str` for byte strings, slices
+/// for borrowed ranges and dynamic arrays for resizable storage. Use `defer` to pair an
+/// allocation with its cleanup.
 package builtin
 
 use runtime
@@ -28,15 +31,18 @@ use runtime
 // The builtin string and C-string types.
 // A string is simply a slice of bytes, and a c-string is a pointer
 // to byte, with a null-terminator ('\0') at the end.
+/// A byte slice. The count excludes any terminator. Slicing a string borrows the original storage.
 str     :: #type   [] u8;
+/// A pointer to NUL-terminated bytes. Keep the terminator and storage valid while passing it to C.
 cstr    :: #type  [&] u8;
+/// A growable byte array. Appending may relocate its storage and invalidate borrowed strings.
 dyn_str :: #type [..] u8;
 
 
 
 
 /// This is the type of a range literal (i.e. 1 .. 5).
-/// This is a special type that the compiler knows how to iterator through.
+/// This is a special type that the compiler knows how to iterate through.
 /// So, one can simply write:
 ///
 ///      for x in 1 .. 5 { ... }
@@ -46,8 +52,11 @@ dyn_str :: #type [..] u8;
 /// For example, range.{ 0, 100, 2 } would iterate over the even numbers, and
 /// range.{ 100, 0, -1 } would count backwards from 100 to 0 (and including 0).
 range :: struct {
+    /// Initial iterator value.
     low  : i32;
+    /// Boundary used to terminate iteration.
     high : i32;
+    /// Signed increment applied after each iteration.
     step : i32 = 1;
 }
 
@@ -57,8 +66,11 @@ range32 :: range
 
 /// This is the same as the `range` type, except with 64-bit integers.
 range64 :: struct {
+    /// Initial iterator value.
     low  : i64;
+    /// Boundary used to terminate iteration.
     high : i64;
+    /// Signed increment applied after each iteration.
     step : i64 = 1;
 }
 
@@ -68,6 +80,7 @@ range64 :: struct {
 //
 // `null` in Onyx is simply the address 0, as a rawptr, so it implicitly
 // casts to all other pointer types.
+/// The zero pointer, used to represent an absent address.
 null :: cast(rawptr) 0
 
 /// `null_proc` is a special function that breaks the normal rules of type
@@ -100,6 +113,7 @@ null_str  :: str.{ null, 0 }
 OnyxContext :: struct {
     // The allocator used by default by the standard library. It is by
     // default the global heap allocator.
+    /// Default allocator for ordinary allocations.
     allocator      : Allocator;
 
     // The allocator used for all "temporary" things. By default, the
@@ -108,38 +122,47 @@ OnyxContext :: struct {
     // is "temporary" is up to your program; you can clear the
     // temporary allocator when you see fit. Generally this is at the
     // start of the main loop of your program.
+    /// Short-lived storage invalidated by temporary allocator cleanup.
     temp_allocator : Allocator;
 
     // The procedure to call when allocating space for a closure.
     // The default is to allocate using the `temp_allocator`.
+    /// Allocates captured closure state. Its lifetime must cover every call.
     closure_allocate: (size: i32) -> rawptr = default_closure_allocate;
 
     // Defines what happens when `log()` is called. Defaults to a
     // logger that filters log messages by their severity.
+    /// Receives messages from [[log]].
     logger         : Logger = .{ default_logger_proc, &default_logger };
 
     // Defines what happens when an `assert()` check fails. Defaults
     // to printing the error and running an unreachable instruction,
     // causing a fault.
+    /// Called with the message and call site when an assertion fails.
     assert_handler : (msg: str, site: CallSite) -> void;
 
     // The thread_id of the current thread. The main thread is
     // 0, and subsequent threads are given incremental ids.
+    /// Current runtime thread number. The main thread uses zero.
     thread_id      : i32;
 
     // Allows you to place any data on the context that you want to.
+    /// Caller-managed state stored by [[OnyxContext.set_user_data]].
     user_data: rawptr;
+    /// Type of the object addressed by user_data.
     user_data_type: type_expr;
 }
 
 //
 // Define helper methods for setting and retrieving the user_data
 // stored on the context.
+/// Stores a borrowed pointer and its type in the context. Keep the pointed-to value alive.
 OnyxContext.set_user_data :: macro (c: &OnyxContext, data: &$T) {
     c.user_data = data;
     c.user_data_type = T;
 }
 
+/// Returns the stored pointer only when the recorded type matches T, otherwise null.
 OnyxContext.get_user_data :: macro (c: &OnyxContext, $T: type_expr) -> &T {
     if c.user_data_type != T do return null;
     return ~~ c.user_data;
@@ -168,19 +191,29 @@ panic :: (msg: str, site := #callsite) {
 // Basic logging
 //
 
+/// Message severity, ordered from diagnostic detail to critical failure.
 Log_Level :: enum {
+    /// Diagnostic details useful while debugging.
     Debug;
+    /// Normal application events.
     Info;
+    /// Unexpected condition from which execution can continue.
     Warning;
+    /// Operation that failed.
     Error;
+    /// Severe failure requiring immediate attention.
     Critical;
 }
 
+/// Dispatches messages to a callback with caller-supplied state.
 Logger :: struct {
+    /// Receives the state pointer, severity, message and module.
     func : (data: rawptr, level: Log_Level, msg: str, module: str) -> void;
+    /// Opaque callback state.
     data : rawptr;
 }
 
+/// Sends a message and optional module name through the current context logger.
 log :: #match #local {}
 
 #overload
@@ -198,14 +231,18 @@ log :: (level: Log_Level, module, msg: str) {
 //
 // A sensible default logger.
 //
+/// Severity filter used by the standard logging callback.
 Default_Logger :: struct {
+    /// Messages below this severity are filtered out.
     minimum_level: Log_Level;
 
+    /// Formats a message using the default severity threshold.
     log :: default_logger_proc;
 }
 
 #local #thread_local default_logger: Default_Logger;
 
+/// Sets the minimum severity emitted by the default logger.
 default_log_level :: (level: Log_Level) {
     default_logger.minimum_level = level;
 }
@@ -242,14 +279,21 @@ default_log_level :: (level: Log_Level) {
 // These need to be here so the context structure has the types and enum values.
 //
 
+/// An allocation callback and its state. Keep the state alive and use the same allocator when resizing or freeing a block.
 Allocator :: struct {
+    /// State passed unchanged to the callback.
     data: rawptr;
+    /// Handles allocation, resize and release requests in bytes.
     func: (data: rawptr, action: AllocationAction, size: u32, align: u32, old_ptr: rawptr) -> rawptr;
 }
 
+/// Operation requested by an allocator call.
 AllocationAction :: enum {
+    /// Request a new aligned block.
     Alloc;
+    /// Release the previous block.
     Free;
+    /// Change the block size, potentially returning a different address.
     Resize;
 }
 
@@ -258,6 +302,7 @@ Default_Allocation_Alignment :: 16
 
 //
 // Helper procedure to allocate out of an allocator.
+/// Requests an aligned block of the specified byte size. Check the allocator's failure behavior before using the pointer.
 raw_alloc :: (use a: Allocator, size: u32, alignment := Default_Allocation_Alignment) -> rawptr {
     return func(data, AllocationAction.Alloc, size, alignment, null);
 }
@@ -276,6 +321,7 @@ Allocator.alloc :: raw_alloc
 Allocator.resize :: raw_resize
 Allocator.free :: raw_free
 
+/// Allocates storage and writes a shallow copy of the supplied value. Referenced allocations remain shared.
 Allocator.move :: macro (use a: Allocator, v: $V) -> &V {
     out := cast(&V) a->alloc(sizeof V);
     *out = v;
@@ -297,6 +343,7 @@ cfree   :: (ptr: rawptr)            => raw_free(context.allocator, ptr);
     use core
     use core.memory
 
+    /// Allocates storage and initializes a value of the requested type. The value overload copies its argument into fresh storage.
     new :: #match #local {}
 
     #overload
@@ -344,10 +391,12 @@ cfree   :: (ptr: rawptr)            => raw_free(context.allocator, ptr);
         return out;
     }
 
+    /// Allocates through the current temporary allocator. The pointer expires at the next reset.
     new_temp :: macro (T) => {
         return new(T, allocator=context.temp_allocator);
     }
 
+    /// Dispatches to the construction overload for a type, with an optional size and allocator.
     make :: #match #local {}
 
     #overload
@@ -360,6 +409,7 @@ cfree   :: (ptr: rawptr)            => raw_free(context.allocator, ptr);
         return __make_overload(cast(&T) null, n, allocator=allocator);
     }
 
+    /// Constructs a value using temporary storage. Copy any data that must survive the next reset.
     make_temp :: #match #local {}
 
     #overload
@@ -425,6 +475,7 @@ From :: interface (T: type_expr, R: type_expr) {
     { R.from(t) } -> R;
 }
 
+/// Converts a value to the requested result type, preserving values of the same type.
 From.from :: #match {}
 
 #overload #order 999
@@ -447,7 +498,9 @@ From.from :: macro (x: $T) -> $R where T == R {
 /// for types like '? i32'. In other words, '? i32' is equivalent to
 /// 'Optional(i32)'.
 Optional :: union (Value_Type: type_expr) {
+    /// No value is present.
     None: void;
+    /// Contains a value of the selected type.
     Some: Value_Type;
 }
 
@@ -456,7 +509,9 @@ Optional :: union (Value_Type: type_expr) {
 /// `Slice(i32)` is exactly `[] i32`. The definition stays here so
 /// methods can be placed on slices. See `core/container/slice.onyx`.
 Slice :: struct (T: type_expr) {
+    /// Pointer to the first element of the view.
     data: [&] T;
+    /// Number of elements accessible through this view.
     count: i32;
 }
 
@@ -465,9 +520,13 @@ Slice :: struct (T: type_expr) {
 /// `Array(i32)` is exactly `[..] i32`. The definition stays here so
 /// methods can be placed on dynamic arrays. See `core/container/array.onyx`.
 Array :: struct (T: type_expr) {
+    /// Address of the first element, which can change when capacity grows.
     data: [&] T;
+    /// Number of initialized elements.
     count: i32;
+    /// Maximum element count before growth.
     capacity: i32;
+    /// Owns the backing allocation.
     allocator: Allocator;
 }
 
@@ -477,8 +536,11 @@ Array :: struct (T: type_expr) {
 /// the function to get the address of the calling site, which can be used for error
 /// printing, unique hashes, and much more.
 CallSite :: struct {
+    /// Source path of the call.
     file   : str;
+    /// Line containing the call.
     line   : u32;
+    /// Position of the call within the line.
     column : u32;
 }
 
@@ -488,14 +550,19 @@ CallSite :: struct {
 /// Using the `core.misc` library, you can easily manipulate `any`s
 /// and build runtime polymorphism.
 any :: struct {
+    /// Borrowed address of the value.
     data: rawptr;
+    /// Runtime type required to interpret the pointed-to storage.
     type: type_expr;
 }
 
 /// Represents a code block that can be passed around at compile-time.
 /// This is commonly used with macros or polymorphic procedures to create
 /// very power extensions to the syntax.
-Code :: struct {_:i32;}
+Code :: struct {
+    /// Opaque placeholder. The compiler interprets code values at compile time.
+    _: i32;
+}
 
 
 
@@ -529,8 +596,11 @@ __dispose_used_local :: #match -> void {}
 }
 
 
+/// Options passed to a custom for-loop expansion.
 __For_Expansion_Flags :: enum #flags {
+    /// Bind a pointer to the current item during iteration.
     BY_POINTER  :: 1
+    /// Leave iterator cleanup to the caller.
     NO_CLOSE    :: 2
 }
 
@@ -545,9 +615,11 @@ __for_expansion :: #match -> void {}
 /// and more of an Onyx binary.
 Link_Options :: struct {
     // The size, in bytes of the stack.
+    /// Reserved stack space in bytes.
     stack_size      := 16 * 65536;  // 16 pages * 65536 bytes per page = 1 MiB stack
 
     // The alignment of the start addres of the stack.
+    /// Byte alignment of the stack base.
     stack_alignment := 16;
 
     // How large the reserved section at the start
@@ -555,23 +627,33 @@ Link_Options :: struct {
     // address in WASM, it makes sense to reserve some
     // memory at the beginning of the binary so `null`
     // always points to nothing.
+    /// Bytes reserved at the start of linear memory to keep live data away from zero.
     null_reserve_size := 16;
 
     // Controls if/how the WASM memory will be imported.
+    /// Request linear memory from the host.
     import_memory := IMPORT_MEMORY_DEFAULT;
+    /// Import namespace for host-provided memory.
     import_memory_module_name := IMPORT_MEMORY_MODULE_NAME_DEFAULT;
+    /// Field name of the memory import.
     import_memory_import_name := IMPORT_MEMORY_IMPORT_NAME_DEFAULT;
 
     // Controls if/how the WASM memory will be exported.
+    /// Expose linear memory to the host.
     export_memory := true;
+    /// Name of the exported memory.
     export_memory_name := "memory";
 
     // Controls if/how the WASM function table will be exported.
+    /// Expose the indirect function table.
     export_func_table := true;
+    /// Name of the exported table.
     export_func_table_name := "__indirect_function_table";
 
     // Controls the minimum and maximum number of pages for WASM memory.
+    /// Minimum linear memory size in WebAssembly pages.
     memory_min_size := 1024;
+    /// Upper limit on linear memory growth in WebAssembly pages.
     memory_max_size := 65536;
 }
 

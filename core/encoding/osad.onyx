@@ -1,3 +1,23 @@
+/// Serialize typed Onyx data to a binary stream and read it back with the same type. Both
+/// sides must agree on field order and representation. Add a version to formats that will
+/// evolve.
+///
+/// Save a checkpoint and restore it from the same bytes.
+///
+/// ```onyx
+/// use core {*}
+/// use core.encoding.osad
+///
+/// Checkpoint :: struct { level, score: i32; }
+///
+/// main :: () {
+///     saved := Checkpoint.{ level = 3, score = 420 };
+///     bytes := osad.serialize(saved)->unwrap();
+///     defer str.free(bytes);
+///     restored := osad.deserialize(Checkpoint, bytes)->unwrap();
+///     assert(restored.level == 3 && restored.score == 420, "restored state");
+/// }
+/// ```
 package core.encoding.osad
 #allow_stale_code
 
@@ -20,6 +40,7 @@ use runtime {
 //
 
 
+/// Writes a value in declaration order to a writer or returns an allocated byte slice. Unsupported types cause serialization to fail.
 serialize :: #match #local {}
 
 #overload
@@ -162,6 +183,7 @@ serialize :: (v: any, w: &io.Writer) -> bool {
 // Deserialize
 //
 
+/// Reads fields in the order defined by the supplied type. The string overload returns None on failure. Use a dedicated allocator to release nested data together.
 deserialize :: #match #local {}
 
 #overload

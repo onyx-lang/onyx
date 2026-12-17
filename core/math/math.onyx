@@ -2,6 +2,17 @@
 /// IEEE special values on domain errors and poles. Real functions preserve
 /// f32 and f64 input precision and promote integer-only arguments to f64.
 /// Integer powers with an integer base retain the base type.
+///
+/// Use [[radians]] to convert angles in degrees. See [[core.math.vec]] for
+/// component-wise operations and [[core.math.mat]] for transforms.
+///
+/// ```onyx
+/// use core {*}
+/// main :: () {
+///     assert(math.hypot(3, 4) == 5, "Expected a 3-4-5 triangle");
+///     assert(math.power_mod(2, 10, 7) == 2, "Expected 1024 modulo 7");
+/// }
+/// ```
 package core.math
 
 use core
@@ -15,6 +26,7 @@ use core.intrinsics.types {type_is_int}
 #load "./vec"
 #load "./mat"
 
+/// Computes base raised to exp modulo mod by repeated squaring. A zero modulus triggers an assertion.
 power_mod :: (base: u32, exp: u32, mod: u32) -> u32 {
     assert(mod != 0, "power_mod requires a nonzero modulus");
     t: u64 = 1;
@@ -45,28 +57,37 @@ ilog2 :: (a: u64) -> u64 {
     return 63 - wasm.clz_i64(a);
 }
 
+/// WebAssembly floating-point maximum. A NaN input propagates to the result.
 max_fast :: #match #local { wasm.max_f32, wasm.max_f64 }
+/// Returns the greater operand, choosing the first when equal.
 max :: (a: $T, b: T) -> T {
     return a if a >= b else b;
 }
 
+/// WebAssembly floating-point minimum. A NaN input propagates to the result.
 min_fast :: #match #local { wasm.min_f32, wasm.min_f64 }
+/// Returns the smaller operand, choosing the first when equal.
 min :: (a: $T, b: T) -> T {
     return a if a <= b else b;
 }
 
+/// Restricts v to the inclusive interval from lo to hi. Supply lo no greater than hi.
 clamp :: (v: $T, lo: T, hi: T) -> T {
     if v < lo do return lo;
     if v > hi do return hi;
     return v;
 }
 
+/// Returns the nonnegative square root. A negative floating-point input produces NaN.
 sqrt :: #match #local { wasm.sqrt_f32, wasm.sqrt_f64, sqrt_poly }
+/// Computes the square root in f64 and converts it back to the argument type.
 sqrt_poly :: (x: $T) -> T {
     return ~~ wasm.sqrt_f64(~~ x);
 }
 
+/// Clears the sign bit of a floating-point value.
 abs_fast :: #match #local { wasm.abs_f32, wasm.abs_f64 }
+/// Returns the magnitude in the input type. The most negative signed integer has no positive counterpart of that width.
 abs :: (x: $T) -> T {
     #if T == f32 || T == f64 {
         return abs_fast(x);
@@ -75,13 +96,16 @@ abs :: (x: $T) -> T {
     }
 }
 
+/// Returns one for positive values, minus one for negative values and zero otherwise.
 sign :: (x: $T) -> T {
     if x > 0 do return 1;
     if x < 0 do return cast(T) -1;
     return 0;
 }
 
+/// Combines the magnitude of x with the sign of y. Floating-point overloads preserve the sign of zero.
 copysign :: #match #local { wasm.copysign_f32, wasm.copysign_f64, copysign_poly }
+/// Multiplies the magnitude of x by the sign of y. A zero y gives zero.
 copysign_poly :: (x: $T, y: T) -> T {
     return abs(x) * sign(y);
 }
@@ -90,19 +114,28 @@ copysign_poly :: (x: $T, y: T) -> T {
 // Floating point rounding
 //
 
+/// Rounds toward positive infinity, retaining the floating-point type.
 ceil    :: #match #local { wasm.ceil_f32,    wasm.ceil_f64    }
+/// Rounds toward negative infinity, retaining the floating-point type.
 floor   :: #match #local { wasm.floor_f32,   wasm.floor_f64   }
+/// Drops the fractional part by rounding toward zero.
 trunc   :: #match #local { wasm.trunc_f32,   wasm.trunc_f64   }
+/// Rounds to the nearest integer, choosing the even integer at a tie.
 nearest :: #match #local { wasm.nearest_f32, wasm.nearest_f64 }
 
 //
 // Integer operations
 //
 
+/// Counts leading zero bits. Zero returns the bit width of the operand.
 clz          :: #match #local { wasm.clz_i32,    wasm.clz_i64    }
+/// Counts trailing zero bits. Zero returns the bit width of the operand.
 ctz          :: #match #local { wasm.ctz_i32,    wasm.ctz_i64    }
+/// Counts set bits in the binary representation.
 popcnt       :: #match #local { wasm.popcnt_i32, wasm.popcnt_i64 }
+/// Rotates bits left, wrapping high bits into the low end.
 rotate_left  :: #match #local { wasm.rotl_i32,   wasm.rotl_i64   }
+/// Rotates bits right, wrapping low bits into the high end.
 rotate_right :: #match #local { wasm.rotr_i32,   wasm.rotr_i64   }
 
 /// Invalid combinations return zero. As with ordinary integer arithmetic,
@@ -140,6 +173,7 @@ gcd :: (a: $T/type_is_int, b: T) -> T {
     return ~~gcd_unsigned(magnitude(a), magnitude(b));
 }
 
+/// Returns the least common multiple of the operand magnitudes, or zero if either is zero. The result must fit in T.
 lcm :: (a: $T/type_is_int, b: T) -> T {
     if a == 0 || b == 0 do return 0;
     x, y := magnitude(a), magnitude(b);

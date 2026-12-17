@@ -18,10 +18,13 @@ use core.intrinsics.wasm { memory_size, memory_grow }
 #if runtime.Multi_Threading_Enabled {
     use core {sync}
 
+    /// Serializes updates to the linear memory break.
     sbrk_mutex: sync.Mutex
 }
 
+/// Shift converting a WebAssembly page count to bytes.
 PAGE_SHIFT :: 16
+/// Byte count added by growing linear memory by one WebAssembly page.
 PAGE_SIZE  :: 1 << PAGE_SHIFT
 
 #local LiveSpan :: struct {

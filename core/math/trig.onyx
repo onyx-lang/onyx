@@ -132,10 +132,12 @@ trig_pair :: (x: f64, $want_sin, $want_cos: bool) -> (f64, f64) {
     return s, c;
 }
 
+/// Computes sine of an angle in radians.
 sin :: (t: $T/type_is_number) => {
     s, _ := trig_pair(~~t, true, false);
     return real_result(T, s);
 }
+/// Computes cosine of an angle in radians.
 cos :: (t: $T/type_is_number) => {
     _, c := trig_pair(~~t, false, true);
     return real_result(T, c);
@@ -156,6 +158,7 @@ tan_kernel :: (x: f64) -> f64 {
     t := ratio(s, ds, c, dc) if (q & 1) == 0 else ratio(-c, -dc, s, ds);
     return -t if x < 0 else t;
 }
+/// Computes tangent of an angle in radians. Values near odd multiples of half pi can be very large.
 tan :: (t: $T/type_is_number) => real_result(T, tan_kernel(~~t));
 
 // Reduce to |r| <= 1/4 using atan(1/2), pi/4 and reciprocal
@@ -211,6 +214,7 @@ atan2_kernel :: (y, x: f64, dy := 0.0, dx := 0.0) -> f64 {
     return copysign(h + l, y);
 }
 
+/// Returns the principal arctangent in radians. Use [[atan2]] to preserve quadrant information.
 atan :: (t: $T/type_is_number) => real_result(T, atan2_kernel(~~t, 1));
 /// Signed angle in radians. The vertical coordinate comes first.
 atan2 :: (y: $T/type_is_number, x: $R/type_is_number) => {
@@ -230,7 +234,11 @@ inverse_trig :: (x: f64, cosine: bool) -> f64 {
     if cosine do return atan2_kernel(y, x, dy, 0.0);
     return atan2_kernel(x, y, 0.0, dy);
 }
+/// Returns the principal arcsine in radians between negative and positive half pi. Values outside [-1, 1] yield NaN.
 asin :: (t: $T/type_is_number) => real_result(T, inverse_trig(~~t, false));
+/// Returns the principal arccosine in radians between zero and pi. Values outside [-1, 1] yield NaN.
 acos :: (t: $T/type_is_number) => real_result(T, inverse_trig(~~t, true));
+/// Converts radians to degrees.
 degrees :: (x: $T/type_is_number) => real_result(T, cast(f64) x * (180.0 / PI64));
+/// Converts degrees to radians.
 radians :: (x: $T/type_is_number) => real_result(T, cast(f64) x * (PI64 / 180.0));

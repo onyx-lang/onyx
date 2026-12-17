@@ -1,3 +1,6 @@
+/// Map command-line options to fields of an options structure. Import `core.arg_parse` and
+/// pass the arguments received by main. Check the parse result before acting on the
+/// options.
 package core.arg_parse
 
 use core {package, printf}

@@ -1,18 +1,27 @@
+/// Compute a 20-byte SHA-1 digest for compatibility with existing file formats. Use the
+/// byte representation when comparing a stored binary checksum.
 package core.hash.sha1
 #allow_stale_code
 
 use core {memory}
 use core.intrinsics.wasm {wasm :: package}
 
+/// Size of the final digest in bytes. The input compression block contains 64 bytes.
 BLOCK_SIZE :: 20
 
+/// Incremental digest state. Start with [[Hasher.make]], call update for each chunk and finish once.
 Hasher :: struct {
+    /// Storage for the next 64-byte compression block.
     data: [64] u8;
+    /// Number of bytes currently buffered.
     data_length: u32;
+    /// Accumulated message length in bits for final padding.
     bit_length: u64;
+    /// Running chaining words.
     state: [5] u32;
 }
 
+/// Initializes the chaining words and resets both input length counters.
 Hasher.make :: () -> #Self {
     return .{
         state = .[
@@ -27,6 +36,7 @@ Hasher.make :: () -> #Self {
     };
 }
 
+/// Consumes the supplied bytes, processing complete blocks and buffering the trailing prefix of the next block.
 Hasher.update :: (self: &#Self, data: [] u8) {
     for i in 0 .. data.count {
         self.data[self.data_length] = data[i];
@@ -40,6 +50,7 @@ Hasher.update :: (self: &#Self, data: [] u8) {
     }
 }
 
+/// Pads the final block and returns the digest bytes. Use a fresh hasher for another message.
 Hasher.final :: (self: &#Self) -> [BLOCK_SIZE] u8 {
     out: [BLOCK_SIZE] u8;
 
@@ -85,6 +96,7 @@ Hasher.final :: (self: &#Self) -> [BLOCK_SIZE] u8 {
     return out;
 }
 
+/// Computes the digest of the entire input and returns the bytes in standard digest order.
 hash :: #match #local {}
 
 #overload

@@ -16,11 +16,16 @@ package core.sync
 /// Represents a generational barrier, so the same barrier
 /// can be used safely multiple times.
 Barrier :: struct {
+    /// Protects the arrival count and generation.
     mutex : Mutex;
+    /// Wakes threads when the group is complete.
     cond  : Condition_Variable;
 
+    /// Number of arrivals in the current round.
     index        : i32;
+    /// Counter distinguishing successive rounds.
     generation   : i32;
+    /// Participants required to complete each round.
     thread_count : i32;
 }
 

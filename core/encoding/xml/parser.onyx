@@ -6,14 +6,21 @@ use core.io
 use core.encoding.utf8
 use core.alloc {as_allocator}
 
+/// Parser status or details of malformed XML.
 ParseError :: union {
+    /// No parse error was encountered.
     None: void
+    /// Diagnostic message from the parser.
     Error: str
+    /// Kind required at the current position.
     Expected_Token: Token.Kind.tag_enum
+    /// Description of the unexpected token.
     Invalid_Token: str
+    /// Lexical error from the tokenizer.
     Token_Error: Tokenizer.Error
 }
 
+/// Builds a document tree and reports malformed markup.
 parse :: #match #local {}
 
 #overload

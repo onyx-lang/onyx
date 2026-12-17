@@ -1,179 +1,302 @@
 package wasi
 
 #if !#defined(WASIX_VERSION) {
+    /// Module name for extended WASI host imports.
     WASIX_VERSION :: "wasix_32v1"
 }
 
+/// Reserved options for creating an event descriptor.
 EventFDFlags :: enum {
 }
 
+/// Snapshot of terminal dimensions and input and output modes.
 TTY :: struct {
+    /// Width in character cells.
     cols: u32;
+    /// Height in character cells.
     rows: u32;
+    /// Terminal width in pixels.
     width: u32;
+    /// Terminal height in pixels.
     height: u32;
+    /// Whether standard input is a terminal.
     stdin_tty: bool;
+    /// Whether standard output is a terminal.
     stdout_tty: bool;
+    /// Whether standard error is a terminal.
     stderr_tty: bool;
+    /// Whether input is echoed to the terminal.
     echo: bool;
+    /// Whether input is buffered by line.
     line_buffered: bool;
+    /// Whether the terminal performs line feed processing.
     line_feeds: bool;
 }
 
+/// Optional nanosecond timeout.
 OptionTimestamp :: union #tag_type u8 {
+    /// No explicit timeout.
     None: void;
+    /// Timeout measured in nanoseconds.
     Some: Timestamp;
 }
 
+/// State reported by the socket host.
 SockStatus :: enum {
+    /// Connection establishment in progress.
     Opening;
+    /// Socket is ready for use.
     Opened;
+    /// Socket has been closed.
     Closed;
+    /// Socket operation failed.
     Failed;
 }
 
+/// Four-byte IPv4 address representation.
 AddrIPv4 :: struct {
+    /// IPv4 octets in host ABI order.
     n0, n1, h0, h1: u8;
 }
 
+/// IPv6 fields passed to the WASIX host.
 AddrIPv6 :: struct {
+    /// Address components in host ABI order.
     n0, n1, n2, n3, h0, h1, h2, h3: u8;
+    /// First flow information word in ABI order.
     flow_info1: u16;
+    /// Second flow information word in ABI order.
     flow_info0: u16;
+    /// First scope identifier word in ABI order.
     scope_id1: u16;
+    /// Second scope identifier word in ABI order.
     scope_id0: u16;
 }
 
+/// Network or local address without a port.
 Addr :: union #tag_type u8 {
+    /// Unspecified address family.
     Unspec: struct {
         n0: u8;
     };
 
+    /// IPv4 address fields.
     Ipv4: AddrIPv4;
 
+    /// IPv6 address fields.
     Ipv6: AddrIPv6;
 
+    /// Local socket path.
     Unix: [108] u8;
 }
 
+/// Socket endpoint pairing an address with its port where applicable.
 AddrPort :: union #tag_type u8 {
+    /// Unspecified address family.
     Unspec: struct {
         port: u16;
         n0: u8;
     };
 
+    /// IPv4 address fields.
     Ipv4: struct {
         port: u16;
         addr: AddrIPv4;
     };
 
+    /// IPv6 address fields.
     Ipv6: struct {
         port: u16;
         addr: AddrIPv6;
     };
 
+    /// Local socket path.
     Unix: struct {
         path: [108] u8;
     }
 }
 
+/// Address format selected at socket creation.
 AddressFamily :: enum {
+    /// Leave address family unspecified.
     Unspec;
+    /// IPv4 networking.
     Inet;
+    /// IPv6 networking.
     Inet6;
+    /// Local domain socket.
     Unix;    
 }
 
+/// Transport semantics requested at creation.
 SockType :: enum {
+    /// No transport selected.
     Unused;
+    /// Ordered byte stream.
     Stream;
+    /// Message-oriented datagrams.
     Dgram;
+    /// Raw protocol packets.
     Raw;
+    /// Ordered delivery preserving packet boundaries.
     Seqpacket;
 }
 
+/// Protocol number used to create a socket.
 SockProto :: enum {
+    /// Internet Protocol.
     IP;
+    /// Internet Control Message Protocol.
     ICMP;
+    /// Internet Group Management Protocol.
     IGMP;
+    /// IPv4 encapsulated in IP.
     IPIP :: 4;    
+    /// Transmission Control Protocol.
     TCP :: 6;
+    /// Exterior Gateway Protocol.
     EGP :: 8;
+    /// PARC Universal Packet.
     PUP :: 12;
+    /// User Datagram Protocol.
     UDP :: 17;
+    /// Internet Datagram Protocol.
     IDP :: 22;
+    /// Datagram Congestion Control Protocol.
     DCCP :: 33;
+    /// IPv6 encapsulation.
     IPV6 :: 41;
+    /// Internet Control Message Protocol for IPv6.
     ICMPV6 :: 58;
 }
 
+/// Selects the value queried or changed on a socket.
 SockOption :: enum {
+    /// No option selected.
     Noop;
+    /// Permit sharing a local port.
     ReusePort;
+    /// Permit reuse of a bound address.
     ReuseAddr;
+    /// Disable the delay used to coalesce small writes.
     NoDelay;
+    /// Restrict delivery to directly reachable destinations.
     DontRoute;
+    /// Restrict this socket to IPv6 traffic.
     OnlyV6;
+    /// Permit broadcast datagrams.
     Broadcast;
+    /// Deliver locally sent IPv4 multicast packets to local listeners.
     MulticastLoopV4;
+    /// Deliver locally sent IPv6 multicast packets to local listeners.
     MulticastLoopV6;
+    /// Request reception of traffic addressed to other hosts.
     Promiscuous;
+    /// Whether the socket accepts connections.
     Listening;
+    /// Pending socket error.
     LastError;
+    /// Enable idle connection probes.
     KeepAlive;
+    /// Control pending sends during close.
     Linger;
+    /// Deliver urgent data with the normal stream.
     OOBInline;
+    /// Receive buffer capacity in bytes.
     RecvBufSize;
+    /// Send buffer capacity in bytes.
     SendBufSize;
+    /// Minimum readable byte count for notification.
     RecvLowat;
+    /// Minimum writable byte count for notification.
     SendLowat;
+    /// Time limit for receive operations.
     RecvTimeout;
+    /// Time limit for send operations.
     SendTimeout;
+    /// Time limit for establishing a connection.
     ConnectTimeout;
+    /// Time limit for accepting a connection.
     AcceptTimeout;
+    /// Limit on packet lifetime in hops.
     TTL;
+    /// Hop limit for multicast packets.
     MulticastTTLV5;
+    /// Transport type of this socket.
     Type;
+    /// Protocol selected for this socket.
     Proto;
 }
 
 #foreign WASIX_VERSION {
+    /// Duplicates an open descriptor.
     fd_dup :: (fd: FileDescriptor, out: &FileDescriptor) -> Errno ---
+    /// Creates an event counter initialized to the supplied value.
     fd_event :: (init_val: u64, flags: EventFDFlags, fd: &FileDescriptor) -> Errno ---
+    /// Creates a pair of pipe endpoints.
     fd_pipe :: (fd1, fd2: &FileDescriptor) -> Errno ---
 
+    /// Queries current terminal settings.
     tty_get :: (state: &TTY) -> Errno ---
+    /// Applies a terminal settings record.
     tty_set :: (state: &TTY) -> Errno ---
 
+    /// Reads the guest working directory into caller storage.
     getcwd :: (path: [&] u8, pathlen: &u32) -> Errno ---
+    /// Changes the working directory used by the guest.
     chdir  :: (path: str) -> Errno ---
 
+    /// Creates a worker using supplied stack and entry information.
     thread_spawn_v2    :: (args: rawptr, tid: &u32) -> Errno ---
+    /// Suspends the calling worker for a nanosecond interval.
     thread_sleep       :: (duration: Timestamp) -> Errno ---
+    /// Queries the calling worker's identifier.
     thread_id          :: (tid: &u32) -> Errno ---
+    /// Waits for the specified worker to finish.
     thread_join        :: (tid: u32) -> Errno ---
+    /// Queries how many workers the host can run concurrently.
     thread_parallelism :: (size: &u32) -> Errno ---
 
+    /// Suspends the worker if the memory word still matches the expected value.
     futex_wait     :: (futex: &u32, expected: u32, timeout: &OptionTimestamp, out: &bool) -> Errno ---
+    /// Wakes a worker waiting on the specified memory word.
     futex_wake     :: (futex: &u32, out: &bool) -> Errno ---
+    /// Wakes all workers waiting at this address.
     futex_wake_all :: (futex: &u32, out: &bool) -> Errno ---
 
+    /// Retrieves the current connection state.
     sock_status :: (fd: FileDescriptor, out: &SockStatus) -> Errno ---
+    /// Queries the address bound to a socket.
     sock_addr_local :: (fd: FileDescriptor, addr: &AddrPort) -> Errno ---
+    /// Queries the remote address of a connected socket.
     sock_addr_peer  :: (fd: FileDescriptor, addr: &AddrPort) -> Errno ---
+    /// Creates a descriptor for the requested family, transport and protocol.
     sock_open :: (af: AddressFamily, socktype: SockType, sockproto: SockProto, out: &FileDescriptor) -> Errno ---
+    /// Changes a boolean socket option.
     sock_set_opt_flag :: (fd: FileDescriptor, sockopt: SockOption, flag: bool) -> Errno ---
+    /// Queries a boolean socket option.
     sock_get_opt_flag :: (fd: FileDescriptor, sockopt: SockOption, flag: &bool) -> Errno ---
+    /// Changes a timeout socket option.
     sock_set_opt_time :: (fd: FileDescriptor, sockopt: SockOption, flag: &OptionTimestamp) -> Errno ---
+    /// Queries a timeout socket option.
     sock_get_opt_time :: (fd: FileDescriptor, sockopt: SockOption, flag: &OptionTimestamp) -> Errno ---
+    /// Changes a size-valued socket option.
     sock_set_opt_size :: (fd: FileDescriptor, sockopt: SockOption, flag: u64) -> Errno ---
+    /// Queries a size-valued socket option.
     sock_get_opt_size :: (fd: FileDescriptor, sockopt: SockOption, flag: &u64) -> Errno ---
+    /// Associates a local endpoint with a socket.
     sock_bind :: (fd: FileDescriptor, addr: &AddrPort) -> Errno ---
+    /// Enables incoming connections with a bounded backlog.
     sock_listen :: (fd: FileDescriptor, backlog: i32) -> Errno ---
+    /// Accepts a connection and returns the new descriptor and peer address.
     sock_accept_v2 :: (fd: FileDescriptor, flags: FDFlags, out_sock: &FileDescriptor, out_addr: &AddrPort) -> Errno ---
+    /// Starts a connection to the supplied endpoint.
     sock_connect :: (fd: FileDescriptor, addr: &AddrPort) -> Errno ---
+    /// Receives a packet and records its sender.
     sock_recv_from :: (fd: FileDescriptor, data: &IOVec, data_len: Size, flags: RIFlags, written: &Size, oflags: &ROFlags, addr: &AddrPort) -> Errno ---
+    /// Sends a packet to a specified endpoint.
     sock_send_to :: (fd: FileDescriptor, data: &IOVec, data_len: Size, flags: SIFlags, addr: &AddrPort, sent: &Size) -> Errno ---
 
+    /// Resolves the supplied host name into a bounded address list.
     resolve      :: (host: str, port: u16, addr: [&] Addr, addr_len: Size, retaddrs: &Size) -> Errno ---
 }

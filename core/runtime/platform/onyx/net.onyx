@@ -12,8 +12,10 @@ use core.net {
 }
 use core {Result, string, io}
 
+/// Platform representation of a socket handle.
 SocketData :: #distinct i32
 
+/// Creates a socket for the selected address family and protocol.
 __net_sock_create :: (af: SocketFamily, type: SocketType, proto: SocketProto) -> Result(SocketData, io.Error) {
     sock: SocketData;
 
@@ -25,21 +27,26 @@ __net_sock_create :: (af: SocketFamily, type: SocketType, proto: SocketProto) ->
     return .{ Ok = sock };
 }
 
+/// Queries the socket's current state.
 __net_sock_status :: (s: SocketData) => SocketStatus.Unknown;
 
+/// Configures a boolean socket option.
 __net_sock_opt_flag :: (s: SocketData, sockopt: SocketOption, flag: bool) -> bool {
     __net_setting_flag(s, sockopt, flag);
     return true;
 }
 
+/// Configures a time-valued socket option.
 __net_sock_opt_time :: (s: SocketData, sockopt: SocketOption, time: ? u64) -> bool {
     return false;
 }
 
+/// Configures a size-valued socket option.
 __net_sock_opt_size :: (s: SocketData, sockopt: SocketOption, size: i64) -> bool {
     return false;
 }
 
+/// Associates the socket with a local address.
 __net_sock_bind :: (s: SocketData, addr: &SocketAddress) -> bool {
     switch *addr {
         case .Unix as &path {
@@ -58,10 +65,12 @@ __net_sock_bind :: (s: SocketData, addr: &SocketAddress) -> bool {
     }
 }
 
+/// Queues incoming connection requests.
 __net_sock_listen :: (s: SocketData, backlog: i32) -> bool {
     return __net_listen(s, backlog) >= 0;
 }
 
+/// Accepts an incoming connection on a listening socket.
 __net_sock_accept :: (s: SocketData, out: &SocketAddress) -> Result(SocketData, io.Error) {
     addr_buf: [512] u8;
     addr_len := 512;
@@ -83,6 +92,7 @@ __net_sock_accept :: (s: SocketData, out: &SocketAddress) -> Result(SocketData, 
     return .{ Ok = sock };
 }
 
+/// Initiates a connection to a remote address.
 __net_sock_connect :: (s: SocketData, addr: &SocketAddress) -> io.Error {
     switch *addr {
         case .Unix as &path {
@@ -113,6 +123,7 @@ __net_sock_connect :: (s: SocketData, addr: &SocketAddress) -> io.Error {
     }
 }
 
+/// Receives a datagram and its sender address.
 __net_sock_recv_from :: (s: SocketData, buf: [] u8, out: &SocketAddress) -> Result(i32, io.Error) {
     addr_buf: [512] u8;
     addr_len := 512;
@@ -134,6 +145,7 @@ __net_sock_recv_from :: (s: SocketData, buf: [] u8, out: &SocketAddress) -> Resu
     return .{ Ok = recieved };
 }
 
+/// Sends a datagram to a specified address.
 __net_sock_send_to :: (s: SocketData, buf: [] u8, addr: &SocketAddress) -> Result(i32, io.Error) {
     sent := switch *addr {
         case .Unix as &path => __net_sendto_unix(s, buf, ~~path);
@@ -158,6 +170,7 @@ __net_sock_send_to :: (s: SocketData, buf: [] u8, addr: &SocketAddress) -> Resul
     return .{ Ok = sent };
 }
 
+/// Receives bytes from a connected socket.
 __net_sock_recv :: (s: SocketData, buf: [] u8) -> Result(i32, io.Error) {
     recieved := __net_recv(s, buf);
     if recieved == 0 || recieved == -1
@@ -174,6 +187,7 @@ __net_sock_recv :: (s: SocketData, buf: [] u8) -> Result(i32, io.Error) {
     return .{ Ok = recieved };
 }
 
+/// Sends bytes on a connected socket.
 __net_sock_send :: (s: SocketData, buf: [] u8) -> Result(i32, io.Error) {
     sent := __net_send(s, buf);
     if sent == -1
@@ -192,6 +206,7 @@ __net_sock_send :: (s: SocketData, buf: [] u8) -> Result(i32, io.Error) {
     return .{ Ok = sent };
 }
 
+/// Disables transfers in the selected direction.
 __net_sock_shutdown :: (s: SocketData, how: SocketShutdown) -> io.Error {
     if __net_shutdown(s, cast(u32) how) < 0 {
         return .OperationFailed;
@@ -200,10 +215,12 @@ __net_sock_shutdown :: (s: SocketData, how: SocketShutdown) -> io.Error {
     return .None;
 }
 
+/// Releases a socket handle.
 __net_sock_close :: (s: SocketData) -> void {
     __net_close_socket(s);
 }
 
+/// Resolves a host name to network addresses.
 __net_resolve :: (host: str, port: u16, out_addrs: [] ResolveResult) -> i32 {
     host_str      := str.to_cstr_on_stack(host);
     original_info := __net_resolve_start(host_str, port);

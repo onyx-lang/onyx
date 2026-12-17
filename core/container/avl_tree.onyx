@@ -1,11 +1,36 @@
+/// Maintain ordered data in a height-balanced binary tree. Insert values through the tree
+/// operations so they can update child links and balance information together.
+///
+/// Pass the address of the root pointer to insert and remove. Rebalancing can
+/// replace the root even when the tree already has nodes.
+///
+/// ```onyx
+/// use core {*}
+/// use core.avl_tree { AVL_Tree }
+///
+/// main :: () {
+///     root: &AVL_Tree(i32) = null;
+///     defer AVL_Tree.free(&root);
+///     AVL_Tree.insert(&root, 30);
+///     AVL_Tree.insert(&root, 10);
+///     AVL_Tree.insert(&root, 20);
+///     AVL_Tree.remove(&root, 20);
+///     assert(!AVL_Tree.contains(root, 20), "removed key");
+///     assert(AVL_Tree.contains(root, 30), "retained key");
+/// }
+/// ```
 package core.avl_tree
 #allow_stale_code
 
 use core.math
 
+/// A node in a balanced binary search tree. A null root represents an empty tree.
 AVL_Tree :: struct (T: type_expr) {
+    /// Value used for ordering this node.
     data: T;
+    /// Left and right subtrees, ordered by the stored value.
     left, right: &AVL_Tree(T);
+    /// Cached subtree height used to decide when to rotate.
     height: i32;
 }
 
@@ -74,6 +99,7 @@ AVL_Tree :: struct (T: type_expr) {
     return m;
 }
 
+/// Inserts a value and rebalances affected subtrees. Pass the address of the root because rotations can replace it.
 AVL_Tree.insert :: (ptree: & &AVL_Tree($T), data: T) {
     tree := *ptree;
     if tree == null {
@@ -141,6 +167,7 @@ AVL_Tree.delete :: AVL_Tree.free
 #overload
 builtin.delete :: AVL_Tree.free
 
+/// Follows ordered child links to test membership in logarithmic time.
 AVL_Tree.contains :: (tree: &AVL_Tree, data: tree.T) -> bool {
     if tree == null do return false;
 
@@ -150,6 +177,7 @@ AVL_Tree.contains :: (tree: &AVL_Tree, data: tree.T) -> bool {
     else                do return AVL_Tree.contains(tree.right, data);
 }
 
+/// Prints the tree for inspection.
 AVL_Tree.print :: (tree: &AVL_Tree) {
     use core {
         std_print :: print,

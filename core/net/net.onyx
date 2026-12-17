@@ -1,3 +1,19 @@
+/// Use [[dial]] for an outgoing connection. For a listener, create a socket,
+/// bind it to a local address, call [[Socket.listen]] and accept clients.
+/// Each accepted socket has its own lifetime. These operations require a
+/// platform with networking support.
+///
+/// ```onyx
+/// use core.net
+/// main :: () {
+///     endpoint := net.make_ipv4_address("127.0.0.1", 8080);
+///     assert(endpoint.Inet->unwrap().port == 8080, "Expected the service port");
+/// }
+/// ```
+///
+/// A stream read can return less than one application message. Keep partially
+/// received data until the next read. For nonblocking sockets, use [[Socket.poll]]
+/// before retrying.
 package core.net
 
 #if !runtime.platform.Supports_Networking {
@@ -7,14 +23,21 @@ package core.net
 use core {*}
 use runtime
 
+/// A platform socket usable as an [[core.io.Stream]]. Copies share a handle. Close the socket once when finished.
 Socket :: struct {
+    /// Stream interface over the same handle.
     use stream : io.Stream;
+    /// Platform resource released by closing the socket.
     handle: runtime.platform.SocketData;
 
+    /// Transfer semantics selected at creation.
     type: SocketType;
+    /// Address family selected at creation.
     family: SocketFamily;
+    /// Transport protocol requested at creation.
     proto: SocketProto;
 
+    /// Cached state. Use [[socket_is_alive]] to refresh it.
     alive: bool;
 }
 
@@ -35,70 +58,106 @@ Socket.recv_into :: socket_recv_into
 Socket.recvfrom  :: socket_recvfrom
 Socket.poll      :: socket_poll
 
+/// Selects the addressing scheme when creating a socket.
 SocketFamily :: enum {
+    /// Unspecified family.
     Unknown :: 0x00;
+    /// IPv4.
     Inet    :: 0x01;
+    /// IPv6.
     Inet6   :: 0x02;
+    /// Local domain socket.
     Unix    :: 0x03;
 }
 
+/// Chooses between a byte stream and individually addressed datagrams.
 SocketType :: enum {
+    /// Ordered byte stream.
     Stream :: 0x00;
+    /// Datagram with message boundaries.
     Dgram  :: 0x01;
 }
 
+/// Protocol number passed to the platform when creating a socket.
 SocketProto :: enum {
+    /// Let the platform select a protocol.
     ANY  :: 0x00;
+    /// Internet Protocol.
     IP   :: 0x00;
+    /// Internet Control Message Protocol.
     ICMP :: 0x01;
+    /// Internet Group Management Protocol.
     IGMP :: 0x02;
+    /// Transmission Control Protocol.
     TCP  :: 0x06;
+    /// User Datagram Protocol.
     UDP  :: 0x11;
+    /// IPv6 encapsulation.
     IPV6 :: 0x29;
 }
 
+/// Boolean settings changed through [[Socket.option]].
 SocketOption :: enum {
+    /// Return when an operation would block.
     NonBlocking  :: 0x01;
+    /// Permit broadcast datagrams.
     Broadcast    :: 0x02;
+    /// Allow reuse of a local address where supported.
     ReuseAddress :: 0x03;
 }
 
+/// Directions to disable without releasing the handle.
 SocketShutdown :: enum {
+    /// Disable further receives.
     Read :: 0;
+    /// Disable further sends.
     Write :: 1;
+    /// Disable both directions.
     ReadWrite :: 2;
 }
 
+/// Platform view of connection progress.
 SocketStatus :: enum {
+    /// Status unavailable.
     Unknown :: 0x00;
+    /// Connection in progress.
     Opening :: 0x01;
+    /// Active connection.
     Open    :: 0x02;
+    /// Connection ended.
     Closed  :: 0x03;
+    /// Connection failed.
     Errored :: 0x04;
 }
 
 #local UNIX_SOCKET_PATH_LEN :: 256
 
+/// Tagged endpoint. Match on the address family before reading its payload.
 SocketAddress :: union {
     // Null-terminated string
+    /// NUL-terminated local path.
     Unix: [UNIX_SOCKET_PATH_LEN] u8;
 
+    /// IPv4 address in network byte order and a port.
     Inet: struct {
         port: u16;
         addr: u32; // Stored in network byte order
     };
 
+    /// Sixteen network-order bytes and a port.
     Inet6: struct {
         port: u16;
         addr: [16] u8; // Stored in network byte order
     };
 
+    /// Host name and port awaiting resolution.
     HostPort: struct {
         host: str;
         port: u16;
     };
 }
 
+/// Formats the endpoint for display. Network endpoints include a port.
 SocketAddress.addr_as_str :: (this: &SocketAddress, allocator := context.allocator) -> str {
     return switch *this {
         case .Unix as path => str.as_str(cast(cstr) path);
@@ -119,6 +178,7 @@ SocketAddress.addr_as_str :: (this: &SocketAddress, allocator := context.allocat
     };
 }
 
+/// Builds an IPv4 endpoint from dotted decimal and a port. The output-pointer overload replaces the previous endpoint.
 make_ipv4_address :: #match #local {}
 
 #overload
@@ -135,6 +195,7 @@ make_ipv4_address :: (out: &SocketAddress, addr: str, port: u16) {
     *out = .{ Inet = .{ port = port, addr = ip } };
 }
 
+/// Stores a NUL-terminated local socket path, truncating it to 255 bytes.
 make_unix_address :: (out: &SocketAddress, path: str) {
     *out = .{ Unix = .{} };
 
@@ -150,6 +211,7 @@ make_unix_address :: (out: &SocketAddress, path: str) {
 }
 
 
+/// Resolves up to ten candidate addresses and tries connections matching the requested socket type. Close the returned socket after use.
 dial :: (host: str, port: u16, type: SocketType) -> Result(Socket, io.Error) {
     use addrs := resolve(host, port, 10);
 
@@ -168,6 +230,7 @@ dial :: (host: str, port: u16, type: SocketType) -> Result(Socket, io.Error) {
 }
 
 
+/// Opens a socket with blocking reads enabled by default. Returns a platform error if creation fails.
 socket_create :: (family: SocketFamily, type: SocketType, proto: SocketProto) -> Result(Socket, io.Error) {
     s: Socket;
     s.type = type;
@@ -184,6 +247,7 @@ socket_create :: (family: SocketFamily, type: SocketType, proto: SocketProto) ->
     return .{ Ok = s };
 }
 
+/// Wraps an existing platform handle without duplicating it. Closing the socket closes that handle.
 socket_from_fd :: (fd: runtime.platform.SocketData) -> Socket {
     return Socket.{
         stream = .{ vtable = &__net_socket_vtable },
@@ -192,11 +256,13 @@ socket_from_fd :: (fd: runtime.platform.SocketData) -> Socket {
     };
 }
 
+/// Closes the platform handle and marks the socket inactive.
 socket_close :: (s: &Socket) {
     runtime.platform.__net_sock_close(s.handle);
     s.alive = false;
 }
 
+/// Enables or disables a socket flag. Changing nonblocking mode also updates the stream's blocking hint on success.
 socket_option :: (s: &Socket, setting: SocketOption, flag: bool) {
     if runtime.platform.__net_sock_opt_flag(s.handle, setting, flag) {
         if setting == .NonBlocking {
@@ -206,6 +272,7 @@ socket_option :: (s: &Socket, setting: SocketOption, flag: bool) {
     }
 }
 
+/// Queries the connection state when available. An errored or closed socket is marked inactive.
 socket_is_alive :: (s: &Socket) -> bool {
     if !s.alive do return false;
 
@@ -219,27 +286,35 @@ socket_is_alive :: (s: &Socket) -> bool {
     return s.alive;
 }
 
+/// Starts a connection to the endpoint and returns the platform status.
 socket_connect :: (s: &Socket, addr: &SocketAddress) -> io.Error {
     return runtime.platform.__net_sock_connect(s.handle, addr);
 }
 
+/// Associates the socket with a local endpoint before listening or receiving datagrams.
 socket_bind :: (s: &Socket, bind_address: &SocketAddress) -> bool {
     return runtime.platform.__net_sock_bind(s.handle, bind_address);
 }
 
+/// Starts accepting connections on a bound socket. The backlog limits pending connections.
 socket_listen :: (s: &Socket, backlog := 32) -> bool {
     return runtime.platform.__net_sock_listen(s.handle, backlog);
 }
 
+/// Disables reads, writes or both. Close the handle separately.
 socket_shutdown :: (s: &Socket, how: SocketShutdown) -> io.Error {
     return runtime.platform.__net_sock_shutdown(s.handle, how);
 }
 
+/// New connection and peer endpoint returned by [[socket_accept]].
 SocketAcceptResult :: struct {
+    /// Connected socket owned by the caller.
     socket: Socket;
+    /// Remote endpoint of the new connection.
     addr:   SocketAddress;
 }
 
+/// Accepts a pending connection. The returned socket is independent of the listening socket and must be closed separately.
 socket_accept :: (s: &Socket) -> Result(SocketAcceptResult, io.Error) {
     new_addr: SocketAddress;
     sock_fd := runtime.platform.__net_sock_accept(s.handle, &new_addr)?;
@@ -252,12 +327,17 @@ socket_accept :: (s: &Socket) -> Result(SocketAcceptResult, io.Error) {
     };
 }
 
+/// Outcome of waiting for an incoming socket event.
 Socket_Poll_Status :: enum {
+    /// No input event reported.
     No_Change :: 0;
+    /// Input is available.
     Readable  :: 1;
+    /// The peer closed the connection.
     Closed    :: 2;
 }
 
+/// Polls sockets for input. Supply at least one status slot per socket or the call returns without updating any slot.
 socket_poll_all :: (sockets: [] &Socket, stat_buff: [] Socket_Poll_Status, timeout := -1) {
     if sockets.count > stat_buff.count do return;
 
@@ -278,6 +358,7 @@ socket_poll_all :: (sockets: [] &Socket, stat_buff: [] Socket_Poll_Status, timeo
     }
 }
 
+/// Waits for incoming data or closure. A negative timeout requests an indefinite wait.
 socket_poll :: (socket: &Socket, timeout := -1) -> Socket_Poll_Status {
     fds := runtime.platform.PollDescription.[
         .{ ~~cast(i32) socket.handle, .Read }
@@ -292,6 +373,7 @@ socket_poll :: (socket: &Socket, timeout := -1) -> Socket_Poll_Status {
     };
 }
 
+/// Sends a prefix of the data. Returns the byte count or -1 on failure. Retry any unsent suffix.
 socket_send :: (s: &Socket, data: [] u8) -> i32 {
     if !s->is_alive() do return -1;
 
@@ -305,6 +387,7 @@ socket_send :: (s: &Socket, data: [] u8) -> i32 {
     return res.Ok ?? -1;
 }
 
+/// Sends a datagram to the specified endpoint. Returns the byte count or -1 on failure.
 socket_sendto :: (s: &Socket, data: [] u8, addr: &SocketAddress) -> i32 {
     if !s->is_alive() do return -1;
 
@@ -318,6 +401,7 @@ socket_sendto :: (s: &Socket, data: [] u8, addr: &SocketAddress) -> i32 {
     return res.Ok ?? -1;
 }
 
+/// Retries partial sends until all bytes are submitted or a send fails. Use [[socket_send]] to observe failures.
 socket_sendall :: (s: &Socket, data: [] u8) {
     if !s->is_alive() do return;
 
@@ -330,6 +414,7 @@ socket_sendall :: (s: &Socket, data: [] u8) {
     }
 }
 
+/// Copies at most `maxlen` bytes into a new allocation. Returns None on failure. Release successful results with the supplied allocator.
 socket_recv :: (s: &Socket, maxlen := 1024, allocator := context.allocator) -> ? [] u8 {
     if !s->is_alive() do return .{};
 
@@ -348,6 +433,7 @@ socket_recv :: (s: &Socket, maxlen := 1024, allocator := context.allocator) -> ?
     return Slice.copy(buffer[0 .. res.Ok->unwrap()], allocator);
 }
 
+/// Receives into caller-owned memory. Returns the byte count, or zero for a failed read or inactive socket.
 socket_recv_into :: (s: &Socket, buffer: [] u8) -> i32 {
     if !s->is_alive() do return 0;
 
@@ -365,11 +451,15 @@ socket_recv_into :: (s: &Socket, buffer: [] u8) -> i32 {
     return res.Ok->unwrap();
 }
 
+/// Sender address and number of bytes written into the receive buffer.
 SocketRecvFromResult :: struct {
+    /// Endpoint that sent the datagram.
     addr: SocketAddress;
+    /// Received bytes in the caller's buffer.
     count: i32;
 }
 
+/// Receives a datagram into caller-owned storage and returns the sender and byte count on success.
 socket_recvfrom :: (s: &Socket, buffer: [] u8) -> ? SocketRecvFromResult {
     if !s->is_alive() do return .{};
 
@@ -467,6 +557,7 @@ socket_recvfrom :: (s: &Socket, buffer: [] u8) -> ? SocketRecvFromResult {
 // Non-socket related helper functions
 //
 
+/// Packs four decimal octets into a network address. Each octet is masked to eight bits, so validate untrusted input first.
 str_to_ipv4 :: (ip: str) -> u32 {
     ip_ := ip;
 
@@ -484,6 +575,7 @@ str_to_ipv4 :: (ip: str) -> u32 {
 }
 
 // This returns a volatile buffer that should be copied.
+/// Formats dotted decimal in shared scratch storage. Copy the result before calling again.
 ipv4_to_str :: (addr: u32) -> str {
     #persist out: [64] u8;
     str_addr := conv.format(out, "{}.{}.{}.{}",
@@ -495,6 +587,7 @@ ipv4_to_str :: (addr: u32) -> str {
 }
 
 // This returns a volatile buffer that should be copied.
+/// Formats the address as sixteen space-separated hexadecimal bytes for display.
 ipv6_to_str :: (addr: [16] u8) -> str {
     return iter.as_iter(addr)
         ->map(x => tprintf("{w2b16}", cast(u32) x))
@@ -504,13 +597,19 @@ ipv6_to_str :: (addr: [16] u8) -> str {
 
 
 
+/// One endpoint candidate and the socket parameters needed to use it.
 ResolveResult :: struct {
+    /// Address family of the candidate.
     family: SocketFamily;
+    /// Socket type supported by this endpoint.
     type: SocketType;
+    /// Protocol for the candidate socket.
     proto: SocketProto;
+    /// Endpoint to pass to connect.
     addr: SocketAddress;
 }
 
+/// Allocates space for up to `max_results` candidates and returns the populated prefix. Release the result after use.
 resolve :: (host: str, port: u16, max_results: i32) -> [] ResolveResult {
     addrs := make([] ResolveResult, max_results);
     results := runtime.platform.__net_resolve(host, port, addrs);

@@ -8,12 +8,18 @@ use runtime
 /// Sub-millisecond digits from `now` are zero: the platform clock is milliseconds.
 Instant :: #distinct i64
 
+/// Interprets signed seconds since the Unix epoch as a UTC instant.
 Instant.from_unix    :: (seconds: i64) -> Instant { return ~~(seconds * 1000000000); }
+/// Interprets signed milliseconds since the Unix epoch as a UTC instant.
 Instant.from_unix_ms :: (ms: i64) -> Instant { return ~~(ms * 1000000); }
+/// Interprets signed nanoseconds since the Unix epoch as a UTC instant.
 Instant.from_unix_ns :: (ns: i64) -> Instant { return ~~ns; }
 
+/// Returns whole seconds since the Unix epoch.
 Instant.to_unix    :: (i: Instant) -> i64 { return cast(i64) i / 1000000000; }
+/// Returns whole milliseconds since the Unix epoch.
 Instant.to_unix_ms :: (i: Instant) -> i64 { return cast(i64) i / 1000000; }
+/// Returns whole nanoseconds since the Unix epoch.
 Instant.to_unix_ns :: (i: Instant) -> i64 { return cast(i64) i; }
 
 /// Current UTC wall time.
@@ -28,8 +34,10 @@ Instant.now :: () -> Instant {
 /// Seconds east of UTC. No DST and no IANA names; use this for RFC 3339 `Z` / `+HH:MM`.
 Fixed_Offset :: #distinct i32
 
+/// Zero offset from Coordinated Universal Time.
 UTC :: cast(Fixed_Offset) 0
 
+/// Builds an offset from signed seconds east of UTC.
 Fixed_Offset.from_seconds :: (s: i32) -> Fixed_Offset {
     return cast(Fixed_Offset) s;
 }
@@ -42,14 +50,17 @@ Fixed_Offset.from_hours_minutes :: (hours: i32, minutes: i32) -> Fixed_Offset {
     return Fixed_Offset.from_seconds(hours * 3600 + minutes * 60);
 }
 
+/// Builds an offset from signed hours east of UTC.
 Fixed_Offset.from_hours :: (hours: i32) -> Fixed_Offset {
     return Fixed_Offset.from_hours_minutes(hours, 0);
 }
 
+/// Returns signed seconds east of UTC.
 Fixed_Offset.as_seconds :: (o: Fixed_Offset) -> i32 {
     return cast(i32) o;
 }
 
+/// Returns the signed interval added to UTC to obtain local clock time.
 Fixed_Offset.as_duration :: (o: Fixed_Offset) -> Duration {
     return Duration.from_s(cast(i64) o->as_seconds());
 }
@@ -126,27 +137,35 @@ write_offset :: (b: [] u8, p: &i32, o: Fixed_Offset) {
     *p += 2;
 }
 
+/// Tests equality of the stored values.
 #operator == (a, b: Fixed_Offset) => cast(i32) a == cast(i32) b
+/// Tests whether the stored values differ.
 #operator != (a, b: Fixed_Offset) => cast(i32) a != cast(i32) b
 
 /// An `Instant` plus the offset used to display it. The instant is still UTC.
 Offset_Time :: struct {
+    /// Absolute point in time.
     instant: Instant;
+    /// Offset used to display the instant.
     offset: Fixed_Offset;
 }
 
+/// Associates an instant with a zero offset.
 Offset_Time.utc :: (i: Instant) -> Offset_Time {
     return .{ i, UTC };
 }
 
+/// Pairs the current wall time with the requested display offset.
 Offset_Time.now :: (offset := UTC) -> Offset_Time {
     return .{ Instant.now(), offset };
 }
 
+/// Returns calendar fields for the stored instant and offset.
 Offset_Time.to_timestamp :: (t: Offset_Time) -> Timestamp {
     return t.instant->to_timestamp(t.offset);
 }
 
+/// Pairs this instant with an offset for display without changing the point in time.
 Instant.in_offset :: (i: Instant, offset: Fixed_Offset) -> Offset_Time {
     return .{ i, offset };
 }
@@ -156,33 +175,42 @@ Instant.from_timestamp :: (t: Timestamp, offset := UTC) -> Instant {
     return Instant.from_unix(t->to_epoch() - cast(i64) offset->as_seconds());
 }
 
+/// Converts to calendar fields at the given offset, defaulting to UTC.
 Instant.to_timestamp :: (i: Instant, offset := UTC) -> Timestamp {
     return gmtime(i->to_unix() + cast(i64) offset->as_seconds());
 }
 
+/// Shifts calendar time by a signed duration and returns the normalized fields.
 Timestamp.add :: (t: Timestamp, d: Duration) -> Timestamp {
     return Instant.from_timestamp(t)->add(d)->to_timestamp();
 }
 
+/// Adds a duration to the left operand.
 #operator + (t: Timestamp, d: Duration) -> Timestamp { return t->add(d); }
+/// Subtracts the second operand from the first.
 #operator - (t: Timestamp, d: Duration) -> Timestamp {
     return t->add(~~(-cast(i64) d));
 }
 
+/// Tests equality of the stored values.
 #operator == (a, b: Timestamp) =>
     a.year == b.year && a.mon == b.mon && a.mday == b.mday &&
     a.hour == b.hour && a.min == b.min && a.sec == b.sec
 
+/// Tests whether the stored values differ.
 #operator != (a, b: Timestamp) => !(a == b)
 
+/// Returns an instant shifted forward by a signed interval.
 Instant.add :: (i: Instant, d: Duration) -> Instant {
     return ~~(cast(i64) i + cast(i64) d);
 }
 
+/// Returns an instant shifted backward by a signed interval.
 Instant.sub :: (i: Instant, d: Duration) -> Instant {
     return ~~(cast(i64) i - cast(i64) d);
 }
 
+/// Returns current wall time minus the supplied start. Wall-clock adjustments can change the result.
 Instant.since :: (start: Instant) -> Duration {
     return Instant.now() - start;
 }
@@ -192,10 +220,12 @@ Instant.until :: (deadline: Instant) -> Duration {
     return deadline - Instant.now();
 }
 
+/// Tests whether wall time has reached the deadline.
 Instant.expired :: (deadline: Instant) -> bool {
     return Instant.now() >= deadline;
 }
 
+/// Waits for the deadline if it is still in the future.
 Instant.sleep_until :: (deadline: Instant) {
     d := deadline - Instant.now();
     if cast(i64) d > 0 do sleep(d);
@@ -258,6 +288,7 @@ Instant.format_rfc3339 :: (i: Instant, allocator := context.allocator, offset :=
     return str.copy(buf[0 .. n], allocator);
 }
 
+/// Formats the instant with its stored offset and returns newly allocated text.
 Offset_Time.format_rfc3339 :: (t: Offset_Time, allocator := context.allocator) -> str {
     return t.instant->format_rfc3339(allocator, t.offset);
 }
@@ -271,6 +302,7 @@ Instant.parse_rfc3339 :: (s: str) -> ? Instant {
     }
 }
 
+/// Parses a timestamp while preserving the input offset. Invalid text returns None.
 Offset_Time.parse_rfc3339 :: (s: str) -> ? Offset_Time {
     buf := s;
     year, month, day, hour, min, sec: i32;
@@ -377,18 +409,29 @@ Offset_Time.parse_rfc3339 :: (s: str) -> ? Offset_Time {
     }
 }
 
+/// Adds a duration to the left operand.
 #operator + (i: Instant, d: Duration) -> Instant { return Instant.add(i, d); }
+/// Subtracts the second operand from the first.
 #operator - (i: Instant, d: Duration) -> Instant { return Instant.sub(i, d); }
+/// Returns the signed interval between the two readings.
 #operator - (a, b: Instant) -> Duration { return ~~(cast(i64) a - cast(i64) b); }
 
+/// Tests equality of the stored values.
 #operator == (a, b: Instant) => cast(i64) a == cast(i64) b
+/// Tests whether the stored values differ.
 #operator != (a, b: Instant) => cast(i64) a != cast(i64) b
+/// Tests strict ascending order.
 #operator <  (a, b: Instant) => cast(i64) a <  cast(i64) b
+/// Tests ascending order including equality.
 #operator <= (a, b: Instant) => cast(i64) a <= cast(i64) b
+/// Tests strict descending order.
 #operator >  (a, b: Instant) => cast(i64) a >  cast(i64) b
+/// Tests descending order including equality.
 #operator >= (a, b: Instant) => cast(i64) a >= cast(i64) b
 
+/// Tests equality of the stored values. Both instant and offset participate.
 #operator == (a, b: Offset_Time) => a.instant == b.instant && a.offset == b.offset
+/// Tests whether the stored values differ. Both instant and offset participate.
 #operator != (a, b: Offset_Time) => !(a == b)
 
 @conv.Custom_Format_Proc.{ Instant }
@@ -434,19 +477,28 @@ Offset_Time.parse_rfc3339 :: (s: str) -> ? Offset_Time {
 /// Not comparable to `Instant`. On JS this currently follows the wall clock.
 Mono :: #distinct i64
 
+/// Samples the clock used to measure elapsed intervals.
 Mono.now :: () -> Mono {
     return ~~runtime.platform.__monotonic();
 }
 
+/// Subtracts the earlier sample from the current reading.
 Mono.since :: (start: Mono) -> Duration {
     return Mono.now() - start;
 }
 
+/// Returns the signed interval between the two readings.
 #operator - (a, b: Mono) -> Duration { return ~~(cast(i64) a - cast(i64) b); }
 
+/// Tests equality of the stored values.
 #operator == (a, b: Mono) => cast(i64) a == cast(i64) b
+/// Tests whether the stored values differ.
 #operator != (a, b: Mono) => cast(i64) a != cast(i64) b
+/// Tests strict ascending order.
 #operator <  (a, b: Mono) => cast(i64) a <  cast(i64) b
+/// Tests ascending order including equality.
 #operator <= (a, b: Mono) => cast(i64) a <= cast(i64) b
+/// Tests strict descending order.
 #operator >  (a, b: Mono) => cast(i64) a >  cast(i64) b
+/// Tests descending order including equality.
 #operator >= (a, b: Mono) => cast(i64) a >= cast(i64) b

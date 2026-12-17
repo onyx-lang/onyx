@@ -13,8 +13,11 @@ package core.alloc.fixed
 use core
 
 
+/// Advances through borrowed storage without growing it. Clear the allocator to reuse the whole buffer.
 FixedAllocator :: struct {
+    /// Caller-owned storage available to allocations.
     buffer: [] u8;
+    /// Byte offset immediately following the last allocation.
     end: u32;
 }
 
@@ -31,14 +34,17 @@ fixed_allocator_proc :: (data: rawptr, aa: AllocationAction, size: u32, align: u
     return fa_data.buffer.data + aligned_end;
 }
 
+/// Wraps a byte slice with its cursor at the beginning.
 FixedAllocator.make :: (buffer: [] u8) => FixedAllocator.{ buffer, 0 }
 
+/// Replaces the borrowed buffer and resets the allocation cursor.
 FixedAllocator.init :: (data: &FixedAllocator, buffer: [] u8) {
     data.buffer = buffer;
     data.end = 0;
 }
 
 #match core.alloc.as_allocator FixedAllocator.as_allocator
+/// Returns an interface borrowing this state and its underlying buffer.
 FixedAllocator.as_allocator :: (fa_data: &FixedAllocator) => Allocator.{
     func = fixed_allocator_proc,
     data = fa_data,

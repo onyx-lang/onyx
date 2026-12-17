@@ -2,20 +2,25 @@ package core.time
 
 use core {package, *}
 
+/// Gregorian calendar date. Pass a one-based month to [[Date.make]]. The stored month starts at zero.
 Date :: struct {
+    /// Full calendar year.
     year: i32;
 
     // Note that `month` is 0-based.
+    /// Zero-based month and one-based day of the month.
     month, day: i32;
 }
 
 #local
 _month_durations := u32.[31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
+/// Applies the Gregorian leap-year rule, including the exception for centuries divisible by 400.
 Date.is_leap_year :: (year: i32) -> bool {
     return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
 }
 
+/// Returns the days in a zero-based month, accounting for leap years.
 Date.month_duration_in_days :: (year: i32, month: i32) => {
     d := _month_durations[month];
 
@@ -27,14 +32,17 @@ Date.month_duration_in_days :: (year: i32, month: i32) => {
 }
 
 
+/// Builds a date from year, month (1 through 12) and day (starting at 1). The constructor assumes valid input.
 Date.make :: (year, month, day: i32) -> Date {
     return .{ year, month - 1, day };
 }
 
+/// Returns the date corresponding to the current UTC timestamp.
 Date.today :: () -> Date {
     return Timestamp.now()->as_date();
 }
 
+/// Moves by a signed number of months and clamps the day to the last valid day of the destination month.
 Date.add_months :: (d: Date, months: i32) -> Date {
     nd := d;
 
@@ -55,6 +63,7 @@ Date.add_months :: (d: Date, months: i32) -> Date {
     return nd;
 }
 
+/// Shifts by a signed number of calendar days, crossing month and year boundaries.
 Date.add_days :: (d: Date, days: i32) -> Date {
     nd := d;
     nd.day += days;
@@ -90,6 +99,7 @@ Date.add_days :: (d: Date, days: i32) -> Date {
     return nd;
 }
 
+/// Returns the weekday with Sunday numbered zero. Use years 1700 through 2399, the range covered by the century table.
 Date.day_of_week :: (d: Date) -> i32 {
     if d.year < 1700 do return -1;
 
@@ -116,6 +126,7 @@ Date.day_of_week :: (d: Date) -> i32 {
     return dig % 7;
 }
 
+/// Returns day one of the same month and year.
 Date.start_of_month :: (d: Date) -> Date {
     return .{
         year = d.year,
@@ -124,6 +135,7 @@ Date.start_of_month :: (d: Date) -> Date {
     };
 }
 
+/// Returns the last calendar day of the same month and year.
 Date.end_of_month :: (d: Date) -> Date {
     return .{
         year = d.year,
@@ -132,18 +144,21 @@ Date.end_of_month :: (d: Date) -> Date {
     };
 }
 
+/// Returns the signed day count from the first date to the second.
 Date.days_between :: (from, to: Date) -> i32 {
     a: Timestamp = .{ year = from.year - 1900, mon = from.month, mday = from.day };
     b: Timestamp = .{ year = to.year - 1900, mon = to.month, mday = to.day };
     return ~~((b->to_epoch() - a->to_epoch()) / 86400);
 }
 
+/// Tests strict chronological order, returning false for equal dates.
 Date.is_before :: (d1, d2: Date) -> bool {
     if d1.year  != d2.year  do return d1.year  < d2.year;
     if d1.month != d2.month do return d1.month < d2.month;
     return d1.day < d2.day;
 }
 
+/// Tests whether the first date occurs later than the second.
 Date.is_after :: (d1, d2: Date) -> bool {
     if d1.year  != d2.year  do return d1.year  > d2.year;
     if d1.month != d2.month do return d1.month > d2.month;
@@ -177,15 +192,20 @@ Date.is_after :: (d1, d2: Date) -> bool {
 }
 
 
+/// Returns a date shifted forward by the specified days.
 #operator  + macro (d: Date, days: i32) => d->add_days(days);
+/// Returns a date shifted back by the specified days.
 #operator  - macro (d: Date, days: i32) => d->add_days(-days);
 
+/// Tests equality of the year, month and day.
 #operator == (d1, d2: Date) =>
     d1.year == d2.year &&
     d1.month == d2.month &&
     d1.day == d2.day;
 
+/// Tests whether any calendar field differs.
 #operator != (d1, d2: Date) => !(d1 == d2);
 
+/// Returns the signed number of days from the right date to the left date.
 #operator - (a, b: Date) -> i32 { return Date.days_between(b, a); }
 

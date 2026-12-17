@@ -158,8 +158,11 @@ use core.intrinsics.types {type_is_int, type_is_number}
     }
 }
 
+/// Computes e raised to the supplied power.
 exp :: (p: $T/type_is_number) => real_result(T, exp_kernel(~~p, 0));
+/// Computes exp(x) minus one with improved accuracy near zero.
 expm1 :: (x: $T/type_is_number) => real_result(T, exp_kernel(~~x, 0, true));
+/// Computes two raised to the supplied power.
 exp2 :: (x: $T/type_is_number) => {
     a := cast(f64) x;
     if is_nan(a) do return real_result(T, a);
@@ -169,9 +172,13 @@ exp2 :: (x: $T/type_is_number) => {
     return real_result(T, ldexp(1.0 + (r + exp_tail(r)), ~~n));
 }
 
+/// Returns the natural logarithm. Zero maps to negative infinity and negative inputs give NaN.
 ln :: (a: $T/type_is_number) => real_result(T, log_kernel(~~a));
+/// Returns the base-two logarithm. Positive powers of two have integral logarithms.
 log2 :: (x: $T/type_is_number) => real_result(T, log_kernel(~~x, 2));
+/// Returns the base-ten logarithm.
 log10 :: (x: $T/type_is_number) => real_result(T, log_kernel(~~x, 10));
+/// Computes the natural logarithm of one plus x while retaining precision near zero.
 log1p :: (x: $T/type_is_number) => real_result(T, log1p_kernel(~~x));
 
 /// Natural logarithm with one argument. The optional base must be

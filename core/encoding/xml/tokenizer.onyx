@@ -5,69 +5,114 @@ use core.alloc {arena, as_allocator}
 use core.io
 use core.encoding.utf8
 
+/// Reads XML tokens from a stream. Token data may refer to storage owned by the tokenizer.
 Tokenizer :: struct {
+    /// Temporary storage for token text.
     arena: arena.Arena
 
+    /// Borrowed source stream.
     s: &io.Stream
+    /// Buffered reader over the source.
     r: io.Reader
 
+    /// Current Unicode code point.
     current: utf8.rune
+    /// Byte offset in the input.
     offset: i32
+    /// Current source line.
     line: i32
+    /// Position used to compute the column within the line.
     line_offset: i32
 
+    /// Last lexical failure.
     error: Tokenizer.Error
 
+    /// Lookahead held for the next scan.
     peeked_token: ? Token
 }
 
+/// Describes why tokenization stopped.
 Tokenizer.Error :: enum {
+    /// No tokenization failure.
     None
+    /// Input ended before the construct was complete.
     Early_EOF
+    /// Quoted text lacks a matching delimiter.
     Unterminated_String
+    /// Comment lacks a closing delimiter.
     Unterminated_Comment
+    /// CDATA section lacks a closing delimiter.
     Unterminated_CDATA
+    /// Consecutive hyphens occurred inside comment content.
     Invalid_Double_Dash_In_Comment
+    /// Malformed or unrecognized XML entity.
     Invalid_Entity
 }
 
+/// One lexical item and its original position.
 Token :: struct {
+    /// Identifies the item and carries its decoded data.
     kind: Token.Kind
+    /// Source position at which the item begins.
     pos: Token.Position
 }
 
+/// Location in the XML input stream.
 Token.Position :: struct {
+    /// Byte distance from the start of input.
     offset: i32
+    /// Source line containing the token.
     line: i32
+    /// Token position within the line.
     column: i32
 }
 
+/// Determines how to interpret the token payload.
 Token.Kind :: union {
+    /// No valid token was recognized.
     Invalid: void
+    /// XML name or name component.
     Identifier: str
+    /// Unquoted literal content.
     Literal: str
+    /// Quoted character data.
     String: str
 
+    /// Double quote delimiter.
     Double_Quote: void
+    /// Single quote delimiter.
     Single_Quote: void
+    /// Separates a namespace prefix from its local name.
     Colon: void
 
+    /// Separates an attribute name and value.
     Eq: void
+    /// Begins a markup construct.
     Lt: void
+    /// Ends a markup construct.
     Gt: void
+    /// Introduces a declaration or comment after the opening bracket.
     Exclamation: void
+    /// Marks a processing instruction boundary.
     Question: void
+    /// Introduces a numeric character reference.
     Hash: void
+    /// Marks a closing or self-closing tag.
     Slash: void
+    /// Hyphen used in comment delimiters.
     Dash: void
 
+    /// Opens a bracketed declaration section.
     Open_Bracket: void
+    /// Closes a bracketed declaration section.
     Close_Bracket: void
 
+    /// No more input remains.
     EOF: void
 }
 
 
+/// Initializes scanning state for the given stream and allocator.
 Tokenizer.make :: (a: Allocator, s: &io.Stream) -> (tkn: Tokenizer) {
     tkn.arena = arena.Arena.make(a, 16384)
     tkn.s = s
@@ -84,11 +129,13 @@ Tokenizer.make :: (a: Allocator, s: &io.Stream) -> (tkn: Tokenizer) {
     return
 }
 
+/// Releases the read buffer and temporary token storage.
 Tokenizer.destroy :: (self: &#Self) {
     arena.Arena.delete(&self.arena)
     self.r->free()
 }
 
+/// Moves the cursor to the following code point.
 Tokenizer.advance :: (self: &#Self) {
     if self.current == '\n' {
         self.line_offset = self.offset
@@ -131,6 +178,7 @@ Tokenizer.advance :: (self: &#Self) {
     }
 }
 
+/// Advances past XML whitespace.
 Tokenizer.skip_whitespace :: (self: &#Self) {
     while true {
         switch self.current {
@@ -140,6 +188,7 @@ Tokenizer.skip_whitespace :: (self: &#Self) {
     }
 }
 
+/// Reads a name according to XML identifier rules.
 Tokenizer.scan_ident :: (self: &#Self) -> Token.Kind {
     namespaced := false
 
@@ -158,6 +207,7 @@ Tokenizer.scan_ident :: (self: &#Self) -> Token.Kind {
     return .{ Identifier = ident }
 }
 
+/// Advances through a CDATA section looking for its closing marker.
 Tokenizer.skip_cdata :: (self: &#Self) -> bool {
     CDATA_START :: "<![CDATA["
     CDATA_END   :: "]]>"
@@ -184,6 +234,7 @@ Tokenizer.skip_cdata :: (self: &#Self) -> bool {
     return true
 }
 
+/// Consumes a comment and reports whether it terminated correctly.
 Tokenizer.scan_comment :: (self: &#Self) -> bool {
     // For now, comment contents are discarded
 
@@ -214,6 +265,7 @@ Tokenizer.scan_comment :: (self: &#Self) -> bool {
     return true
 }
 
+/// Collects decoded text until the requested delimiter.
 Tokenizer.scan_string :: (self: &#Self, end: utf8.rune = '<', multiline := true) -> (str, bool) {
     out := make(dyn_str, 32, as_allocator(&self.arena))
 
@@ -272,6 +324,7 @@ Tokenizer.scan_string :: (self: &#Self, end: utf8.rune = '<', multiline := true)
     }
 }
 
+/// Decodes an entity reference and returns a code point and success flag.
 Tokenizer.scan_entity :: (self: &#Self) -> (utf8.rune, bool) {
     self->advance()
 
@@ -345,6 +398,7 @@ entity_digit :: (c: utf8.rune, hex: bool) -> i32 {
 }
 
 
+/// Consumes a cached token or reads the next one.
 Tokenizer.scan :: (self: &#Self) -> Token {
     if self.peeked_token {
         out := self.peeked_token!
@@ -402,6 +456,7 @@ Tokenizer.scan :: (self: &#Self) -> Token {
     return Token.{ kind, pos }
 }
 
+/// Returns the next token without consuming it.
 Tokenizer.peek :: (self: &#Self) -> Token {
     if self.peeked_token {
         return self.peeked_token!

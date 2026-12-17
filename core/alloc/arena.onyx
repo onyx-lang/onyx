@@ -10,18 +10,37 @@
 /// want. This arena allocator can grow as large as needed,
 /// while guaranteeing that the memory inside of it will
 /// never move.
+///
+/// Allocate several values with one lifetime and release them together.
+///
+/// ```onyx
+/// use core {*}
+/// use core.alloc.arena
+/// main :: () {
+///     pool := arena.Arena.make(context.allocator, 4096);
+///     defer pool->delete();
+///     values := make([] i32, 8, pool->as_allocator());
+///     values[0] = 42;
+///     assert(values[0] == 42, "arena storage");
+/// }
+/// ```
 package core.alloc.arena
 
 use core
 
 /// Stores internal details used during arena allocations.
 Arena :: struct {
+    /// Supplies storage when the arena needs another page.
     backing_allocator : Allocator;
 
+    /// Head of the page chain retained for bulk cleanup.
     first_arena   : &ArenaBlock;
+    /// Page serving the next allocation.
     current_arena : &ArenaBlock;
     
+    /// Byte cursor within the active page.
     size       : u32;
+    /// Configured size of each backing page in bytes.
     arena_size : u32;
 }
 
@@ -113,6 +132,7 @@ Arena.init :: (arena: &Arena, backing: Allocator, arena_size: u32) {
 }
 
 #match core.alloc.as_allocator Arena.as_allocator
+/// Returns an interface borrowing the arena state. Keep the arena at a stable address.
 Arena.as_allocator :: (rs: &Arena) -> Allocator {
     return Allocator.{
         func = arena_alloc_proc,

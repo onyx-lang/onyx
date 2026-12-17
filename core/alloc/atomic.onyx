@@ -15,7 +15,9 @@ use core.sync
 ///
 /// Simply the wrapped allocator and the mutex.
 AtomicAllocator :: struct {
+    /// Underlying allocator called inside the critical section.
     a: Allocator;
+    /// Serializes access to the wrapped allocator.
     m: sync.Mutex;
 }
 
@@ -26,11 +28,13 @@ AtomicAllocator.make :: (a: Allocator) -> AtomicAllocator {
     return atomic;
 }
 
+/// Wraps an existing allocator and initializes its mutex.
 AtomicAllocator.init :: (atomic: &AtomicAllocator, a: Allocator) {
     atomic.a = a;
     sync.mutex_init(&atomic.m);
 }
 
+/// Releases wrapper state. Manage the underlying allocator separately.
 AtomicAllocator.delete :: (atomic: &AtomicAllocator) {
     sync.mutex_destroy(&atomic.m);
 }

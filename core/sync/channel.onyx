@@ -1,13 +1,19 @@
 package core.sync
 
+/// A FIFO queue shared by producers and consumers. Coordinate shutdown so producers finish before closing.
 Channel :: struct (T: type_expr) {
+    /// Messages in arrival order.
     _buf: [..] T;
+    /// Serializes access to the queue.
     _mutex: Mutex;
+    /// Wakes waiting receivers after sends and closure.
     _condvar: Condition_Variable;
 
+    /// Whether new messages can be accepted.
     _is_open: bool;
 }
 
+/// Initializes an open queue with the requested allocator and synchronization primitives.
 Channel.make :: ($T: type_expr, allocator := context.allocator) -> (chan: Channel(T)) {
     chan._buf = make([..] T, allocator);
     mutex_init(&chan._mutex);
@@ -16,11 +22,13 @@ Channel.make :: ($T: type_expr, allocator := context.allocator) -> (chan: Channe
     return;
 }
 
+/// Marks the channel closed and wakes waiting receivers. Queued items can still be received.
 Channel.close :: (chan: &Channel) {
     chan._is_open = false;
     condition_broadcast(&chan._condvar);
 }
 
+/// Appends one message and wakes receivers. Calls on a closed channel return without enqueueing.
 Channel.send :: (chan: &Channel, msg: chan.T) {
     if !chan._is_open do return;
 
@@ -30,10 +38,12 @@ Channel.send :: (chan: &Channel, msg: chan.T) {
     }
 }
 
+/// Tests whether the buffer currently contains a value. Another consumer can take it before the next receive.
 Channel.poll :: (chan: &Channel) -> bool {
     return chan._buf.length > 0;
 }
 
+/// Waits while the channel is open and empty. Returns the oldest message or None after a closed channel drains.
 Channel.recv :: (chan: &Channel) -> ? chan.T {
     scoped_mutex(&chan._mutex);
 
@@ -51,6 +61,7 @@ Channel.recv :: (chan: &Channel) -> ? chan.T {
     return res;
 }
 
+/// Receives values until the channel is closed and drained. Iteration can block.
 Channel.as_iter :: (chan: &Channel) -> Iterator(chan.T) {
     return Iterator.generator(
         &.{chan = chan},

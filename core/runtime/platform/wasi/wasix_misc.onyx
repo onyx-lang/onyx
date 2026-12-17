@@ -3,6 +3,7 @@ package runtime.platform
 use wasi
 use core.os
 
+/// Blocks while the synchronization word matches the expected value.
 __futex_wait :: (addr: rawptr, expected: i32, timeout: i32) -> i32 {
     tm: wasi.OptionTimestamp;
     if timeout < 0 {
@@ -16,6 +17,7 @@ __futex_wait :: (addr: rawptr, expected: i32, timeout: i32) -> i32 {
     return 1 if out else 0;
 }
 
+/// Wakes waiters on a synchronization word.
 __futex_wake :: (addr: rawptr, maximum: i32) -> i32 {
     out: bool;
     if (maximum == -1) {
@@ -27,6 +29,7 @@ __futex_wake :: (addr: rawptr, maximum: i32) -> i32 {
     return 1 if out else 0;
 }
 
+/// Queries the terminal settings.
 __tty_get :: (tty: &os.TTY_State) {
     state: wasi.TTY;
     if wasi.tty_get(&state) != .Success do return;
@@ -41,14 +44,17 @@ __tty_get :: (tty: &os.TTY_State) {
     tty.input_linefeeds = state.line_feeds;
 }
 
+/// Switches the terminal to unbuffered raw input.
 __tty_enter_raw :: () -> bool {
     return false;
 }
 
+/// Restores terminal settings after raw input.
 __tty_leave_raw :: () -> bool {
     return false;
 }
 
+/// Applies new terminal settings.
 __tty_set :: (tty: &os.TTY_State) -> bool {
     state := wasi.TTY.{
         rows = tty.rows,
@@ -65,10 +71,12 @@ __tty_set :: (tty: &os.TTY_State) -> bool {
     return true;
 }
 
+/// Changes the working directory for relative paths.
 __chdir :: (path: str) -> bool {
     return wasi.chdir(path) == .Success;
 }
 
+/// Reads the working directory used for relative paths.
 __getcwd :: () -> str {
     #persist buf: [1024] u8;
     len := 1024;

@@ -12,27 +12,40 @@ use core {alloc} // These can included because this file is only included in non
 // recursion.
 //
 
+/// Static source information shared by invocations of a procedure.
 Stack_Node :: struct {
+    /// Source file containing the procedure.
     file: str;
+    /// Line where the procedure was declared.
     line: u32;
+    /// Procedure name for diagnostic output.
     func_name: str;
 }
 
+/// Link in the active call chain. Copy needed data before the call returns.
 Stack_Trace :: struct {
+    /// Calling frame, or null at the root.
     prev: &Stack_Trace;
+    /// Static information for the active procedure.
     data: &Stack_Node;
+    /// Most recently recorded line within the frame.
     current_line: u32;
 }
 
+/// Snapshot of a call site while traversing the active stack.
 Stack_Frame :: struct {
+    /// Source location and procedure for this frame.
     info: &Stack_Node;
+    /// Most recently recorded line within the frame.
     current_line: u32;
 }
 
 #if runtime.Stack_Trace_Enabled {
 
+/// Collects frames from the active call chain.
 get_stack_trace :: #match #local {}
 
+/// Returns frames in temporary storage after skipping the requested count. Disabled tracing yields an empty slice.
 #overload
 get_stack_trace :: (offset := 0) -> [..] Stack_Frame {
     trace := make([..] Stack_Frame, 8, alloc.temp_allocator);
@@ -53,6 +66,7 @@ get_stack_trace :: (offset := 0) -> [..] Stack_Frame {
     return trace;
 }
 
+/// Fills the buffer after skipping the requested frames. Returns the written prefix or an empty slice when tracing is disabled.
 #overload
 get_stack_trace :: (buf: [] Stack_Frame, offset := 0) -> [] Stack_Frame {
     walker := __stack_trace.prev
@@ -77,11 +91,13 @@ get_stack_trace :: (buf: [] Stack_Frame, offset := 0) -> [] Stack_Frame {
 
 get_stack_trace :: #match #local {}
 
+/// Returns frames in temporary storage after skipping the requested count. Disabled tracing yields an empty slice.
 #overload
 get_stack_trace :: (offset := 0) -> [] Stack_Frame {
     return .[]
 }
 
+/// Fills the buffer after skipping the requested frames. Returns the written prefix or an empty slice when tracing is disabled.
 #overload
 get_stack_trace :: (buf: [] Stack_Frame, offset := 0) -> [] Stack_Frame {
     return buf[0 .. 0]

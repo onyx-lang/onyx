@@ -3,52 +3,80 @@ package core.io
 use core
 use core {*}
 
+/// Common interface for files, sockets and in-memory buffers. Operations dispatch through the stream's table of callbacks.
 Stream :: struct {
+    /// Dispatch table supplied by the stream implementation.
     use vtable : &Stream_Vtable;
+    /// Behavior hints for buffered readers.
     flags: Stream_Flags;
 }
 
 // These flags are used by things like io.Reader as hints
 // for how the stream will behave under certain circumstances.
+/// Hints that allow buffered operations to account for blocking behavior.
 Stream_Flags :: enum #flags {
     // This flags signals that any call to stream_read *could*
     // block for arbitrary amounts of time.
+    /// Reading may wait indefinitely for the source.
     Block_On_Read;
 }
 
+/// Supply callbacks for the operations supported by a stream. Leave unsupported entries set to `null_proc`.
 Stream_Vtable :: struct {
+    /// Implements [[Stream.seek]] for this stream type.
     seek         : (s: &Stream, to: i32, whence: SeekFrom) -> Error                 = null_proc;
+    /// Implements [[Stream.tell]] for this stream type.
     tell         : (s: &Stream) -> Result(u32, Error)                               = null_proc;
 
+    /// Implements [[Stream.read]] for this stream type.
     read         : (s: &Stream, buffer: [] u8) -> Result(u32, Error)                = null_proc;
+    /// Implements [[Stream.read_at]] for this stream type.
     read_at      : (s: &Stream, at: u32, buffer: [] u8) -> Result(u32, Error)       = null_proc;
+    /// Implements [[Stream.read_byte]] for this stream type.
     read_byte    : (s: &Stream) -> Result(u8, Error)                                = null_proc;
 
+    /// Implements [[Stream.write]] for this stream type.
     write        : (s: &Stream, buffer: [] u8) -> Result(u32, Error)                = null_proc;
+    /// Implements [[Stream.write_at]] for this stream type.
     write_at     : (s: &Stream, at: u32, buffer: [] u8) -> Result(u32, Error)       = null_proc;
+    /// Implements [[Stream.write_byte]] for this stream type.
     write_byte   : (s: &Stream, byte: u8) -> Error                                  = null_proc;
 
+    /// Implements [[Stream.close]] for this stream type.
     close        : (s: &Stream) -> Error                                            = null_proc;
+    /// Implements [[Stream.flush]] for this stream type.
     flush        : (s: &Stream) -> Error                                            = null_proc;
 
+    /// Implements [[Stream.size]] for this stream type.
     size         : (s: &Stream) -> i32                                              = null_proc;
 
+    /// Implements [[Stream.poll]] for this stream type.
     poll         : (s: &Stream, ev: PollEvent, timeout: i32) -> Result(bool, Error) = null_proc;
 }
 
+/// Readiness condition requested from a stream.
 PollEvent :: enum {
+    /// No event was reported.
     None :: 0x00;
+    /// Input can be read.
     Read :: 0x01;
+    /// Output can be submitted.
     Write :: 0x02;
+    /// The stream closed.
     Closed :: 0x03;
 }
 
+/// Origin used to interpret a signed seek offset.
 SeekFrom :: enum {
+    /// Measure from the first byte.
     Start   :: 0x00;
+    /// Measure from the cursor.
     Current :: 0x01;
+    /// Measure from the end of the stream.
     End     :: 0x02;    
 }
 
+/// Moves the cursor relative to the chosen origin. A non-seekable stream may reject the operation.
 Stream.seek :: (use s: &Stream, to: i32, whence: SeekFrom) -> Error {
     if vtable == null do return .NoVtable;
     if vtable.seek == null_proc do return .NotImplemented;
@@ -56,6 +84,7 @@ Stream.seek :: (use s: &Stream, to: i32, whence: SeekFrom) -> Error {
     return vtable.seek(s, to, whence);
 }
 
+/// Returns the current byte position or the stream error.
 Stream.tell :: (use s: &Stream) -> Result(u32, Error) {
     if vtable == null do return .{ Err = .NoVtable };
     if vtable.tell == null_proc do return .{ Err = .NotImplemented };
@@ -63,6 +92,7 @@ Stream.tell :: (use s: &Stream) -> Result(u32, Error) {
     return vtable.tell(s);
 }
 
+/// Reads up to the buffer capacity. Use the returned count because a successful read can be short.
 Stream.read :: (use s: &Stream, buffer: [] u8) -> Result(u32, Error) {
     if vtable == null do return .{ Err = .NoVtable };
     if vtable.read == null_proc do return .{ Err = .NotImplemented };
@@ -70,6 +100,7 @@ Stream.read :: (use s: &Stream, buffer: [] u8) -> Result(u32, Error) {
     return vtable.read(s, buffer);
 }
 
+/// Reads into the buffer beginning at the given absolute byte offset.
 Stream.read_at :: (use s: &Stream, at: u32, buffer: [] u8) -> Result(u32, Error) {
     if vtable == null do return .{ Err = .NoVtable };
     if vtable.read_at == null_proc do return .{ Err = .NotImplemented };
@@ -77,6 +108,7 @@ Stream.read_at :: (use s: &Stream, at: u32, buffer: [] u8) -> Result(u32, Error)
     return vtable.read_at(s, at, buffer);
 }
 
+/// Reads a single byte or returns an error such as `.EOF`.
 Stream.read_byte :: (use s: &Stream) -> Result(u8, Error) {
     if vtable == null do return .{ Err = .NoVtable };
     if vtable.read_byte == null_proc do return .{ Err = .NotImplemented };
@@ -84,6 +116,7 @@ Stream.read_byte :: (use s: &Stream) -> Result(u8, Error) {
     return vtable.read_byte(s);
 }
 
+/// Repeats reads to fill the destination. Inspect the count for a short transfer.
 Stream.read_until_full :: (use s: &Stream, buffer: [] u8) -> Result(u32, Error) {
     if vtable == null do return .{ Err = .NoVtable };
     if vtable.read == null_proc do return .{ Err = .NotImplemented };
@@ -105,6 +138,7 @@ Stream.read_until_full :: (use s: &Stream, buffer: [] u8) -> Result(u32, Error) 
     return .{ Ok = bytes_read };
 }
 
+/// Submits the supplied bytes. A successful write may consume only a prefix.
 Stream.write :: (use s: &Stream, buffer: [] u8) -> Result(u32, Error) {
     if vtable == null do return .{ Err = .NoVtable };
     if vtable.write == null_proc do return .{ Err = .NotImplemented };
@@ -112,6 +146,7 @@ Stream.write :: (use s: &Stream, buffer: [] u8) -> Result(u32, Error) {
     return vtable.write(s, buffer);
 }
 
+/// Writes starting at the specified absolute byte offset.
 Stream.write_at :: (use s: &Stream, at: u32, buffer: [] u8) -> Result(u32, Error) {
     if vtable == null do return .{ Err = .NoVtable };
     if vtable.write_at == null_proc do return .{ Err = .NotImplemented };
@@ -119,6 +154,7 @@ Stream.write_at :: (use s: &Stream, at: u32, buffer: [] u8) -> Result(u32, Error
     return vtable.write_at(s, at, buffer);
 }
 
+/// Writes one byte and returns the stream status.
 Stream.write_byte :: (use s: &Stream, byte: u8) -> Error {
     if vtable == null do return .NoVtable;
     if vtable.write_byte == null_proc do return .NotImplemented;
@@ -158,6 +194,7 @@ Stream.copy :: (dst: &Stream, src: &Stream) -> Result(u64, Error) {
     return .{ Ok = total };
 }
 
+/// Releases the resource through its close callback.
 Stream.close :: (use s: &Stream) -> Error {
     if vtable == null do return .NoVtable;
     if vtable.close == null_proc do return .NotImplemented;
@@ -165,6 +202,7 @@ Stream.close :: (use s: &Stream) -> Error {
     return vtable.close(s);
 }
 
+/// Asks the underlying stream to submit pending output.
 Stream.flush :: (use s: &Stream) -> Error {
     if vtable == null do return .NoVtable;
     if vtable.flush == null_proc do return .NotImplemented;
@@ -172,6 +210,7 @@ Stream.flush :: (use s: &Stream) -> Error {
     return vtable.flush(s);
 }
 
+/// Queries the stream length in bytes.
 Stream.size :: (use s: &Stream) -> i32 {
     if vtable == null do return 0;
     if vtable.size == null_proc do return 0;
@@ -238,16 +277,23 @@ Stream.poll :: (use s: &Stream, ev: PollEvent, timeout: i32) -> Result(bool, Err
 // not have a great natural definition.
 
 
+/// In-memory stream with a cursor shared by reads and writes.
 BufferStream :: struct {
+    /// Stream interface for the in-memory buffer.
     use stream : Stream;
 
+    /// Storage underlying reads and writes.
     data: [..] u8;
+    /// Byte offset of the next operation.
     curr_pos := 0;
 
+    /// False for a read-only view.
     write_enabled := true;
+    /// Prevents resizing the backing storage.
     fixed         := false;
 }
 
+/// Creates growable storage or wraps an existing slice. Read-only and fixed streams borrow their initial data.
 BufferStream.make :: #match #locked {
     (initial_data: [] u8, allocator := context.allocator, fixed := false, write_enabled := true) -> BufferStream {
         if !write_enabled {
@@ -282,6 +328,7 @@ BufferStream.make :: #match #locked {
     }
 }
 
+/// Releases owned growable storage. Fixed and read-only buffers belong to their caller.
 #overload builtin.delete :: BufferStream.free
 BufferStream.free :: (use bs: &BufferStream) {
     if write_enabled && !fixed {
@@ -289,6 +336,7 @@ BufferStream.free :: (use bs: &BufferStream) {
     }
 }
 
+/// Borrows the written prefix through the current cursor. Returns an empty string for read-only streams.
 #overload str.as_str BufferStream.to_str
 BufferStream.to_str :: (use bs: &BufferStream) -> str {
     if !write_enabled do return null_str;

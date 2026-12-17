@@ -3,12 +3,14 @@ package core.encoding.xml
 
 use core {iter}
 
+/// Returns the first element matching a path or None if absent.
 query :: (doc: &Document, path: str) -> ? Element.Index {
     it := query_all(doc, path)
     defer iter.close(it)
     return iter.next(it)
 }
 
+/// Iterates over the indices of elements matching a path.
 query_all :: (doc: &Document, path: str) -> Iterator(Element.Index) {
     matches := make([..] Element.Index)
     eval_path(doc, path, &matches)
@@ -23,6 +25,7 @@ query_all :: (doc: &Document, path: str) -> Iterator(Element.Index) {
     )
 }
 
+/// Looks up an attribute selected by a path.
 query_attr :: (doc: &Document, path: str) -> ? str {
     attr_name: str
     el_path := strip_attr(path, &attr_name)
@@ -40,6 +43,7 @@ query_attr :: (doc: &Document, path: str) -> ? str {
     }
 }
 
+/// Returns text selected by a path, or None if absent.
 query_text :: (doc: &Document, path: str) -> ? str {
     el := query(doc, path)
     switch el {

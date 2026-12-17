@@ -6,11 +6,15 @@ use core.array {Untyped_Array}
 use core.memory
 use core.misc
 
+/// Failure while encoding an Onyx value.
 Marshal_Error :: union {
+    /// Explanation of the encoding failure.
     Err: str
+    /// Type without an available encoding.
     Unknown_Type: type_expr
 }
 
+/// Encodes a message into a newly allocated byte string or appends it to the supplied dynamic string.
 marshal :: #match #local {}
 
 #overload

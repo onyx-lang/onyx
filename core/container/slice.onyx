@@ -1,3 +1,21 @@
+/// Use `Slice` operations on contiguous data. Slicing borrows the original storage. Use a
+/// copy when the result must survive resizing or freeing the source.
+///
+/// Compare a borrowed window with a snapshot after editing the source.
+///
+/// ```onyx
+/// use core {*}
+///
+/// main :: () {
+///     readings := i32.[10, 20, 30];
+///     window := readings[1 .. 3];
+///     snapshot := Slice.copy(window);
+///     defer delete(&snapshot);
+///     readings[1] = 25;
+///     assert(window[0] == 25, "view follows the source");
+///     assert(snapshot[0] == 20, "copy keeps the old value");
+/// }
+/// ```
 package core.slice
 
 use core.intrinsics.types {type_is_struct}
@@ -185,6 +203,7 @@ Slice.set :: (arr: [] $T, idx: i32, value: T) {
     arr.data[idx] = value;
 }
 
+/// Tests whether an element equal to the requested value is present.
 Slice.contains :: #match #locked {
     (arr: [] $T, x: T) -> bool {
         for it in arr do if it == x do return true;
@@ -402,6 +421,7 @@ Slice.fold :: macro (arr: [] $T, init: $R, body: Code) -> R {
 }
 
 
+/// Reduces nonempty input starting with its first element. Returns None for empty input.
 Slice.fold1 :: #match #local {}
 
 #overload
@@ -423,6 +443,7 @@ Slice.fold1 :: macro (arr: [] $T, body: Code) -> ? T {
 }
 
 
+/// Returns a new slice of intermediate accumulators seeded by the initial value.
 Slice.scan :: #match #local {}
 
 #overload
@@ -448,6 +469,7 @@ Slice.scan :: macro (arr: [] $T, init: $R, body: Code) -> [] R {
 }
 
 
+/// Uses the first element as the seed for a new slice of running results.
 Slice.scan1 :: #match #local {}
 
 #overload
@@ -602,6 +624,7 @@ Slice.find_opt :: #match {
     },
 }
 
+/// Returns a pointer to the first matching element or null when no element matches.
 Slice.first :: #match #locked {
     macro (arr: [] $T, predicate: (T) -> bool) -> &T {
         return Slice.first(arr, [it](predicate(it)));
@@ -717,6 +740,7 @@ Slice.group_by :: macro (arr_: [] $T, comp: Code, allocator := context.allocator
     { t == t } -> bool;
 }
 
+/// Compares lengths and corresponding element values.
 Slice.equal :: (arr1: [] $T/HasEquals, arr2: [] T) -> bool {
     if arr1.count != arr2.count do return false;
 

@@ -2,12 +2,18 @@ package runtime.info
 
 use core {array, slice}
 
+/// Compiler-generated list of globals carrying tags.
 tagged_globals: [] &Tagged_Global
 
+/// Metadata for a global with compile-time tags.
 Tagged_Global :: struct {
+    /// Address of the global's storage.
     data: rawptr;
+    /// Runtime type identifier for the tagged value.
     type: type_expr;
+    /// Annotations attached to this declaration.
     tags: [] any;
+    /// Package declaring the tagged value.
     pack: package_id;
 }
 
@@ -18,6 +24,7 @@ Tagged_Global :: struct {
     pack: package_id;
 }
 
+/// Selects globals carrying a tag of the requested type.
 get_globals_with_tag :: ($tag_type: type_expr) -> [] GGWT_Result(tag_type) {
     results := make([..] GGWT_Result(tag_type));
 

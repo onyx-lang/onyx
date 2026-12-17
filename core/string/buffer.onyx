@@ -8,12 +8,17 @@ package core.string
 
 use core.math
 
+/// Editable text in fixed caller-owned memory. Offsets and capacity are measured in bytes.
 String_Buffer :: struct {
+    /// Start of caller-provided writable memory.
     data     : [&] u8;
+    /// Number of occupied bytes.
     count    : u32;
+    /// Maximum byte length without changing storage.
     capacity : u32;
 }
 
+/// Borrows the supplied storage and copies as much initial text as fits.
 String_Buffer.make :: (buffer_memory: [] u8, initial_str := null_str) -> String_Buffer {
     buffer : String_Buffer;
     buffer.data = buffer_memory.data;
@@ -32,6 +37,7 @@ String_Buffer.make :: (buffer_memory: [] u8, initial_str := null_str) -> String_
     return buffer;
 }
 
+/// Shifts following bytes right and inserts a byte. Returns false if there is no space.
 String_Buffer.insert :: (use buffer: &String_Buffer, position: i32, ch: u8) -> bool {
     if position >= capacity do return false;
     if count >= capacity do return false;
@@ -47,6 +53,7 @@ String_Buffer.insert :: (use buffer: &String_Buffer, position: i32, ch: u8) -> b
     return true;
 }
 
+/// Adds one byte to the end when space permits.
 String_Buffer.append :: (use buffer: &String_Buffer, end: str) -> bool {
     if count + end.count > capacity do return false;
 
@@ -58,6 +65,7 @@ String_Buffer.append :: (use buffer: &String_Buffer, end: str) -> bool {
     return true;
 }
 
+/// Removes a byte and shifts the following text left.
 String_Buffer.remove :: (use buffer: &String_Buffer, position: i32) -> bool {
     if position > capacity do return false;
     if position > count do return false;
@@ -74,8 +82,10 @@ String_Buffer.remove :: (use buffer: &String_Buffer, position: i32) -> bool {
     return true;
 }
 
+/// Resets the length while retaining the caller's storage.
 String_Buffer.clear :: (use buffer: &String_Buffer) {
     count = 0;
 }
 
+/// Borrows the occupied prefix. Later edits are visible through the view.
 String_Buffer.as_str :: (use buffer: &String_Buffer) -> str do return .{data, count};

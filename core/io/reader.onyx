@@ -13,18 +13,28 @@ use core.math
 use core.bytes
 use core { Result }
 
+/// Buffers reads from a borrowed [[Stream]]. Free the buffer before closing the stream.
+/// An in-place result aliases this buffer and can change on the next read.
 Reader :: struct {
+    /// Source borrowed for the lifetime of the reader.
     stream: &Stream;
 
+    /// Owned storage for both consumed and unread bytes.
     buffer: [] u8;
+    /// Allocator used to release the buffer.
     buffer_allocator: Allocator;
 
+    /// Indices of the next unread byte and the exclusive end of buffered data.
     start, end: u32; // The start and ending positions of the edges of the buffer "window".    
+    /// Byte available to push back, or a negative value after an unread.
     last_byte: i32;
 
+    /// Pending stream error.
     error: Error;
+    /// Indicates that the source ended. Buffered data may remain.
     done: bool; // If an .EOF was reached.
 
+    /// Line ending convention used by line operations.
     newline_format: NewLineFormat;
 }
 
@@ -34,6 +44,7 @@ NewLineFormat :: enum {
     CRLF;
 }
 
+/// Allocates a read buffer for an initialized stream. The default capacity is 4096 bytes.
 Reader.make :: (
     s: &Stream,
     buffer_size := 4096,
@@ -55,12 +66,14 @@ Reader.make :: (
     return reader;
 }
 
+/// Discards buffered bytes and clears the end-of-stream flag. The underlying stream position is unchanged.
 Reader.reset :: (use reader: &Reader) {
     start, end = 0, 0;
     last_byte = '\0';
     done = false;
 }
 
+/// Releases the read buffer with its original allocator. The stream remains open.
 #overload delete :: Reader.free
 Reader.free :: (use reader: &Reader) {
     memory.free_slice(&buffer, buffer_allocator);
@@ -69,6 +82,7 @@ Reader.free :: (use reader: &Reader) {
 // You need to free the StringStream from the context.allocator when you use this. For example,
 //      reader, stream := Reader.from_string(s);
 //      defer cfree(stream);
+/// Wraps borrowed string bytes in a read-only buffer stream. Free the reader first, then call `cfree` on the stream pointer.
 Reader.from_string :: (s: str) -> (Reader, &BufferStream) {
     stream_ptr := new(BufferStream);
     *stream_ptr = BufferStream.make(s, fixed=true, write_enabled=false);
@@ -76,14 +90,17 @@ Reader.from_string :: (s: str) -> (Reader, &BufferStream) {
     return Reader.make(stream_ptr), stream_ptr;
 }
 
+/// Returns the number of unread bytes available without another stream read.
 Reader.get_buffered :: (use reader: &Reader) -> i32 {
     return end - start;
 }
 
+/// Returns true once the reader has reached the end and consumed the buffered bytes.
 Reader.empty :: (use reader: &Reader) -> bool {
     return done && Reader.get_buffered(reader) == 0;
 }
 
+/// Attempts to make at least `bytes` available. Requests larger than the buffer return `.OutOfBounds`.
 Reader.ensure_buffered :: (use reader: &Reader, bytes: u32) -> Error {
     if bytes > buffer.length do return .OutOfBounds
 
@@ -102,6 +119,7 @@ Reader.ensure_buffered :: (use reader: &Reader, bytes: u32) -> Error {
     return .None
 }
 
+/// Copies the remaining bytes into a new allocation owned by the caller.
 Reader.read_all :: (use reader: &Reader, allocator := context.allocator) -> [] u8 {
     output := Array.make(u8, 128, allocator=allocator);
 
@@ -127,6 +145,7 @@ Reader.read_all :: (use reader: &Reader, allocator := context.allocator) -> [] u
     return output;
 }
 
+/// Consumes one byte. A zero result can indicate either a NUL byte or a failed read.
 Reader.read_byte :: (use reader: &Reader) -> u8 {
     while start == end {
         if Reader.empty(reader) do return 0;
@@ -147,6 +166,7 @@ Reader.read_byte :: (use reader: &Reader) -> u8 {
     return byte;
 }
 
+/// Pushes the last byte back once. Returns `.InvalidUnread` when there is no byte to restore.
 Reader.unread_byte :: (use reader: &Reader) -> Error {
     if last_byte < 0 || (start == 0 && end > 0) {
         return .InvalidUnread;
@@ -169,6 +189,7 @@ Reader.unread_byte :: (use reader: &Reader) -> Error {
 // returns ReadPending, this function may only fill part / none
 // of the buffer. If the function exits with a .None error, the
 // buffer is filled completely.
+/// Tries to fill the destination. Check the count even on error because a partial read advances the reader.
 Reader.read_bytes :: (use reader: &Reader, bytes: [] u8) -> (i32, Error) {
     n := bytes.count;
     if n == 0 {
@@ -199,12 +220,14 @@ Reader.read_bytes :: (use reader: &Reader, bytes: [] u8) -> (i32, Error) {
     return write_index, .None;
 }
 
+/// Allocates space for the requested bytes and returns the prefix actually read. Use [[Reader.read_bytes]] to observe errors.
 Reader.read_string :: (use reader: &Reader, bytes := 1, allocator := context.allocator) -> str {
     buf := memory.make_slice(u8, bytes, allocator);
     bytes_read, err := Reader.read_bytes(reader, buf);
     return buf[0 .. bytes_read];
 }
 
+/// Reads into the entire destination, returning `.EOF` if the input runs out early.
 Reader.read_fill_buffer :: (use reader: &Reader, bytes: [] u8) -> Error {
     n := bytes.count;
     if n == 0 {
@@ -234,78 +257,91 @@ Reader.read_fill_buffer :: (use reader: &Reader, bytes: [] u8) -> Error {
     return .None;
 }
 
+/// Reads an unsigned 16-bit integer in little-endian order. Propagates a failed or incomplete read.
 Reader.read_u16_le :: (use reader: &Reader) -> Result(u16, Error) {
     buf: [2] u8;
     if err := Reader.read_fill_buffer(reader, ~~buf); err != .None do return .{ Err = err };
     return .{ Ok = bytes.read_u16_le(~~buf) ?? 0 };
 }
 
+/// Reads an unsigned 16-bit integer in big-endian order. Propagates a failed or incomplete read.
 Reader.read_u16_be :: (use reader: &Reader) -> Result(u16, Error) {
     buf: [2] u8;
     if err := Reader.read_fill_buffer(reader, ~~buf); err != .None do return .{ Err = err };
     return .{ Ok = bytes.read_u16_be(~~buf) ?? 0 };
 }
 
+/// Reads an unsigned 32-bit integer in little-endian order. Propagates a failed or incomplete read.
 Reader.read_u32_le :: (use reader: &Reader) -> Result(u32, Error) {
     buf: [4] u8;
     if err := Reader.read_fill_buffer(reader, ~~buf); err != .None do return .{ Err = err };
     return .{ Ok = bytes.read_u32_le(~~buf) ?? 0 };
 }
 
+/// Reads an unsigned 32-bit integer in big-endian order. Propagates a failed or incomplete read.
 Reader.read_u32_be :: (use reader: &Reader) -> Result(u32, Error) {
     buf: [4] u8;
     if err := Reader.read_fill_buffer(reader, ~~buf); err != .None do return .{ Err = err };
     return .{ Ok = bytes.read_u32_be(~~buf) ?? 0 };
 }
 
+/// Reads an unsigned 64-bit integer in little-endian order. Propagates a failed or incomplete read.
 Reader.read_u64_le :: (use reader: &Reader) -> Result(u64, Error) {
     buf: [8] u8;
     if err := Reader.read_fill_buffer(reader, ~~buf); err != .None do return .{ Err = err };
     return .{ Ok = bytes.read_u64_le(~~buf) ?? 0 };
 }
 
+/// Reads an unsigned 64-bit integer in big-endian order. Propagates a failed or incomplete read.
 Reader.read_u64_be :: (use reader: &Reader) -> Result(u64, Error) {
     buf: [8] u8;
     if err := Reader.read_fill_buffer(reader, ~~buf); err != .None do return .{ Err = err };
     return .{ Ok = bytes.read_u64_be(~~buf) ?? 0 };
 }
 
+/// Reads a signed 16-bit integer in little-endian order. Propagates a failed or incomplete read.
 Reader.read_i16_le :: (use reader: &Reader) -> Result(i16, Error) {
     buf: [2] u8;
     if err := Reader.read_fill_buffer(reader, ~~buf); err != .None do return .{ Err = err };
     return .{ Ok = bytes.read_i16_le(~~buf) ?? 0 };
 }
 
+/// Reads a signed 16-bit integer in big-endian order. Propagates a failed or incomplete read.
 Reader.read_i16_be :: (use reader: &Reader) -> Result(i16, Error) {
     buf: [2] u8;
     if err := Reader.read_fill_buffer(reader, ~~buf); err != .None do return .{ Err = err };
     return .{ Ok = bytes.read_i16_be(~~buf) ?? 0 };
 }
 
+/// Reads a signed 32-bit integer in little-endian order. Propagates a failed or incomplete read.
 Reader.read_i32_le :: (use reader: &Reader) -> Result(i32, Error) {
     buf: [4] u8;
     if err := Reader.read_fill_buffer(reader, ~~buf); err != .None do return .{ Err = err };
     return .{ Ok = bytes.read_i32_le(~~buf) ?? 0 };
 }
 
+/// Reads a signed 32-bit integer in big-endian order. Propagates a failed or incomplete read.
 Reader.read_i32_be :: (use reader: &Reader) -> Result(i32, Error) {
     buf: [4] u8;
     if err := Reader.read_fill_buffer(reader, ~~buf); err != .None do return .{ Err = err };
     return .{ Ok = bytes.read_i32_be(~~buf) ?? 0 };
 }
 
+/// Reads a signed 64-bit integer in little-endian order. Propagates a failed or incomplete read.
 Reader.read_i64_le :: (use reader: &Reader) -> Result(i64, Error) {
     buf: [8] u8;
     if err := Reader.read_fill_buffer(reader, ~~buf); err != .None do return .{ Err = err };
     return .{ Ok = bytes.read_i64_le(~~buf) ?? 0 };
 }
 
+/// Reads a signed 64-bit integer in big-endian order. Propagates a failed or incomplete read.
 Reader.read_i64_be :: (use reader: &Reader) -> Result(i64, Error) {
     buf: [8] u8;
     if err := Reader.read_fill_buffer(reader, ~~buf); err != .None do return .{ Err = err };
     return .{ Ok = bytes.read_i64_be(~~buf) ?? 0 };
 }
 
+/// Parses a decimal integer after skipping whitespace.
 Reader.read_i32 :: (use reader: &Reader) -> i32 {
     n: i32 = 0;
 
@@ -332,6 +368,7 @@ Reader.read_i32 :: (use reader: &Reader) -> i32 {
     return n;
 }
 
+/// Parses a decimal integer after skipping whitespace.
 Reader.read_i64 :: (use reader: &Reader) -> i64 {
     n: i64 = 0;
 
@@ -358,6 +395,7 @@ Reader.read_i64 :: (use reader: &Reader) -> i64 {
     return n;
 }
 
+/// Parses a decimal integer after skipping whitespace.
 Reader.read_u32 :: (use reader: &Reader) -> u32 {
     n: u32 = 0;
 
@@ -376,6 +414,7 @@ Reader.read_u32 :: (use reader: &Reader) -> u32 {
     return n;
 }
 
+/// Parses a decimal integer after skipping whitespace.
 Reader.read_u64 :: (use reader: &Reader) -> u64 {
     n: u64 = 0;
 
@@ -394,6 +433,7 @@ Reader.read_u64 :: (use reader: &Reader) -> u64 {
     return n;
 }
 
+/// Reads to the next line boundary. By default the reader consumes the newline. In-place lines are limited by the buffer capacity.
 Reader.read_line :: (use reader: &Reader, consume_newline := true, allocator := context.allocator, inplace := false) -> str {
     //
     // Reading in place is special. It does not make a special allocation for the data,
@@ -466,6 +506,7 @@ Reader.read_line :: (use reader: &Reader, consume_newline := true, allocator := 
     return out;
 }
 
+/// Skips leading whitespace and reads a word. Set `numeric_allowed` to accept digits.
 Reader.read_word :: (use reader: &Reader, numeric_allowed := false, allocator := context.allocator, inplace := false) -> str {
     Reader.skip_whitespace(reader);
     while reader_read_next_chunk(reader) == .ReadPending {
@@ -536,6 +577,7 @@ Reader.read_word :: (use reader: &Reader, numeric_allowed := false, allocator :=
     return out;
 }
 
+/// Scans for the delimiter after skipping the requested prefix. Set `consume_end` to advance past the delimiter.
 Reader.read_until :: (use reader: &Reader, until: u8, skip: u32 = 0, allocator := context.allocator, consume_end := false, inplace := false) -> str {
     //
     // Reading in place is special. It does not make a special allocation for the data,
@@ -603,6 +645,7 @@ Reader.read_until :: (use reader: &Reader, until: u8, skip: u32 = 0, allocator :
     return out;
 }
 
+/// Inspects a byte at an offset from the current position without consuming it.
 Reader.peek_byte :: (use reader: &Reader, advance := 0) -> (u8, Error) {
     if Reader.empty(reader) do return 0, .EOF;
 
@@ -619,6 +662,7 @@ Reader.peek_byte :: (use reader: &Reader, advance := 0) -> (u8, Error) {
     return buffer[start + advance], .None;
 }
 
+/// Borrows a window of the read buffer without consuming it. Copy it before the next refill.
 Reader.peek_bytes :: (use reader: &Reader, advance: u32, length: u32) -> (str, Error) {
     if Reader.empty(reader) do return "", .EOF
 
@@ -635,6 +679,7 @@ Reader.peek_bytes :: (use reader: &Reader, advance: u32, length: u32) -> (str, E
     return buffer[start + advance .. start + advance + length], .None
 }
 
+/// Discards bytes through the next line ending.
 Reader.advance_line :: (use reader: &Reader) {
     if Reader.empty(reader) do return;
 
@@ -652,6 +697,7 @@ Reader.advance_line :: (use reader: &Reader) {
     }
 }
 
+/// Advances past leading whitespace, leaving the next token available.
 Reader.skip_whitespace :: (use reader: &Reader) {
     if Reader.empty(reader) do return;
 
@@ -672,6 +718,7 @@ Reader.skip_whitespace :: (use reader: &Reader) {
     }
 }
 
+/// Discards up to the requested byte count. Returns the actual count and stream status.
 Reader.skip_bytes :: (use reader: &Reader, bytes: u32) -> (i32, Error) {
     if bytes == 0 do return 0, .None;
     if Reader.empty(reader) do return 0, .EOF;
@@ -701,6 +748,7 @@ Reader.skip_bytes :: (use reader: &Reader, bytes: u32) -> (i32, Error) {
     return 0, .None;
 }
 
+/// Iterates over successive lines. Copy in-place results before advancing the iterator.
 Reader.lines :: (r: &Reader, inplace := false, allocator := context.allocator) =>
     Iterator.generator(&.{
         r = r,

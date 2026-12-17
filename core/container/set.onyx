@@ -1,3 +1,20 @@
+/// Track membership without duplicate values. Elements need both a hash operation and
+/// equality. Keep the fields that determine either operation stable while an element
+/// belongs to the set.
+///
+/// Insert the same element twice, then remove it once.
+///
+/// ```onyx
+/// use core {*}
+/// main :: () {
+///     seen := make(Set(i32));
+///     defer delete(&seen);
+///     seen->insert(7);
+///     seen->insert(7);
+///     seen->remove(7);
+///     assert(!seen->has(7), "set retains no duplicates");
+/// }
+/// ```
 package core.set
 
 use core
@@ -14,28 +31,39 @@ use core {Optional}
     { t == t } -> bool;
 }
 
+/// Hash table storing one representative per distinct value. Equal values must hash identically.
 Set :: struct (Elem_Type: type_expr) where SetValue(Elem_Type) {
+    /// Owns buckets and entries.
     allocator : Allocator;
 
+    /// Bucket heads used for collision chains.
     hashes  : [] i32;
+    /// Dense storage for values and chain links.
     entries : [..] Entry;
 
+    /// One unique element in a hash bucket.
     Entry :: struct {
+        /// Index of the next element in the collision chain.
         next  : i32;
+        /// Cached element hash.
         hash  : u32;
+        /// Stored element used for equality comparisons.
         value : Elem_Type;
     }
 }
 
+/// Convenient name for [[core.set.Set]].
 builtin.Set :: Set
 
 
+/// Allocates an empty set for T.
 Set.make :: ($T: type_expr, allocator := context.allocator) -> Set(T) {
     set : Set(T);
     Set.init(&set, allocator=allocator);
     return set;
 }
 
+/// Collects the distinct values of the slice into a new set.
 Set.from :: (arr: [] $T, allocator := context.allocator) -> Set(T) {
     set : Set(T)
     Set.init(&set, allocator=allocator)
@@ -51,6 +79,7 @@ Set.from :: (arr: [] $T, allocator := context.allocator) -> Set(T) {
 builtin.__make_overload :: macro (x: &Set, allocator := context.allocator) =>
     #this_package.Set.make(x.Elem_Type, allocator = allocator);
 
+/// Initializes buckets and entries with the supplied allocator.
 Set.init :: (set: &Set($T), allocator := context.allocator) {
     set.allocator = allocator;
 
@@ -78,6 +107,7 @@ Set.copy :: (old: &Set, allocator := context.allocator) -> Set(old.Elem_Type) {
     return out;
 }
 
+/// Adds a value if no equal entry is present. Growth can invalidate borrowed pointers.
 Set.insert :: (use set: &Set, value: set.Elem_Type) {
     lr := lookup(set, value);
 
@@ -89,25 +119,30 @@ Set.insert :: (use set: &Set, value: set.Elem_Type) {
     if full(set) do grow(set);
 }
 
+/// Adds the value if an equal element is absent.
 #operator << macro (set: Set($T), value: T) {
     #this_package.Set.insert(&set, value);
 }
 
+/// Tests membership by hash and equality.
 Set.has :: (use set: &Set, value: set.Elem_Type) -> bool {
     lr := lookup(set, value);
     return lr.entry_index >= 0;
 }
 
+/// Returns the stored representative or a default-initialized value when absent.
 Set.get :: (use set: &Set, value: set.Elem_Type) -> set.Elem_Type {
     lr := lookup(set, value);
     return entries[lr.entry_index].value if lr.entry_index >= 0 else set.Elem_Type.{};
 }
 
+/// Borrows the stored representative or returns null. Insertion and removal may invalidate the pointer.
 Set.get_ptr :: (use set: &Set, value: set.Elem_Type) -> &set.Elem_Type {
     lr := lookup(set, value);
     return (&entries[lr.entry_index].value) if lr.entry_index >= 0 else null;
 }
 
+/// Looks up an equal element and returns an optional value.
 Set.get_opt :: (use set: &Set, value: set.Elem_Type) -> ? set.Elem_Type {
     lr := lookup(set, value);
     if lr.entry_index >= 0 do entries[lr.entry_index].value;
@@ -115,6 +150,7 @@ Set.get_opt :: (use set: &Set, value: set.Elem_Type) -> ? set.Elem_Type {
     return .{};
 }
 
+/// Erases a matching entry if present. Stored order can change.
 Set.remove :: (use set: &Set, value: set.Elem_Type) {
     lr := lookup(set, value);
     if lr.entry_index < 0 do return;
@@ -133,15 +169,18 @@ Set.remove :: (use set: &Set, value: set.Elem_Type) {
     else                       do hashes[last.hash_index] = lr.entry_index;
 }
 
+/// Removes all values while retaining storage for reuse.
 Set.clear :: (use set: &Set) {
     Array.fill(hashes, -1);
     Array.clear(&entries);
 }
 
+/// Tests whether there are zero stored entries.
 Set.empty :: (use set: &Set) -> bool {
     return entries.count == 0;
 }
 
+/// Iterates over stored representatives. No ordering is guaranteed.
 Set.as_iter :: (s: &Set) =>
     core.iter.generator(
         &.{ s = s, i = 0 },

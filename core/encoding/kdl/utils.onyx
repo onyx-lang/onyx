@@ -3,14 +3,17 @@ package core.encoding.kdl
 
 use core {string}
 
+/// Returns the string payload when present.
 Value.as_str :: (v: Value) -> ? str {
     return v.data.String;
 }
 
+/// Returns the integer payload when present.
 Value.as_int :: (v: Value) -> ? i64 {
     return v.data.Number?.Integer;
 }
 
+/// Reads a numeric value as a floating-point number when possible.
 Value.as_float :: (v: Value) -> ? f64 {
     switch v.data {
         case .Number as n do switch n {
@@ -22,11 +25,13 @@ Value.as_float :: (v: Value) -> ? f64 {
     }
 }
 
+/// Returns the boolean payload when present.
 Value.as_bool :: (v: Value) -> ? bool {
     return v.data.Boolean;
 }
 
 
+/// Allocates a named node for this document.
 Document.create_node :: (d: &Document, name: str) -> &Node {
     return d.allocator->move(Node.{
         node = name,
@@ -38,10 +43,12 @@ Document.create_node :: (d: &Document, name: str) -> &Node {
 }
 
 
+/// Appends one positional argument.
 Node.add_value :: (n: &Node, value: Value.Value_Data) {
     n.values << Value.{data = value};
 }
 
+/// Associates a named property with a value.
 Node.set_prop :: (n: &Node, name: str, value: Value.Value_Data) {
     n.props->put(
         str.copy(name, n.props.allocator),
@@ -49,12 +56,14 @@ Node.set_prop :: (n: &Node, name: str, value: Value.Value_Data) {
     );
 }
 
+/// Reads the argument at a zero-based index, defaulting to the first. Returns None when absent.
 Node.value :: (n: &Node, index := 0) -> ? Value {
     if index >= n.values.length do return .{};
 
     return n.values[index];
 }
 
+/// Returns the selected argument or a KDL null value if absent.
 Node.value_or_null :: (n: &Node, index := 0) -> Value {
     if index >= n.values.length do return .{
         data = .{ Null = .{} }

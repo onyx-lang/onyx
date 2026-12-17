@@ -2,17 +2,27 @@ package core.os
 
 use runtime
 
+/// Snapshot of terminal dimensions and input settings.
 TTY_State :: struct {
+    /// Terminal height in character cells.
     rows: i32;
+    /// Terminal width in character cells.
     cols: i32;
+    /// Standard input is attached to a terminal.
     stdin_is_tty: bool;
+    /// Standard output is attached to a terminal.
     stdout_is_tty: bool;
+    /// Standard error is attached to a terminal.
     stderr_is_tty: bool;
+    /// Echo typed characters.
     echo: bool;
+    /// Collect input before making it available to readers.
     input_buffered: bool;
+    /// Apply terminal line-ending translation.
     input_linefeeds: bool;
 }
 
+/// Restores conventional input buffering and echo settings.
 tty_sane :: () {
     state := tty_get();
     state.echo = true;
@@ -20,6 +30,7 @@ tty_sane :: () {
     tty_set(&state);
 }
 
+/// Requests immediate input without normal line buffering.
 tty_raw :: () {
     state := tty_get();
     state.echo = false;
@@ -29,12 +40,14 @@ tty_raw :: () {
 
 #if runtime.platform.Supports_TTY {
 
+/// Reads the current terminal dimensions and flags.
 tty_get :: () -> TTY_State {
     state: TTY_State;
     runtime.platform.__tty_get(&state);
     return state;
 }
 
+/// Applies the requested terminal flags and reports whether the host accepted them.
 tty_set :: (state: &TTY_State) -> bool {
     return runtime.platform.__tty_set(state);
 }

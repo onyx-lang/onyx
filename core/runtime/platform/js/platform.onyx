@@ -1,3 +1,5 @@
+/// Implement host services here for a custom runtime. Check the corresponding `Supports_*` flag before invoking an optional operation. Application code should use `core.os`, `core.io` and `core.net`.
+/// @internal
 package runtime.platform
 
 use core {package, *}
@@ -14,39 +16,59 @@ use main
 #load "core:interop/js/foreign"
 
 // Platform supports
+/// Whether the platform provides time.
 Supports_Time :: true
+/// Whether the platform provides futexes.
 Supports_Futexes :: true
+/// Whether the platform provides runtime reflection.
 Supports_Type_Info :: true
+/// Whether the platform provides threads.
 Supports_Threads :: true
 
 // The Onyx Playground needs to overload these because it does special things
 // to make some of these work.
 #if !#defined(runtime.vars.JS_PLATFORM_LAYER_EXTENSIONS) {
+    /// Whether the platform provides files.
     Supports_Files :: false
+    /// Whether the platform provides directories.
     Supports_Directories :: false
+    /// Whether the platform provides operating system services.
     Supports_Os :: false
+    /// Whether the platform provides processes.
     Supports_Processes :: false
+    /// Whether the platform provides networking.
     Supports_Networking :: false
+    /// Whether the platform provides environment variables.
     Supports_Env_Vars :: false
+    /// Whether the platform provides terminal control.
     Supports_TTY :: false
 }
 
+/// Forwards bytes to the host output service.
 __output_string   :: (s: str)      -> u32  #foreign "host" "print_str" ---
+/// Writes diagnostic bytes to the host error stream.
 __output_error    :: (s: str)      -> u32  #foreign "host" "print_str" ---
+/// Terminates execution with a host status code or traps on hosts without an exit service.
 __exit            :: (status: i32) -> void #foreign "host" "exit" ---
+/// Reads wall-clock time. Check `Supports_Time` before calling.
 __time            :: ()            -> i64  #foreign "host" "time" ---
+/// Reads an elapsed-time clock. Check `Supports_Time` before calling.
 __monotonic       :: ()            -> i64 {
     return __time() * 1000000;
 }
 
 #if !#defined(__read_from_input) {
+    /// Reads into the supplied buffer. Platforms without input may return zero.
     __read_from_input :: (buf: [] u8)  -> u32 do return 0;
 }
 
+/// Checks for input availability within a timeout.
 __wait_for_input :: (timeout: i32) => true;
 
+/// Command-line arguments supplied by the host.
 __args :: (a: Allocator) -> [] cstr do return .[];
 
+/// Blocks while the synchronization word matches the expected value.
 __futex_wait :: (addr: rawptr, expected: i32, timeout: i32) -> i32 {
     use core.intrinsics.atomics {__atomic_wait}
     if context.thread_id != 0 {
@@ -56,19 +78,25 @@ __futex_wait :: (addr: rawptr, expected: i32, timeout: i32) -> i32 {
     return 1;
 }
 
+/// Wakes waiters on a synchronization word.
 __futex_wake :: (addr: rawptr, maximum: i32) -> i32 {
     use core.intrinsics.atomics {__atomic_notify}
     __atomic_notify(addr, maximum);
     return 1;
 }
 
+/// A request for notifications and the events observed by the host.
 PollDescription :: struct {
+    /// Descriptor to monitor.
     fd: i32;
+    /// Input stream to check for readiness.
     input, out: io.PollEvent;
 }
+/// Waits for requested descriptor events or a timeout.
 __poll :: (fds: [] PollDescription, timeout := -1) {}
 
 // Sets up everything needed for execution.
+/// Host entry point responsible for runtime initialization and application startup.
 __start :: () {
     __runtime_initialize();
     context.thread_id = 0;
@@ -85,8 +113,11 @@ __start :: () {
 }
 
 #if Multi_Threading_Enabled {
+    /// Starts a worker with its own runtime thread state.
     __spawn_thread :: (id: i32, tls_base: rawptr, stack_base: rawptr, func: (data: rawptr) -> void, data: rawptr) -> bool #foreign "host" "spawn_thread" ---
+    /// Requests termination of a worker.
     __kill_thread  :: (id: i32) -> i32 #foreign "host" "kill_thread" ---
+    /// Waits for the selected worker to exit.
     __join_thread  :: (id: i32) -> i32 { return 1 }
 
     #if runtime.target_type == .Executable {

@@ -7,12 +7,14 @@ package core.math.mat
 use core.math {package, vec}
 use core.intrinsics.types {type_is_float, type_is_number, type_is_int}
 
+/// Constructs a square matrix with ones on the diagonal and zeros elsewhere.
 identity :: ($N: i32, $T: type_expr = f32) -> [N][N]T where type_is_number(T) {
     result: [N][N]T = .{};
     for i in 0 .. N do result[i][i] = 1;
     return result;
 }
 
+/// Exchanges rows and columns. An R by C matrix becomes C by R.
 transpose :: (m: [$R][$C]$T) -> [C][R]T {
     result: [C][R]T;
     for i in 0 .. R {
@@ -32,6 +34,7 @@ mul :: (a: [$R][$K]$T/type_is_number, b: [K][$C]T) -> [R][C]T {
     return result;
 }
 
+/// Multiplies by a column vector, returning one dot product per row.
 mul_vec :: (m: [$R][$C]$T/type_is_number, v: [C]T) -> [R]T {
     result: [R]T = .{};
     for i in 0 .. R {
@@ -104,6 +107,7 @@ eliminate :: (m: [$N][N]$T/type_is_float, $invert: bool) => {
     }
 }
 
+/// Computes the determinant of a square floating-point matrix by elimination.
 determinant :: (m: [$N][N]$T/type_is_float) -> T do return eliminate(m, false);
 /// Returns None when a zero pivot is encountered.
 inverse :: (m: [$N][N]$T/type_is_float) -> ? [N][N]T do return eliminate(m, true);
@@ -114,12 +118,14 @@ Vector3 :: interface (V: type_expr) {
     { vec.components(v) } -> [3] typeof v.x;
 }
 
+/// Constructs a homogeneous translation matrix from a three-component displacement.
 translation :: (offset: $V/Vector3) => {
     m := identity(4, typeof offset.x);
     for x, i in vec.components(offset) do m[i][3] = x;
     return m;
 }
 
+/// Constructs a homogeneous scaling matrix with one factor per spatial axis.
 scaling :: (factors: $V/Vector3) => {
     m := identity(4, typeof factors.x);
     for x, i in vec.components(factors) do m[i][i] = x;

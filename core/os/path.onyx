@@ -6,14 +6,17 @@ use core.conv
 #local Path_Allocator :: context.temp_allocator
 
 #if runtime.compiler_os == .Windows {
+    /// Byte separating consecutive path components on this platform.
     PATH_SEP :: '\\'
 } else {
+    /// Byte separating consecutive path components on this platform.
     PATH_SEP :: '/'
 }
 
 /// A filesystem path. `Path` is `str` at runtime; methods also accept `str`.
 Path :: #distinct str
 
+/// Directory separator used by this platform.
 Path.SEP :: PATH_SEP
 
 /// Last path element, trailing separators stripped.
@@ -177,6 +180,7 @@ Path.is_absolute :: (path: str) -> bool {
     }
 }
 
+/// Tests whether the path needs a base directory for resolution.
 Path.is_relative :: (path: str) -> bool {
     return !Path.is_absolute(path);
 }
