@@ -11,74 +11,99 @@
 // Program info and packages
 //
 
-Package* package_lookup(Context *context, char* package_name) {
-    i32 index = shgeti(context->packages, package_name);
-    if (index != -1) {
-        return context->packages[index].value;
-    } else {
-        return NULL;
-    }
+Package* module_lookup_package(Module *module, const char *name) {
+    if (!name) return NULL;
+    return shget(module->packages, name);
 }
 
-Package* package_lookup_or_create(Context *context, char* package_name, Scope* parent_scope, OnyxFilePos pos) {
-    i32 index = shgeti(context->packages, package_name);
-    if (index != -1) {
-        return context->packages[index].value;
+Package* package_lookup(Context *context, char *name) {
+    return module_lookup_package(&context->global_module, name);
+}
 
-    } else {
-        Package* package = bh_alloc_item(context->ast_alloc, Package);
+Package* package_resolve(Context *context, AstPackage *node) {
+    if (node->package || !node->package_name) return node->package;
 
-        char* pac_name = bh_alloc_array(context->ast_alloc, char, strlen(package_name) + 1);
-        memcpy(pac_name, package_name, strlen(package_name) + 1);
-        pac_name[strlen(package_name)] = '\0';
+    Module *module = node->module;
+    if (module && module->parent) {
+        node->package = module_lookup_package(module, node->package_name);
+        if (node->package) return node->package;
 
-        package->name = pac_name;
-        package->unqualified_name = pac_name + bh_str_last_index_of(pac_name, '.');
-        package->use_package_entities = NULL;
-        package->id = ++context->next_package_id;
-        package->parent_id = -1;
-
-        char *dot = strrchr(pac_name, '.');
-        if (dot != NULL) {
-            *dot = '\0';
-            Package *parent = package_lookup(context, pac_name);
-            *dot = '.';
-            if (parent) package->parent_id = parent->id;
+        // Once a module owns a package tree, wait for its children. Falling
+        // back to a global child here would make #load order observable.
+        if (bh_arr_length(node->path) > 1) {
+            OnyxToken *root = node->path[0];
+            if (module_lookup_package(module, atom_name(context, token_atom(context, root)))) return NULL;
         }
-
-        bh_arr_new(context->gp_alloc, package->sub_packages, 4);
-
-        if (!strcmp(pac_name, "builtin")) {
-            package->private_scope = scope_create(context, context->global_scope, pos);
-            package->scope = context->global_scope;
-        } else {
-            package->scope = scope_create(context, parent_scope, pos);
-            package->private_scope = scope_create(context, package->scope, pos);
-        }
-
-        // Public scope's parent is often the global scope, which belongs to
-        // builtin. Stamp both package scopes so symbol lookup stops here.
-        if (package->scope) package->scope->package = package;
-        if (package->private_scope) package->private_scope->package = package;
-
-        shput(context->packages, pac_name, package);
-
-        // The builtin package is special. The 'builtin' symbol will be
-        // accessible even if you do not `use builtin`.
-        if (!strcmp(pac_name, "builtin")) {
-            AstPackage* package_node = onyx_ast_node_new(context->ast_alloc, sizeof(AstPackage), Ast_Kind_Package);
-            package_node->package_name = package->name;
-            package_node->package = package;
-            package_node->type_node = context->builtins.package_id_type;
-            package_node->flags |= Ast_Flag_Comptime;
-
-            symbol_raw_introduce(context, context->global_scope, pac_name, pos, (AstNode *) package_node);
-        }
-
-        compilation_log_emit_package(context, package);
-
-        return package;
     }
+
+    node->package = package_lookup(context, node->package_name);
+    return node->package;
+}
+
+Package* package_lookup_or_create(Context *context, Module *module, char* package_name, Scope* parent_scope, OnyxFilePos pos) {
+    Package *existing = module_lookup_package(module, package_name);
+    if (existing) return existing;
+
+    Package* package = bh_alloc_item(context->ast_alloc, Package);
+
+    char* pac_name = bh_alloc_array(context->ast_alloc, char, strlen(package_name) + 1);
+    memcpy(pac_name, package_name, strlen(package_name) + 1);
+    pac_name[strlen(package_name)] = '\0';
+
+    package->module = module;
+    package->name = pac_name;
+    package->unqualified_name = pac_name + bh_str_last_index_of(pac_name, '.');
+    package->use_package_entities = NULL;
+    package->id = ++context->next_package_id;
+    package->parent_id = -1;
+    // Keep lookup keyed by the declared name. Event and documentation
+    // consumers index all instances together, including same-named aliases.
+    package->display_name = module->parent
+        ? bh_aprintf(context->ast_alloc, "%s@%d:%s", module->name, package->id, pac_name)
+        : pac_name;
+
+    char *dot = strrchr(pac_name, '.');
+    if (dot != NULL) {
+        *dot = '\0';
+        Package *parent = module_lookup_package(module, pac_name);
+        *dot = '.';
+        if (parent) package->parent_id = parent->id;
+    }
+
+    bh_arr_new(context->gp_alloc, package->sub_packages, 4);
+
+    if (module == &context->global_module && !strcmp(pac_name, "builtin")) {
+        package->private_scope = scope_create(context, context->global_scope, pos);
+        package->scope = context->global_scope;
+    } else {
+        package->scope = scope_create(context, parent_scope, pos);
+        package->scope->name = module->name;
+        package->private_scope = scope_create(context, package->scope, pos);
+    }
+
+    // Public scope's parent is often the global scope, which belongs to
+    // builtin. Stamp both package scopes so symbol lookup stops here.
+    if (package->scope) package->scope->package = package;
+    if (package->private_scope) package->private_scope->package = package;
+
+    shput(module->packages, pac_name, package);
+    bh_arr_push(context->all_packages, package);
+
+    // The builtin package is special. The 'builtin' symbol will be
+    // accessible even if you do not `use builtin`.
+    if (module == &context->global_module && !strcmp(pac_name, "builtin")) {
+        AstPackage* package_node = onyx_ast_node_new(context->ast_alloc, sizeof(AstPackage), Ast_Kind_Package);
+        package_node->package_name = package->name;
+        package_node->package = package;
+        package_node->type_node = context->builtins.package_id_type;
+        package_node->flags |= Ast_Flag_Comptime;
+
+        symbol_raw_introduce(context, context->global_scope, pac_name, pos, (AstNode *) package_node);
+    }
+
+    compilation_log_emit_package(context, package);
+
+    return package;
 }
 
 void package_track_use_package(Context *context, Package* package, Entity* entity) {
@@ -284,8 +309,9 @@ void symbol_subpackage_introduce(Context *context, Package* parent, char* sym, A
     if (bh_imap_try_get(&scope->symbols, (bh_imap_entry_t) atom, &existing)) {
         AstNode* maybe_package = (AstNode *) existing;
 
-        // CLEANUP: Make this assertion an actual error message.
-        assert(maybe_package->kind == Ast_Kind_Package);
+        if (maybe_package->kind != Ast_Kind_Package || ((AstPackage *) maybe_package)->package != subpackage->package) {
+            ONYX_ERROR(subpackage->token->pos, Error_Critical, "Subpackage '%s' conflicts with an existing declaration.", sym);
+        }
 
     } else {
         bh_imap_put(&scope->symbols, (bh_imap_entry_t) atom, (bh_imap_entry_t) subpackage);
@@ -348,12 +374,7 @@ all_types_peeled_off:
         case Ast_Kind_Package: {
             AstPackage* package = (AstPackage *) node;
 
-            // CLEANUP
-            if (package->package == NULL) {
-                package->package = package_lookup(context, package->package_name);
-            }
-
-            if (package->package == NULL) {
+            if (!package_resolve(context, package)) {
                 return NULL;
             }
 
@@ -2493,23 +2514,20 @@ void track_resolution_for_symbol_info(Context *context, AstNode *original, AstNo
     compilation_log_emit_symbol_resolved(context, original, resolved);
 }
 
-AstPackageParameters *find_package_parameter_provider(Context *context, char *name) {
-    if (!name) return NULL;
-
-    bh_arr_each(AstPackageParameters *, slot, context->package_parameter_providers) {
-        AstPackageParameters *node = *slot;
-        if (node && node->package_name && strcmp(node->package_name, name) == 0) return node;
-    }
-    return NULL;
+AstPackageParameters *find_package_parameter_provider(Module *module, char *name) {
+    return name ? shget(module->providers, name) : NULL;
 }
 
 b32 package_parameters_claim_provider(Context *context, AstPackageParameters *node) {
     if (!node) return 0;
 
-    AstPackageParameters *existing = find_package_parameter_provider(context, node->package_name);
+    AstPackageParameters *existing = find_package_parameter_provider(node->module, node->package_name);
     if (existing == node) return 1;
     if (existing) return 0;
 
+    // Look up providers within their namespace. Keep the flat list only
+    // for reporting unresolved providers at the first compiler stall.
+    shput(node->module->providers, node->package_name, node);
     if (context->package_parameter_providers == NULL)
         bh_arr_new(context->gp_alloc, context->package_parameter_providers, 4);
     bh_arr_push(context->package_parameter_providers, node);
@@ -2531,7 +2549,7 @@ void package_parameters_bind(Context *context, Package *package) {
     package->parameters_blocking = 0;
     package->parameters_ready = 1;
 
-    AstPackageParameters *prov = find_package_parameter_provider(context, package->name);
+    AstPackageParameters *prov = find_package_parameter_provider(package->module, package->name);
 
     bh_arr_each(PackageParam, param, def->params) {
         AstTyped *value = NULL;
@@ -2609,7 +2627,7 @@ AstNode *package_parameter_bound_node(Context *context, Package *package, OnyxTo
             return node;
 
         case Ast_Kind_Type_Alias:
-            node->token = name;
+            // A caller-supplied type alias can be shared across instances.
             return node;
 
         case Ast_Kind_Package:
@@ -2648,9 +2666,9 @@ b32 package_parameters_on_first_stall(Context *context) {
         AstPackageParameters *def = *slot;
         if (!def || !def->resolved || def->applied) continue;
         if (def->entity && def->entity->state == Entity_State_Failed) continue;
-        if (find_package_parameter_provider(context, def->package_name)) continue;
+        if (find_package_parameter_provider(def->module, def->package_name)) continue;
 
-        Package *package = package_lookup(context, def->package_name);
+        Package *package = module_lookup_package(def->module, def->package_name);
         if (!package) continue;
 
         b32 all_optional = 1;
@@ -2671,7 +2689,7 @@ b32 package_parameters_on_first_stall(Context *context) {
         AstPackageParameters *prov = *slot;
         if (!prov || prov->values_ready) continue;
 
-        Package *package = package_lookup(context, prov->package_name);
+        Package *package = module_lookup_package(prov->module, prov->package_name);
         if (!package || !package->parameter_def)
             prov->unresolved_is_error = 1;
     }

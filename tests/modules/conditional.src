@@ -1,0 +1,13 @@
+package conditional
+#package_parameters(T: type_expr, Enabled: bool)
+#if Enabled {
+    selected :: #import "./counter.src" (T=T)
+    value :: () -> i32 { return selected.step(1); }
+} else {
+    selected :: #import "./config.src" ()
+    value :: () -> i32 { return selected.read(); }
+}
+
+#if Enabled && sizeof T == 1 {
+    never :: #import "./missing.src" ()
+}

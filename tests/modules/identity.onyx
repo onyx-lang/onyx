@@ -1,0 +1,20 @@
+package main
+use core {*}
+
+#if true {
+    first :: #import "./identity.src" ()
+}
+second :: #import "./identity.src" ()
+alias :: first
+
+main :: () {
+    println(first == first.here);
+    println(first == second);
+    alias.visits += 1;
+    println(first.visits);
+    println(second.visits);
+    first.local_value = 7;
+    second.global_value = 9;
+    println(second.local_value);
+    println(first.global_value);
+}

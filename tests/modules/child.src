@@ -1,0 +1,3 @@
+package example.tree.child
+use example.tree
+extra :: () -> i32 { return tree.Amount; }

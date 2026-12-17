@@ -1,0 +1,9 @@
+package main
+use core {*}
+
+a :: #import "./directory.src" (N=5)
+b :: #import "./directory.src" (N=7)
+main :: () {
+    println(a.answer());
+    println(b.answer());
+}

@@ -785,18 +785,16 @@ void onyx_docs_generate_odoc(Context *context, bh_buffer *out_buffer) {
     // 
     *((u32 *) bh_pointer_add(doc_buffer.data, offset_table_index + 0)) = doc_buffer.length;
 
-    Table(Package *) packages = (void *) context->packages;
-    bh_buffer_write_u32(&doc_buffer, shlenu(packages));
-    fori (i, 0, shlen(packages)) {
-        char *package_qualified_name = packages[i].key;
-        Package *p = packages[i].value;
+    bh_buffer_write_u32(&doc_buffer, bh_arr_length(context->all_packages));
+    bh_arr_each(Package *, slot, context->all_packages) {
+        Package *p = *slot;
 
         // We want 0-based package id's, because they are going
         // to serve as indicies into the array.
         bh_buffer_write_u32(&doc_buffer, p->id - 1);
 
         write_cstring(&doc_buffer, p->unqualified_name);
-        write_cstring(&doc_buffer, package_qualified_name);
+        write_cstring(&doc_buffer, p->display_name);
 
         bh_buffer_write_u32(&doc_buffer, p->parent_id);
 

@@ -1,0 +1,14 @@
+package main
+use core {*}
+
+Offset :: 1
+before :: #import "./config.src" ()
+after :: #import "./config.src" (
+    Scale=Offset+2,
+    Transform=(x: i32) -> i32 { return x + Offset; }
+)
+
+main :: () {
+    println(before.read());
+    println(after.read());
+}

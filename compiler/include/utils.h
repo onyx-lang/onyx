@@ -5,7 +5,9 @@
 const char* onyx_ast_node_kind_string(AstKind kind);
 
 Package* package_lookup(Context *context, char* package_name);
-Package* package_lookup_or_create(Context *context, char* package_name, Scope* parent_scope, OnyxFilePos pos);
+Package* module_lookup_package(Module *module, const char *name);
+Package* package_resolve(Context *context, AstPackage *node);
+Package* package_lookup_or_create(Context *context, Module *module, char* package_name, Scope* parent_scope, OnyxFilePos pos);
 void package_track_use_package(Context *context, Package* package, Entity* entity);
 void package_reinsert_use_packages(Context *context, Package* package);
 void package_mark_as_used(Context *context, Package* package);
@@ -13,7 +15,7 @@ void package_mark_as_used(Context *context, Package* package);
 // Called on the first stuck compilation cycle. Returns 1 when defaults
 // were inserted and the caller should reset stall detection.
 b32 package_parameters_on_first_stall(Context *context);
-AstPackageParameters *find_package_parameter_provider(Context *context, char *name);
+AstPackageParameters *find_package_parameter_provider(Module *module, char *name);
 // Claim this provider now that its entity is being checked. A provider that
 // was parsed into a dead branch never reaches here. Returns 0 when a
 // different provider for the same package was already claimed.

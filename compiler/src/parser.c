@@ -183,6 +183,7 @@ static AstEnumType*   parse_enum_declaration(OnyxParser* parser);
 static AstMacro*      parse_macro(OnyxParser* parser);
 static AstIf*         parse_static_if_stmt(OnyxParser* parser, b32 parse_block_as_statements);
 static AstMemRes*     parse_memory_reservation(OnyxParser* parser, OnyxToken* symbol, b32 is_thread_local);
+static AstPackage*    parse_module_import(OnyxParser *parser, OnyxToken *token, OnyxToken *alias);
 static AstTyped*      parse_top_level_expression(OnyxParser* parser);
 static AstBinding*    parse_top_level_binding(OnyxParser* parser, OnyxToken* symbol);
 static void           submit_binding(OnyxParser* parser, AstBinding* binding);
@@ -4646,7 +4647,12 @@ static AstBinding* parse_top_level_binding(OnyxParser* parser, OnyxToken* symbol
 
     bh_arr_push(parser->current_symbol_stack, symbol);
 
-    AstTyped* node = parse_top_level_expression(parser);
+    AstTyped *node;
+    if (parse_possible_directive(parser, "import")) {
+        node = (AstTyped *) parse_module_import(parser, peek_token(-2), symbol);
+    } else {
+        node = parse_top_level_expression(parser);
+    }
 
     if (parser->hit_unexpected_token || node == NULL) {
         bh_arr_pop(parser->current_symbol_stack);
@@ -4888,6 +4894,7 @@ static void parse_package_parameter_definition(OnyxParser *parser, OnyxToken *to
 
     AstPackageParameters *node = make_node(AstPackageParameters, Ast_Kind_Package_Parameters);
     node->token = token;
+    node->module = package->module;
     node->package_name = package->name;
     bh_arr_new(parser->context->gp_alloc, node->params, 4);
 
@@ -4953,17 +4960,7 @@ static void parse_package_parameter_definition(OnyxParser *parser, OnyxToken *to
     }
 }
 
-static void parse_package_parameter_provider(OnyxParser *parser, OnyxToken *token) {
-    char *package_name = parse_dotted_package_name(parser);
-    if (package_name == NULL || parser->hit_unexpected_token) return;
-
-    // The provider is only an entity here. Static if keeps both branches, and
-    // only the branch that is checked claims the package. Registering now
-    // would treat a dead #if arm as the real provider.
-    AstPackageParameters *node = make_node(AstPackageParameters, Ast_Kind_Package_Parameters);
-    node->token = token;
-    node->is_provider = 1;
-    node->package_name = package_name;
+static void parse_package_arguments(OnyxParser *parser, AstPackageParameters *node) {
     bh_arr_new(parser->context->gp_alloc, node->params, 4);
 
     expect_token(parser, '(');
@@ -4996,10 +4993,61 @@ static void parse_package_parameter_provider(OnyxParser *parser, OnyxToken *toke
         if (parser->curr->type == ')') continue;
         expect_token(parser, ',');
     }
+}
 
-    if (parser->hit_unexpected_token) return;
+static void parse_package_parameter_provider(OnyxParser *parser, OnyxToken *token) {
+    char *name = parse_dotted_package_name(parser);
+    if (!name || parser->hit_unexpected_token) return;
 
-    ENTITY_SUBMIT(node);
+    // Only an active #if branch may claim a provider.
+    AstPackageParameters *node = make_node(AstPackageParameters, Ast_Kind_Package_Parameters);
+    node->token = token;
+    node->is_provider = 1;
+    node->module = parser->module;
+    node->package_name = name;
+    parse_package_arguments(parser, node);
+    if (!parser->hit_unexpected_token) ENTITY_SUBMIT(node);
+}
+
+static AstPackage *parse_module_import(OnyxParser *parser, OnyxToken *token, OnyxToken *alias) {
+    if (parser->current_scope != parser->file_scope) {
+        ONYX_ERROR(token->pos, Error_Critical, "#import requires a file-level binding.");
+        parser->hit_unexpected_token = 1;
+        return NULL;
+    }
+
+    AstStrLit *path = make_node(AstStrLit, Ast_Kind_StrLit);
+    path->token = expect_token(parser, Token_Type_Literal_String);
+    path->flags |= Ast_Flag_Comptime;
+    if (parser->hit_unexpected_token) return NULL;
+
+    Module *module = bh_alloc_item(parser->allocator, Module);
+    *module = (Module) { .parent = parser->module };
+    module->name = generate_name_within_scope(parser->context, parser->current_scope, alias);
+
+    AstPackageParameters *provider = make_node(AstPackageParameters, Ast_Kind_Package_Parameters);
+    provider->token = token;
+    provider->is_provider = 1;
+    provider->module = module;
+    parse_package_arguments(parser, provider);
+    if (parser->hit_unexpected_token) return NULL;
+    module->provider = provider;
+
+    AstPackage *result = make_node(AstPackage, Ast_Kind_Package);
+    result->token = token;
+    result->flags |= Ast_Flag_Comptime;
+    result->type_node = parser->context->builtins.package_id_type;
+    result->module = module;
+    module->result = result;
+
+    // Submit through the same conditional/parameter buffering as #load.
+    // The loader fills in the package and schedules the provider in our scope.
+    AstInclude *load = make_node(AstInclude, Ast_Kind_Load);
+    load->token = token;
+    load->name_node = (AstTyped *) path;
+    load->import = module;
+    ENTITY_SUBMIT(load);
+    return result;
 }
 
 static void apply_shared_qualifier(OnyxParser *parser, AstNode *node) {
@@ -5473,6 +5521,7 @@ static b32 parse_package_name(OnyxParser *parser, AstPackage *package) {
         }
     }
 
+    package->module = parser->module;
     package->package_name = package_name;
     return bh_arr_length(package->path) > 0;
 }
@@ -5557,13 +5606,13 @@ static void parse_import_statement(OnyxParser* parser, OnyxToken *token) {
 
 static Package* parse_file_package(OnyxParser* parser) {
     if (parser->curr->type != Token_Type_Keyword_Package) {
-        return package_lookup_or_create(parser->context, "main", parser->context->global_scope, parser->curr->pos);
+        return package_lookup_or_create(parser->context, parser->module, "main", parser->context->global_scope, parser->curr->pos);
     }
 
     AstPackage* package_node = parse_package_expression(parser);
     if (package_node == NULL || package_node->path == NULL || bh_arr_length(package_node->path) == 0) {
         ONYX_ERROR(parser->curr->pos, Error_Critical, "Expected a package name after 'package'.");
-        return package_lookup_or_create(parser->context, "main", parser->context->global_scope, parser->curr->pos);
+        return package_lookup_or_create(parser->context, parser->module, "main", parser->context->global_scope, parser->curr->pos);
     }
 
     // Grown as components are appended. A fixed buffer overflows on long
@@ -5600,7 +5649,7 @@ static Package* parse_file_package(OnyxParser* parser) {
         }
         aggregate_name[name_used] = '\0';
 
-        Package* newpackage = package_lookup_or_create(parser->context, aggregate_name, parser->context->global_scope, package_node->token->pos);
+        Package* newpackage = package_lookup_or_create(parser->context, parser->module, aggregate_name, parser->context->global_scope, package_node->token->pos);
         newpackage->parent_id = prevpackage ? prevpackage->id : 0xffffffff;
 
         AstPackage* pnode = make_node(AstPackage, Ast_Kind_Package);
@@ -5654,6 +5703,7 @@ OnyxParser onyx_parser_create(Context *context, OnyxTokenizer *tokenizer) {
 
     parser.allocator = context->ast_alloc;
     parser.context = context;
+    parser.module = &context->global_module;
     parser.tokenizer = tokenizer;
     parser.curr = tokenizer->tokens;
     parser.prev = NULL;
@@ -5747,6 +5797,15 @@ void onyx_parse(OnyxParser *parser) {
         }
     }
 
+    // A root is used by the import itself. Do this before #allow_stale_code
+    // can capture entities which should instead wait on package parameters.
+    if (parser->module->root_file_id && parser->module->root_file_id == parser->tokenizer->file_id) {
+        AstPackage *result = parser->module->result;
+        result->package = parser->package;
+        result->package_name = parser->package->name;
+        package_mark_as_used(parser->context, parser->package);
+    }
+
     parser->file_scope = scope_create(parser->context, parser->package->private_scope, parser->tokenizer->tokens[0].pos);
     parser->current_scope = parser->file_scope;
 
@@ -5765,6 +5824,10 @@ void onyx_parse(OnyxParser *parser) {
         }
 
         if (parse_possible_directive(parser, "shared_for_dylib")) {
+            if (parser->module->parent) {
+                ONYX_ERROR(parser->prev->pos, Error_Critical, "#shared_for_dylib is unavailable inside #import.");
+                return;
+            }
             parser->package->shared_for_dylib = 1;
             continue;
         }

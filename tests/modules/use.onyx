@@ -1,0 +1,14 @@
+package main
+use core {*}
+
+left :: #import "./tree.src" (T=i16, Amount=4)
+right :: #import "./tree.src" (T=i32)
+use left { first :: run }
+use right.child { extra }
+use left.nested { step }
+
+main :: () {
+    println(first());
+    println(extra());
+    println(step(2));
+}

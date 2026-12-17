@@ -1,0 +1,18 @@
+package configured
+#package_parameters(
+    Scale: i32 = Default_Scale,
+    Transform: (i32) -> i32 = identity
+) {
+    Default_Scale :: 2
+    identity :: (x: i32) -> i32 { return x; }
+}
+
+#package internal :: 5
+#local hidden :: 7
+Cell :: struct { value: i32 }
+Cell.read :: (self: Cell) -> i32 { return self.value * Scale; }
+
+last :: #init #after first () { value += hidden; }
+first :: #init () { value = Transform(internal); }
+value: i32
+read :: () -> i32 { return (Cell.{ value })->read(); }
