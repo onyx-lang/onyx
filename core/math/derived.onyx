@@ -1,0 +1,114 @@
+package core.math
+
+use core.intrinsics.types {type_is_number}
+
+#local
+hyperbolic :: (x: f64, cosine: bool) -> f64 {
+    a := abs(x);
+    if is_nan(x) do return x;
+    if a < 1.0e-9 do return 1.0 if cosine else x;
+    v: f64;
+    if a > 22 {
+        // exp(a) may overflow while exp(a)/2 is still finite.
+        h := a - LN_2_64;
+        v = exp_kernel(h, sum_error(a, -LN_2_64, h) - LN2_LO);
+    } else {
+        t := exp_kernel(a, 0, true);
+        if cosine {
+            v = 1 + 0.5 * t * (t / (1 + t));
+        } else {
+            v = 0.5 * (t + t / (1 + t));
+        }
+    }
+    return v if cosine else copysign(v, x);
+}
+
+sinh :: (t: $T/type_is_number) => real_result(T, hyperbolic(~~t, false));
+cosh :: (t: $T/type_is_number) => real_result(T, hyperbolic(~~t, true));
+
+#local
+tanh_kernel :: (x: f64) -> f64 {
+    a := abs(x);
+    if a > 20 do return copysign(1.0, x);
+    if a < 1.0e-9 do return x;
+    t := exp_kernel(2 * a, 0, true);
+    return copysign(t / (t + 2), x);
+}
+
+#local
+asinh_kernel :: (x: f64) -> f64 {
+    a := abs(x);
+    if a < 1.0e-9 do return x;
+    if a > 1.0e9 do return copysign(log_kernel(a) + LN_2_64, x);
+    return copysign(log1p_kernel(a + a * a / (1 + sqrt(1 + a * a))), x);
+}
+
+#local
+acosh_kernel :: (x: f64) -> f64 {
+    if x < 1 do return nan();
+    if x > 1.0e9 do return log_kernel(x) + LN_2_64;
+    return log1p_kernel((x - 1) + sqrt((x - 1) * (x + 1)));
+}
+
+#local
+atanh_kernel :: (x: f64) -> f64 {
+    a := abs(x);
+    if a > 1 do return nan();
+    if a < 1.0e-9 do return x;
+    return copysign(0.5 * log1p_kernel(2 * a / (1 - a)), x);
+}
+
+tanh  :: (t: $T/type_is_number) => real_result(T, tanh_kernel(~~t));
+asinh :: (t: $T/type_is_number) => real_result(T, asinh_kernel(~~t));
+acosh :: (t: $T/type_is_number) => real_result(T, acosh_kernel(~~t));
+atanh :: (t: $T/type_is_number) => real_result(T, atanh_kernel(~~t));
+
+#local
+hypot_kernel :: (x, y: f64) -> f64 {
+    if is_inf(x) || is_inf(y) do return inf();
+    if is_nan(x) || is_nan(y) do return nan();
+    a, b := abs(x), abs(y);
+    if a < b do a, b = b, a;
+    if b <= a * 1.0e-9 do return a;
+    u, k := frexp(a);
+    v := ldexp(b, -k);
+    return ldexp(sqrt(u * u + v * v), k);
+}
+
+hypot :: (x: $T/type_is_number, y: $R/type_is_number) => {
+    h := hypot_kernel(~~x, ~~y);
+    #if R == f64 { return h; } else { return real_result(T, h); }
+}
+
+#local
+cbrt_kernel :: (x: f64) -> f64 {
+    if x == 0 || !is_finite(x) do return x;
+    m, e := frexp(abs(x));
+    // Reduce to [1/2, 4), then refine the cube root with Newton iteration.
+    k := (e + 1200) / 3 - 400;
+    a := ldexp(m, e - 3 * k);
+    r := 0.75 + a * 0.25;
+    for 5 do r += (a / (r * r) - r) / 3;
+    rr := r * r;
+    cube := rr * r;
+    error := (a - cube) - (product_error(rr, r, cube) + r * product_error(r, r, rr));
+    return copysign(ldexp(r + error / (3 * rr), k), x);
+}
+
+cbrt :: (x: $T/type_is_number) => real_result(T, cbrt_kernel(~~x));
+
+/// Interpolates from a to b. Preserve exact endpoints and avoid overflow
+/// in b - a when a and b have opposite signs.
+lerp :: (t: $R/type_is_number, a: $T, b: T) -> T {
+    if t == 0 do return a;
+    if t == 1 do return b;
+    #if T == f32 || T == f64 {
+        u, x, y := cast(f64) t, cast(f64) a, cast(f64) b;
+        if (x <= 0 && y >= 0) || (x >= 0 && y <= 0) do return ~~(x * (1 - u) + y * u);
+        v := x + (y - x) * u;
+        if (u > 1) == (y > x) do return ~~max(v, y);
+        return ~~min(v, y);
+    } else {
+        return ~~(cast(f64) a * (1 - cast(f64) t) + cast(f64) b * cast(f64) t);
+    }
+}

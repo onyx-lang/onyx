@@ -1,0 +1,196 @@
+/// Fixed matrices are [rows][columns]T, indexed m[row][column].
+/// Vectors are columns, so mul(a, b) applies b first and then a.
+/// The camera looks down -Z in a right-handed coordinate system.
+/// Both projections map the near and far planes to depths -1 and +1.
+package core.math.mat
+
+use core.math {package, vec}
+use core.intrinsics.types {type_is_float, type_is_number, type_is_int}
+
+identity :: ($N: i32, $T: type_expr = f32) -> [N][N]T where type_is_number(T) {
+    result: [N][N]T = .{};
+    for i in 0 .. N do result[i][i] = 1;
+    return result;
+}
+
+transpose :: (m: [$R][$C]$T) -> [C][R]T {
+    result: [C][R]T;
+    for i in 0 .. R {
+        for j in 0 .. C do result[j][i] = m[i][j];
+    }
+    return result;
+}
+
+/// Matrix product. The inner dimensions must match at compile time.
+mul :: (a: [$R][$K]$T/type_is_number, b: [K][$C]T) -> [R][C]T {
+    result: [R][C]T = .{};
+    for i in 0 .. R {
+        for j in 0 .. C {
+            for k in 0 .. K do result[i][j] += a[i][k] * b[k][j];
+        }
+    }
+    return result;
+}
+
+mul_vec :: (m: [$R][$C]$T/type_is_number, v: [C]T) -> [R]T {
+    result: [R]T = .{};
+    for i in 0 .. R {
+        for j in 0 .. C do result[i] += m[i][j] * v[j];
+    }
+    return result;
+}
+
+/// Square matrix times a vector, preserving the vector's type.
+transform :: (m: [$N][N]$T, v: $V) -> V {
+    return vec.with_components(v, mul_vec(m, vec.components(v)));
+}
+
+// Pivot on the largest available magnitude. For a determinant only,
+// eliminate below the diagonal and skip the augmented identity matrix.
+#local
+eliminate :: (m: [$N][N]$T/type_is_float, $invert: bool) => {
+    a := m;
+    #if invert {
+        result := identity(N, T);
+    } else {
+        det: T = 1;
+    }
+    for k in 0 .. N {
+        pivot := k;
+        for i in (k + 1) .. N {
+            if math.abs(a[i][k]) > math.abs(a[pivot][k]) do pivot = i;
+        }
+        if a[pivot][k] == 0 {
+            #if invert {
+                return (? [N][N]T).{ None = .{} };
+            } else {
+                return cast(T) 0;
+            }
+        }
+        if pivot != k {
+            tmp := a[k];
+            a[k] = a[pivot];
+            a[pivot] = tmp;
+            #if invert {
+                tmp = result[k];
+                result[k] = result[pivot];
+                result[pivot] = tmp;
+            } else {
+                det = -det;
+            }
+        }
+        d := a[k][k];
+        #if invert {
+            result[k] = result[k] / d;
+        } else {
+            det *= d;
+        }
+        for j in (k + 1) .. N do a[k][j] /= d;
+        for i in 0 .. N {
+            #if invert {
+                if i == k do continue;
+            } else {
+                if i <= k do continue;
+            }
+            factor := a[i][k];
+            for j in (k + 1) .. N do a[i][j] -= factor * a[k][j];
+            #if invert do result[i] = result[i] - result[k] * factor;
+        }
+    }
+    #if invert {
+        return (? [N][N]T).{ Some = result };
+    } else {
+        return det;
+    }
+}
+
+determinant :: (m: [$N][N]$T/type_is_float) -> T do return eliminate(m, false);
+/// Returns None when a zero pivot is encountered.
+inverse :: (m: [$N][N]$T/type_is_float) -> ? [N][N]T do return eliminate(m, true);
+
+#local
+Vector3 :: interface (V: type_expr) {
+    v as V;
+    { vec.components(v) } -> [3] typeof v.x;
+}
+
+translation :: (offset: $V/Vector3) => {
+    m := identity(4, typeof offset.x);
+    for x, i in vec.components(offset) do m[i][3] = x;
+    return m;
+}
+
+scaling :: (factors: $V/Vector3) => {
+    m := identity(4, typeof factors.x);
+    for x, i in vec.components(factors) do m[i][i] = x;
+    return m;
+}
+
+/// Rotate around a nonzero 3D axis using the right-hand rule. Angle in radians.
+rotation :: (axis: $V/Vector3, angle: typeof axis.x) => {
+    u := vec.normalize(axis);
+    x, y, z := u.x, u.y, u.z;
+    s, c := math.sincos(angle);
+    t := 1 - c;
+    m := identity(4, typeof x);
+    m[0] = .[c + x*x*t, x*y*t - z*s, x*z*t + y*s, 0];
+    m[1] = .[y*x*t + z*s, c + y*y*t, y*z*t - x*s, 0];
+    m[2] = .[z*x*t - y*s, z*y*t + x*s, c + z*z*t, 0];
+    return m;
+}
+
+/// Transform world space into camera space. Up must not be parallel to the view.
+look_at :: (eye, target, up: $V/Vector3) => {
+    back := vec.normalize(vec.sub(eye, target));
+    right := vec.normalize(vec.cross(up, back));
+    vertical := vec.cross(back, right);
+    m := identity(4, typeof eye.x);
+    m[0] = .[right.x, right.y, right.z, -vec.dot(right, eye)];
+    m[1] = .[vertical.x, vertical.y, vertical.z, -vec.dot(vertical, eye)];
+    m[2] = .[back.x, back.y, back.z, -vec.dot(back, eye)];
+    return m;
+}
+
+/// Parallel projection. Near and far are distances along the camera's -Z axis.
+/// Integer bounds produce an f32 matrix for screen coordinates.
+ortho :: #match {
+    ortho_float,
+    (left, right, bottom, top, near, far: $T/type_is_int) -> [4][4]f32 {
+        return ortho_float(cast(f32) left, ~~right, ~~bottom, ~~top, ~~near, ~~far);
+    }
+}
+
+#local
+ortho_float :: (left, right, bottom, top, near, far: $T/type_is_float) -> [4][4]T {
+    w, h, d := right - left, top - bottom, far - near;
+    return .[
+        .[2/w, 0, 0, -(right + left)/w],
+        .[0, 2/h, 0, -(top + bottom)/h],
+        .[0, 0, -2/d, -(far + near)/d],
+        .[0, 0, 0, 1],
+    ];
+}
+
+/// Vertical field of view in radians, aspect = width / height, 0 < near < far.
+perspective :: (fov_y, aspect, near, far: $T/type_is_float) -> [4][4]T {
+    f := 1 / math.tan(fov_y / 2);
+    d := far - near;
+    return .[
+        .[f/aspect, 0, 0, 0],
+        .[0, f, 0, 0],
+        .[0, 0, -(far + near)/d, -2 * near * (far/d)],
+        .[0, 0, -1, 0],
+    ];
+}
+
+/// Apply a homogeneous transform to a 3D point, including the perspective divide.
+transform_point :: (m: [4][4]$T/type_is_float, p: $V) -> V {
+    v := mul_vec(m, T.[p.x, p.y, p.z, 1]);
+    return vec.with_components(p, T.[v.x / v.w, v.y / v.w, v.z / v.w]);
+}
+
+/// Apply the linear part of an affine transform, ignoring translation.
+transform_direction :: (m: [4][4]$T, v: $V) -> V {
+    u := mul_vec(m, T.[v.x, v.y, v.z, 0]);
+    return vec.with_components(v, T.[u.x, u.y, u.z]);
+}

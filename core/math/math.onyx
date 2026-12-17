@@ -1,199 +1,22 @@
+/// Scalar math for Wasm. Floating-point functions use radians and return
+/// IEEE special values on domain errors and poles. Real functions preserve
+/// f32 and f64 input precision and promote integer-only arguments to f64.
+/// Integer powers with an integer base retain the base type.
 package core.math
 
 use core
 use core.intrinsics.wasm
+use core.intrinsics.types {type_is_int}
 
-// Things that are useful in any math library:
-//  - Trigonometry
-//  - modf, fmod
-
-// Other things that can be useful:
-//  - Vector math
-//  - Matrix math
-//  - Why not tensor math??
-//  - Complex numbers
-//  - Dual numbers
-
-
-//
-// Trigonometry
-// Basic trig functions have been implemented using taylor series approximations. The
-// approximations are very accurate, but rather computationally expensive. Programs that
-// rely heavily on trig functions would greatly benefit from improvements to the
-// implementations of these functions.
-//
-
-sin :: (t: f32) -> f32 {
-    while t >=  PI do t -= TAU;
-    while t <= -PI do t += TAU;
-
-    res := 0.0f;
-
-    plus_minus := 1.0f;
-    n := 13;
-    while n > 1 {
-        res += plus_minus;
-        res *= t * t / cast(f32) (n * n - n);
-
-        plus_minus = -plus_minus;
-        n -= 2;
-    }
-
-    res += 1.0f;
-    res *= t;
-    return res;
-}
-
-cos :: (t: f32) -> f32 {
-    while t >=  PI do t -= TAU;
-    while t <= -PI do t += TAU;
-
-    res := 0.0f;
-
-    plus_minus := 1.0f;
-    n := 12;
-    while n > 1 {
-        res += plus_minus;
-        res *= t * t / cast(f32) (n * n - n);
-
-        plus_minus = -plus_minus;
-        n -= 2;
-    }
-
-    res += 1.0f;
-    return res;
-}
-
-asin :: (t: f32) -> f32 {
-    panic("asin is not implemented yet!");
-    return 0;
-}
-
-acos :: (t: f32) -> f32 {
-    panic("acos is not implemented yet!");
-    return 0;
-}
-
-atan :: (t: f32) -> f32 {
-    panic("atan is not implemented yet!");
-    return 0;
-}
-
-atan2 :: (t: f32) -> f32 {
-    panic("atan2 is not implemented yet!");
-    return 0;
-}
-
-
-
-
-//
-// Hyperbolic trigonometry.
-// The hyperbolic trigonometry functions are implemented using the naive
-// definitions. There may be fancier, faster and far more precise methods
-// of implementing these, but these definitions should suffice.
-//
-
-sinh :: (t: $T) -> T {
-    et := exp(t);
-    return (et - (1 / et)) / 2;
-}
-
-cosh :: (t: $T) -> T {
-    et := exp(t);
-    return (et + (1 / et)) / 2;
-}
-
-tanh :: (t: $T) -> T {
-    et := exp(t);
-    one_over_et := 1 / et;
-    return (et - one_over_et) / (et + one_over_et);
-}
-
-asinh :: (t: $T) -> T {
-    return ~~ ln(cast(f32) (t + sqrt(t * t + 1)));
-}
-
-acosh :: (t: $T) -> T {
-    return ~~ ln(cast(f32) (t + sqrt(t * t - 1)));
-}
-
-atanh :: (t: $T) -> T {
-    return ~~ ln(cast(f32) ((1 + t) / (1 - t))) / 2;
-}
-
-
-
-//
-// Exponentials and logarithms.
-// Exponentials with floats are implemented using a binary search using square roots, since
-// square roots are intrinsic to WASM and therefore "fast". Exponentials with integers are
-// implemented using a fast algorithm that minimizes the number of the mulitplications that
-// are needed. Logarithms are implemented using a polynomial that is accurate in the range of
-// [1, 2], and then utilizes this identity for values outside of that range,
-//
-//      ln(x) = ln(2^n * v) = n * ln(2) + ln(v),   v is in [1, 2]
-//
-
-// FIX: This definition is very wrong. It casts E to be whatever the type of the argument is,
-// which if it is an integer, will be 2! This should always return a floating point number!
-exp :: (p: $T) -> T do return pow(base = cast(T) E, p = p);
-
-pow :: #match {
-    // Fast implementation of power when raising to an integer power.
-    (base: $T, p: i32) -> T {
-        if base == 0 do return 0;
-        if p == 0    do return 1;
-
-        a: T = 1;
-        while p > 0 {
-            if p % 2 == 1 do a *= base;
-            p = p >> 1;
-            base *= base;
-        }
-
-        return a;
-    },
-
-    // Also make the implementation work for 64-bit integers.
-    (base: $T, p: i64) -> T do return pow(base, cast(i32) p);,
-
-    // Generic power implementation for integers using square roots.
-    (base: $T, p: T) -> T {
-        if p == 0 do return 1;
-        if p < 0  do return 1 / pow(base, -p);
-
-        if p >= 1 {
-            tmp := pow(p = p / 2, base = base);
-            return tmp * tmp;
-        }
-
-        low  : T = 0;
-        high : T = 1;
-
-        sqr := sqrt(base);
-        acc := sqr;
-        mid := high / 2;
-
-        while abs(mid - p) > 0.00001 {
-            sqr = sqrt(sqr);
-
-            if mid <= p {
-                low = mid;
-                acc *= sqr;
-            } else {
-                high = mid;
-                acc /= sqr;
-            }
-
-            mid = (low + high) / 2;
-        }
-
-        return acc;
-    }
-}
+#load "./float"
+#load "./exponential"
+#load "./trig"
+#load "./derived"
+#load "./vec"
+#load "./mat"
 
 power_mod :: (base: u32, exp: u32, mod: u32) -> u32 {
+    assert(mod != 0, "power_mod requires a nonzero modulus");
     t: u64 = 1;
     e: u64 = ~~exp;
     b: u64 = ~~base;
@@ -209,28 +32,7 @@ power_mod :: (base: u32, exp: u32, mod: u32) -> u32 {
     return ~~(t % m);
 }
 
-ln :: (a: f32) -> f32 {
-    // FIX: This is probably not the most numerically stable solution.
-    if a < 1 {
-        return -ln(1 / a);
-        // log2 := 63 - cast(i32) clz_i64(cast(i64) (1 / a));
-        // x    := a / cast(f32) (1 << log2);
-        // res  := -8.6731532f + (129.946172f + (-558.971892f + (843.967330f - 409.109529f * x) * x) * x) * x;
-        // return res + cast(f32) log2 * 0.69314718f; // ln(2) = 0.69314718
-    }
-
-    log2 := 63 - cast(i32) wasm.clz_i64(cast(i64) a);
-    x    := a / cast(f32) (1 << log2);
-    res  := -1.7417939f + (2.8212026f + (-1.4699568f + (0.44717955f - 0.056570851f * x) * x) * x) * x;
-    res  += cast(f32) log2 * 0.69314718; // ln(2) = 0.69314718
-    return res;
-}
-
-log :: (a: $T, base: $R) -> T {
-    if a <= 0 || base <= 0 do return 0;
-    return ~~(ln(cast(f32) a) / ln(cast(f32) base));
-}
-
+/// Floor of log2. Zero returns the unsigned representation of -1.
 ilog2 :: #match #local {}
 
 #overload
@@ -243,28 +45,6 @@ ilog2 :: (a: u64) -> u64 {
     return 63 - wasm.clz_i64(a);
 }
 
-
-fmod :: #match #local {}
-
-#overload
-fmod :: (x, y: f64) -> f64 {
-    return x - trunc(x / y) * y;
-}
-
-#overload
-fmod :: (x, y: f32) -> f32 {
-    return x - trunc(x / y) * y;
-}
-
-
-// These function are overloaded in order to use the builtin WASM intrinsics for the
-// operation first, and then default to a polymorphic function that works on any type.
-// The clunky part about these at the moment is that, if you wanted to pass 'max' to
-// a procedure, you would have to pass 'max_poly' instead, because overloaded functions
-// are not resolved when used by value, i.e. foo : (f32, f32) -> f32 = math.max; Even if
-// they would be however, the fact that these overloads are intrinsic means they cannot
-// be reference from the element section and therefore cannot be passed around or used
-// as values.
 max_fast :: #match #local { wasm.max_f32, wasm.max_f64 }
 max :: (a: $T, b: T) -> T {
     return a if a >= b else b;
@@ -288,7 +68,11 @@ sqrt_poly :: (x: $T) -> T {
 
 abs_fast :: #match #local { wasm.abs_f32, wasm.abs_f64 }
 abs :: (x: $T) -> T {
-    return x if x >= 0 else -x;
+    #if T == f32 || T == f64 {
+        return abs_fast(x);
+    } else {
+        return x if x >= 0 else -x;
+    }
 }
 
 sign :: (x: $T) -> T {
@@ -302,9 +86,6 @@ copysign_poly :: (x: $T, y: T) -> T {
     return abs(x) * sign(y);
 }
 
-
-
-
 //
 // Floating point rounding
 //
@@ -313,8 +94,6 @@ ceil    :: #match #local { wasm.ceil_f32,    wasm.ceil_f64    }
 floor   :: #match #local { wasm.floor_f32,   wasm.floor_f64   }
 trunc   :: #match #local { wasm.trunc_f32,   wasm.trunc_f64   }
 nearest :: #match #local { wasm.nearest_f32, wasm.nearest_f64 }
-
-
 
 //
 // Integer operations
@@ -326,79 +105,47 @@ popcnt       :: #match #local { wasm.popcnt_i32, wasm.popcnt_i64 }
 rotate_left  :: #match #local { wasm.rotl_i32,   wasm.rotl_i64   }
 rotate_right :: #match #local { wasm.rotr_i32,   wasm.rotr_i64   }
 
-
-
-lerp :: (t: f32, a: $T, b: T) -> T {
-    return ~~(~~a * (1 - t) + ~~b * t);
-}
-
-choose :: (n: $T, k: T) -> T {
-    assert(T == i32 || T == i64 || T == u32 || T == u64, "bad type for choose function");
-
-    ret := 1;
-    for i in (n - k + 1) .. (n + 1) {
-        ret *= i;
+/// Invalid combinations return zero. As with ordinary integer arithmetic,
+/// callers must choose a result type wide enough for the answer.
+choose :: (n: $T/type_is_int, k: T) -> T {
+    if k < 0 || k > n do return 0;
+    k = min(k, n - k);
+    ret: T = 1;
+    i: T = 0;
+    while i < k {
+        i += 1;
+        numerator := n - k + i;
+        common := gcd(numerator, i);
+        // The remaining denominator divides ret exactly.
+        ret = (ret / (i / common)) * (numerator / common);
     }
-
-    for i in 1 .. (k + 1) {
-        ret /= i;
-    }
-
     return ret;
 }
 
-gcd :: (a: $T, b: T) -> T {
-    if a < 0 do a = -a;
-    if b < 0 do b = -b;
-
-    if b == 0 do return a;
-    return gcd(b, a % b);
+#local
+magnitude :: (x: $T/type_is_int) -> u64 {
+    if x < 0 do return cast(u64) (-(x + 1)) + 1;
+    return cast(u64) x;
 }
 
-lcm :: (a: $T, b: T) -> T {
-    return (a * b) / gcd(a, b);
+#local
+gcd_unsigned :: (a, b: u64) -> u64 {
+    while b != 0 do a, b = b, a % b;
+    return a;
 }
 
-is_nan :: #match #local {}
-
-#overload
-is_nan :: (x: f32) -> bool {
-    v := x;
-    i := *cast(&u32) &v;
-    return (i & 0x7f800000) == 0x7f800000 &&
-           (i & 0x007fffff) != 0;
+/// Returns a nonnegative magnitude when it fits in T. An unrepresentable
+/// signed magnitude (e.g. gcd(i32.MIN, 0)) retains its two's complement bits.
+gcd :: (a: $T/type_is_int, b: T) -> T {
+    return ~~gcd_unsigned(magnitude(a), magnitude(b));
 }
 
-#overload
-is_nan :: (x: f64) -> bool {
-    v := x;
-    i := *cast(&u64) &v;
-    return (i & 0x7ff0000000000000) == 0x7ff0000000000000 &&
-           (i & 0x000fffffffffffff) != 0;
+lcm :: (a: $T/type_is_int, b: T) -> T {
+    if a == 0 || b == 0 do return 0;
+    x, y := magnitude(a), magnitude(b);
+    return ~~((x / gcd_unsigned(x, y)) * y);
 }
 
-
-is_inf :: #match #local {}
-
-#overload
-is_inf :: (x: f32) -> bool {
-    v := x;
-    i := *cast(&u32) &v;
-    return (i & 0x7f800000) == 0x7f800000 &&
-           (i & 0x007fffff) == 0;
-}
-
-#overload
-is_inf :: (x: f64) -> bool {
-    v := x;
-    i := *cast(&u64) &v;
-    return (i & 0x7ff0000000000000) == 0x7ff0000000000000 &&
-           (i & 0x000fffffffffffff) == 0;
-}
-
-
-
-//
 // Tests
 //
 

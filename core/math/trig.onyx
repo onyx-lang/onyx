@@ -1,0 +1,236 @@
+package core.math
+
+use core.intrinsics.types {type_is_number}
+
+#local PIO2_LO :: 4967757600021511.0 / 9007199254740992.0 / 9007199254740992.0
+
+// Payne-Hanek reduction. Little-endian base-2^24 digits of floor(2^1344 * 2/pi).
+// Only the digits near the binary point of x * 2/pi affect the result.
+#local TWO_OVER_PI :: u64.[
+    0xe61b08, 0x91615e, 0x1da9e3, 0x9af436, 0xcfbc20, 0x6babf0, 0x46fc7b, 0x560330,
+    0x8d5d08, 0x5fb11f, 0xea6bfb, 0x8a5292, 0x0739f7, 0xf17b3d, 0xc7ebe5, 0x7527ba,
+    0x5fea2d, 0x3f669e, 0xb74f46, 0x27cb09, 0x367ecf, 0x6d1f6d, 0x8b5a0a, 0xef2f11,
+    0x05980f, 0x97ffde, 0x3b1ff8, 0xbdf928, 0x845f8b, 0x39f49c, 0x398353, 0x3991d6,
+    0x5f7e41, 0x7026b4, 0x84e99c, 0x2ebb44, 0x8235f5, 0xa73ee8, 0x1cb129, 0xfe1deb,
+    0xd1921c, 0x2eea09, 0xe00649, 0x424dd2, 0x246e3a, 0xc561b7, 0xabdebb, 0xfe5163,
+    0x439041, 0x95993c, 0xc0db62, 0xf534dd, 0x2757d1, 0x1529fc, 0x6e4e44, 0xa2f983,
+]
+
+#local
+reduce_large :: (x: f64) -> (i32, f64, f64) {
+    m, e := frexp(x);
+    significand := cast(u64) (m * 9007199254740992.0);
+    a := significand & 0xffffff;
+    b := (significand >> 24) & 0xffffff;
+    c := significand >> 48;
+    point := 1344 + 53 - e;
+    top := point / 24;
+    shift := point % 24;
+
+    // Multiply a window of the fixed-point constant. Discard two guard
+    // limbs at the bottom, leaving at least 192 fractional bits.
+    digits: [12] u64;
+    carry: u64 = 0;
+    for i in 0 .. 12 {
+        j := top - 10 + i;
+        if j < 56 do carry += a * TWO_OVER_PI[j];
+        if j < 57 do carry += b * TWO_OVER_PI[j-1];
+        if j < 58 do carry += c * TWO_OVER_PI[j-2];
+        digits[i] = carry & 0xffffff;
+        carry >>= 24;
+    }
+    q := cast(i32) (((digits[11] << 24) | digits[10]) >> cast(u64) shift) & 3;
+    unit := cast(u64) 1 << cast(u64) shift;
+    digits[10] &= unit - 1;
+    up := (digits[10] << 1) >= unit;
+    if shift == 0 do up = digits[9] >= 0x800000;
+    if up {
+        q = (q + 1) & 3;
+        // Complement before conversion so angles just below a multiple
+        // of pi/2 retain all of their leading significant bits.
+        digits[10] = unit - 1 - digits[10];
+        for i in 2 .. 10 do digits[i] = 0xffffff - digits[i];
+    }
+    h := 0.0;
+    l := 0.0;
+    scale := ldexp(-1.0 if up else 1.0, -shift);
+    for i in 0 .. 9 {
+        term := cast(f64) digits[10-i] * scale;
+        t := h + term;
+        l += sum_error(h, term, t);
+        h = t;
+        scale *= (1.0 / 16777216.0);
+    }
+    r := h * HALF_PI64;
+    dr := product_error(h, HALF_PI64, r) + h * PIO2_LO + l * HALF_PI64;
+    return q, r + dr, sum_error(r, dr, r + dr);
+}
+
+// Reduce a nonnegative angle to a quadrant and a two-part angle in [-pi/4, pi/4].
+#local
+reduce_angle :: (x: f64) -> (i32, f64, f64) {
+    if x <= QUARTER_PI64 do return 0, x, 0;
+    if x >= 1048576 do return reduce_large(x);
+    n := nearest(x * 0.63661977236758134308);
+    p := n * HALF_PI64;
+    r := x - p;
+    t := n * PIO2_LO;
+    a := -product_error(n, HALF_PI64, p);
+    b := a - t;
+    db := sum_error(a, -t, b) - product_error(n, PIO2_LO, t) + n * 1.49738490485916977732e-33;
+    y := r + b;
+    return cast(i32) n & 3, y, sum_error(r, b, y) + db;
+}
+
+// Taylor polynomials on the reduced interval. Return the final addition
+// error for the tangent quotient. The first omitted powers are x^21 and x^20.
+#local
+sin_parts :: (x, dx: f64) -> (f64, f64) {
+    z := x * x;
+    p := -1.0 / 121645100408832000.0;
+    p = 1.0 / 355687428096000.0 + z * p;
+    p = -1.0 / 1307674368000.0 + z * p;
+    p = 1.0 / 6227020800.0 + z * p;
+    p = -1.0 / 39916800.0 + z * p;
+    p = 1.0 / 362880.0 + z * p;
+    p = -1.0 / 5040.0 + z * p;
+    p = 1.0 / 120.0 + z * p;
+    p = -1.0 / 6.0 + z * p;
+    t := x * z * p + dx * (1 - z * 0.5);
+    return x + t, sum_error(x, t, x + t);
+}
+
+#local
+cos_parts :: (x, dx: f64) -> (f64, f64) {
+    z := x * x;
+    p := -1.0 / 6402373705728000.0;
+    p = 1.0 / 20922789888000.0 + z * p;
+    p = -1.0 / 87178291200.0 + z * p;
+    p = 1.0 / 479001600.0 + z * p;
+    p = -1.0 / 3628800.0 + z * p;
+    p = 1.0 / 40320.0 + z * p;
+    p = -1.0 / 720.0 + z * p;
+    p = 1.0 / 24.0 + z * p;
+    t := -0.5 * z;
+    a := 1 + t;
+    b := sum_error(1, t, a) + (z * z * p - x * dx) - 0.5 * product_error(x, x, z);
+    return a + b, sum_error(a, b, a + b);
+}
+
+#local
+trig_pair :: (x: f64, $want_sin, $want_cos: bool) -> (f64, f64) {
+    if !is_finite(x) do return nan(), nan();
+    if abs(x) < 1.0e-9 do return x, 1;
+    q, r, dr := reduce_angle(abs(x));
+    swap := (q & 1) != 0;
+    s, c := 0.0, 0.0;
+    if (want_sin && !swap) || (want_cos && swap) do s = sin_parts(r, dr);
+    if (want_cos && !swap) || (want_sin && swap) do c = cos_parts(r, dr);
+    if swap do s, c = c, -s;
+    if q >= 2 do s, c = -s, -c;
+    if x < 0 do s = -s;
+    return s, c;
+}
+
+sin :: (t: $T/type_is_number) => {
+    s, _ := trig_pair(~~t, true, false);
+    return real_result(T, s);
+}
+cos :: (t: $T/type_is_number) => {
+    _, c := trig_pair(~~t, false, true);
+    return real_result(T, c);
+}
+/// Returns (sine, cosine) after a single reduction, with t in radians.
+sincos :: (t: $T/type_is_number) => {
+    s, c := trig_pair(~~t, true, true);
+    return real_result(T, s), real_result(T, c);
+}
+
+#local
+tan_kernel :: (x: f64) -> f64 {
+    if !is_finite(x) do return nan();
+    if abs(x) < 1.0e-9 do return x;
+    q, r, dr := reduce_angle(abs(x));
+    s, ds := sin_parts(r, dr);
+    c, dc := cos_parts(r, dr);
+    t := ratio(s, ds, c, dc) if (q & 1) == 0 else ratio(-c, -dc, s, ds);
+    return -t if x < 0 else t;
+}
+tan :: (t: $T/type_is_number) => real_result(T, tan_kernel(~~t));
+
+// Reduce to |r| <= 1/4 using atan(1/2), pi/4 and reciprocal
+// symmetry. dy and dx are the low parts of the absolute coordinates.
+#local
+atan2_kernel :: (y, x: f64, dy := 0.0, dx := 0.0) -> f64 {
+    if is_nan(x) || is_nan(y) do return nan();
+    if y == 0 do return copysign(PI64 if signbit(x) else 0.0, y);
+    a, b := abs(y), abs(x);
+    invert := a > b;
+    if invert {
+        a, b = b, a;
+        dy, dx = dx, dy;
+    }
+    if is_inf(b) {
+        a = 1.0 if is_inf(a) else 0.0;
+        b = 1;
+    } elseif b < 1.0e-280 || b > 1.0e280 {
+        // Keep the quotient correction away from underflow and overflow.
+        _, e := frexp(b);
+        a, b = ldexp(a, -e), ldexp(b, -e);
+    }
+    u := a / b;
+    p := u * b;
+    du := ((a - p) - product_error(u, b, p) + (dy - u * dx)) / b;
+    if u < 1.0e-100 || a < 1.0e-280 do du = 0;
+    bias, tail := 0.0, 0.0;
+    r := u;
+    if u > 0.6875 {
+        bias = QUARTER_PI64;
+        tail = PIO2_LO * 0.5;
+        r = ratio(u - 1, 0, u + 1, sum_error(u, 1, u + 1));
+    } elseif u > 0.25 {
+        bias = 8352332796509007.0 / 18014398509481984.0;
+        tail = 2.2698777452961687092e-17;
+        r = ratio(u - 0.5, 0, 1 + 0.5 * u, sum_error(1, 0.5 * u, 1 + 0.5 * u));
+    }
+    // The alternating series error after r^29 is bounded by |r|^31/31.
+    z := -r * r;
+    t := odd_tail(z, false);
+    h := bias + r;
+    l := sum_error(bias, r, h) + tail + r * z * t + du / (1 + u * u);
+    if invert {
+        v := HALF_PI64 - h;
+        l = sum_error(HALF_PI64, -h, v) + PIO2_LO - l;
+        h = v;
+    }
+    if x < 0 {
+        v := PI64 - h;
+        l = sum_error(PI64, -h, v) + 2 * PIO2_LO - l;
+        h = v;
+    }
+    return copysign(h + l, y);
+}
+
+atan :: (t: $T/type_is_number) => real_result(T, atan2_kernel(~~t, 1));
+/// Signed angle in radians. The vertical coordinate comes first.
+atan2 :: (y: $T/type_is_number, x: $R/type_is_number) => {
+    a := atan2_kernel(~~y, ~~x);
+    #if R == f64 { return a; } else { return real_result(T, a); }
+}
+
+#local
+inverse_trig :: (x: f64, cosine: bool) -> f64 {
+    if abs(x) > 1 || is_nan(x) do return nan();
+    // Factor the radicand to preserve the distance to the endpoints.
+    y := sqrt((1 - x) * (1 + x));
+    if y == 0 do return atan2_kernel(y, x) if cosine else copysign(HALF_PI64, x);
+    xx, yy := x * x, y * y;
+    residual := (1 - (xx + yy)) - sum_error(xx, yy, xx + yy);
+    dy := (residual - product_error(x, x, xx) - product_error(y, y, yy)) / (2 * y);
+    if cosine do return atan2_kernel(y, x, dy, 0.0);
+    return atan2_kernel(x, y, 0.0, dy);
+}
+asin :: (t: $T/type_is_number) => real_result(T, inverse_trig(~~t, false));
+acos :: (t: $T/type_is_number) => real_result(T, inverse_trig(~~t, true));
+degrees :: (x: $T/type_is_number) => real_result(T, cast(f64) x * (180.0 / PI64));
+radians :: (x: $T/type_is_number) => real_result(T, cast(f64) x * (PI64 / 180.0));

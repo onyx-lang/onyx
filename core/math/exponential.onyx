@@ -1,0 +1,265 @@
+package core.math
+
+use core.intrinsics.types {type_is_int, type_is_number}
+
+#package {
+    // The tails are the residuals after rounding the leading constants to f64.
+    LN2_LO :: 2.3190468138462995584e-17
+    LN10_LO :: -2.1707562233822493508e-16
+
+    // Error-free transformations for finite, moderate-sized operands. Keep
+    // the evaluation order here. Wasm multiply and add round independently.
+    sum_error :: (a, b, sum: f64) -> f64 {
+        v := sum - a;
+        return (a - (sum - v)) + (b - v);
+    }
+
+    product_error :: (a, b, product: f64) -> f64 {
+        ca := 134217729.0 * a;
+        cb := 134217729.0 * b;
+        ah := ca - (ca - a);
+        bh := cb - (cb - b);
+        al := a - ah;
+        bl := b - bh;
+        return ((ah * bh - product) + ah * bl + al * bh) + al * bl;
+    }
+
+    // Divide two high/low pairs, correcting the rounded quotient once.
+    ratio :: (a, da, b, db: f64) -> f64 {
+        q := a / b;
+        if !is_finite(q) || abs(q) > 1.0e299 do return q;
+        p := q * b;
+        return q + (((a - p) - product_error(q, b, p)) + (da - q * db)) / b;
+    }
+
+    // exp(r) - 1 = r + r^2 * (1/2! + r/3! + ...), |r| <= ln(2)/2.
+    // The first omitted term is smaller than 3e-21 on this interval.
+    exp_tail :: (r: f64) -> f64 {
+        p := 1.0 / 1307674368000.0;
+        p = 1.0 / 87178291200.0 + r * p;
+        p = 1.0 / 6227020800.0 + r * p;
+        p = 1.0 / 479001600.0 + r * p;
+        p = 1.0 / 39916800.0 + r * p;
+        p = 1.0 / 3628800.0 + r * p;
+        p = 1.0 / 362880.0 + r * p;
+        p = 1.0 / 40320.0 + r * p;
+        p = 1.0 / 5040.0 + r * p;
+        p = 1.0 / 720.0 + r * p;
+        p = 1.0 / 120.0 + r * p;
+        p = 1.0 / 24.0 + r * p;
+        p = 1.0 / 6.0 + r * p;
+        return r * r * (0.5 + r * p);
+    }
+
+    exp_kernel :: (x, low: f64, minus_one := false) -> f64 {
+        if is_nan(x) do return x;
+        if x > 710 do return inf();
+        if x < -746 do return -1.0 if minus_one else 0.0;
+        if x == 0 && low == 0 do return x if minus_one else 1.0;
+
+        k := nearest(x / LN_2_64);
+        p := k * LN_2_64;
+        r := x - p;
+        tail := low - product_error(k, LN_2_64, p) - k * LN2_LO;
+        t := r + tail;
+        a := exp_tail(t) + sum_error(r, tail, t);
+        n := cast(i32) k;
+        if minus_one {
+            if n == 0 do return t + a;
+            if n == 1 do return 2 * ((0.5 + t) + a);
+            if n == -1 do return 0.5 * ((t - 1) + a);
+        }
+        s := 1 + t;
+        value := ldexp(s + (sum_error(1, t, s) + a), n);
+        return value - 1 if minus_one else value;
+    }
+
+    // Shared by atan (z = -r^2) and ln (z = s^2). Keep the
+    // reciprocals constant so Wasm needs no divisions in the polynomial.
+    odd_tail :: (z: f64, $extended: bool) -> f64 {
+        q := 1.0 / 29.0;
+        q = 1.0 / 27.0 + z * q;
+        q = 1.0 / 25.0 + z * q;
+        q = 1.0 / 23.0 + z * q;
+        q = 1.0 / 21.0 + z * q;
+        q = 1.0 / 19.0 + z * q;
+        q = 1.0 / 17.0 + z * q;
+        q = 1.0 / 15.0 + z * q;
+        q = 1.0 / 13.0 + z * q;
+        q = 1.0 / 11.0 + z * q;
+        #if !extended {
+            q = 1.0 / 9.0 + z * q;
+            q = 1.0 / 7.0 + z * q;
+            q = 1.0 / 5.0 + z * q;
+            q = 1.0 / 3.0 + z * q;
+        }
+        return q;
+    }
+
+    // ln(m) = 2 atanh((m-1)/(m+1)). Reducing around one keeps
+    // |s| <= 0.172. Keep a low part for pow and changes of base.
+    log_parts :: (x: f64, $extended: bool) -> (f64, f64) {
+        m, n := frexp(x);
+        if m < 0.7071067811865475244 {
+            m *= 2;
+            n -= 1;
+        }
+        a := m - 1;
+        b := m + 1;
+        s := a / b;
+        p := s * b;
+        ds := ((a - p) - product_error(s, b, p) - s * sum_error(m, 1.0, b)) / b;
+        z := s * s;
+        q := odd_tail(z, extended);
+        y := 2 * s;
+        dy: f64;
+        #if extended {
+            // pow amplifies error in ln(x) by its exponent. Compensate
+            // the first five terms, including rounding in the coefficients.
+            dz := product_error(s, s, z) + 2 * s * ds;
+            dq := 0.0;
+            for i in 0 .. 5 {
+                d := cast(f64) (9 - 2*i);
+                c := 1.0 / d;
+                v := z * q;
+                dv := product_error(z, q, v) + dz * q + z * dq;
+                u := c + v;
+                dq = sum_error(c, v, u) + dv - product_error(c, d, 1.0) / d;
+                q = u;
+            }
+            y = 2 * s * q;
+            dy = product_error(2 * s, q, y) + 2 * (s * dq + ds * q);
+        } else {
+            dy = 2 * (ds + (s * z) * q);
+        }
+        k := cast(f64) n;
+        w := k * LN_2_64;
+        hi := w + y;
+        lo := sum_error(w, y, hi) + dy + product_error(k, LN_2_64, w) + k * LN2_LO;
+        return hi + lo, sum_error(hi, lo, hi + lo);
+    }
+
+    log_kernel :: (x: f64, base := 0) -> f64 {
+        if x == 0 do return -inf();
+        if x < 0 do return nan();
+        if !is_finite(x) do return x;
+        h, l := log_parts(x, false);
+        if base == 2 do return ratio(h, l, LN_2_64, LN2_LO);
+        if base == 10 do return ratio(h, l, LN_10_64, LN10_LO);
+        return h;
+    }
+
+    log1p_kernel :: (x: f64) -> f64 {
+        if abs(x) < 1.0e-16 do return x;
+        u := 1 + x;
+        if u <= 0 || !is_finite(u) do return log_kernel(u);
+        h, l := log_parts(u, false);
+        return h + (l + sum_error(1, x, u) / u);
+    }
+}
+
+exp :: (p: $T/type_is_number) => real_result(T, exp_kernel(~~p, 0));
+expm1 :: (x: $T/type_is_number) => real_result(T, exp_kernel(~~x, 0, true));
+exp2 :: (x: $T/type_is_number) => {
+    a := cast(f64) x;
+    if is_nan(a) do return real_result(T, a);
+    if abs(a) > 1100 do return real_result(T, 0.0 if a < 0 else inf());
+    n := nearest(a);
+    r := (a - n) * LN_2_64;
+    return real_result(T, ldexp(1.0 + (r + exp_tail(r)), ~~n));
+}
+
+ln :: (a: $T/type_is_number) => real_result(T, log_kernel(~~a));
+log2 :: (x: $T/type_is_number) => real_result(T, log_kernel(~~x, 2));
+log10 :: (x: $T/type_is_number) => real_result(T, log_kernel(~~x, 10));
+log1p :: (x: $T/type_is_number) => real_result(T, log1p_kernel(~~x));
+
+/// Natural logarithm with one argument. The optional base must be
+/// finite, positive and different from one.
+log :: #match {
+    ln,
+    (a: $T/type_is_number, base: $R/type_is_number) => {
+        x := cast(f64) a;
+        b := cast(f64) base;
+        result: f64;
+        if b <= 0 || b == 1 || !is_finite(b) {
+            result = nan();
+        } elseif b == 2 || b == 10 {
+            result = log_kernel(x, ~~b);
+        } elseif x <= 0 || !is_finite(x) {
+            result = log_kernel(x) / log_kernel(b);
+        } else {
+            y, dy := log_parts(x, false);
+            z, dz := log_parts(b, false);
+            result = ratio(y, dy, z, dz);
+        }
+        #if R == f64 { return result; } else { return real_result(T, result); }
+    }
+}
+
+#local
+real_power :: (x, y: f64, odd_integer := false, y_low := 0.0) -> f64 {
+    if y == 0 || x == 1 do return 1;
+    if is_nan(x) || is_nan(y) do return nan();
+    a := abs(x);
+    if is_inf(y) {
+        if a == 1 do return 1;
+        return inf() if (a > 1) == (y > 0) else 0.0;
+    }
+    negative := signbit(x) && (odd_integer || (abs(y) < 9007199254740992.0 && y != 2 * trunc(y / 2) && y == trunc(y)));
+    if a == 0 || is_inf(a) {
+        v := a if y > 0 else 1 / a;
+        return -v if negative else v;
+    }
+    if x < 0 && y != trunc(y) do return nan();
+    if y == 1 do return x;
+    if y == 2 do return x * x;
+    if y == -1 do return 1 / x;
+    if y == 0.5 do return sqrt(a);
+    if a == 1 do return -1.0 if negative else 1.0;
+    v: f64;
+    if abs(y) > 1.0e20 {
+        v = inf() if (a > 1) == (y > 0) else 0.0;
+    } else {
+        h, l := log_parts(a, true);
+        p := h * y;
+        v = exp_kernel(p, product_error(h, y, p) + l * y + h * y_low);
+    }
+    return -v if negative else v;
+}
+
+/// Zero exponents return one. Integer results require a nonnegative
+/// exponent. Floating results support negative and fractional exponents.
+pow :: #match {
+    (base: $T, p: $P/type_is_int) -> T {
+        n := cast(u64) p;
+        #if T == f32 || T == f64 {
+            // Keep the low bits of wide exponents (including parity).
+            y := cast(f64) p;
+            low := 0.0;
+            #if sizeof P == 8 {
+                if abs(y) >= 9007199254740992.0 {
+                    u := cast(u64) 0 - n if p < 0 else n;
+                    hi := cast(f64) (u >> 32) * 4294967296.0;
+                    lo := cast(f64) (u & 0xffffffff);
+                    low = sum_error(hi, lo, abs(y));
+                    if p < 0 do low = -low;
+                }
+            }
+            return ~~real_power(~~base, y, (n & 1) != 0, low);
+        } else {
+            assert(p >= 0, "negative exponent for integer power");
+            a: T = 1;
+            while n != 0 {
+                if (n & 1) != 0 do a *= base;
+                n >>= 1;
+                if n != 0 do base *= base;
+            }
+            return a;
+        }
+    },
+    (base: $T/type_is_number, p: $P/type_is_number) => {
+        result := real_power(~~base, ~~p);
+        #if P == f64 { return result; } else { return real_result(T, result); }
+    }
+}

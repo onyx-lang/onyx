@@ -126,10 +126,10 @@ static const void *OVMI_DISPATCH_NAME[] = {
     IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(cvt_f32_s_i32) OVMI_SEP D(cvt_f32_s_i64) OVMI_SEP IL OVMI_SEP D(cvt_f32_s_f64) OVMI_SEP IL OVMI_SEP
     IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(cvt_f64_i32) OVMI_SEP D(cvt_f64_i64) OVMI_SEP D(cvt_f64_f32) OVMI_SEP IL OVMI_SEP IL OVMI_SEP
     IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(cvt_f64_s_i32) OVMI_SEP D(cvt_f64_s_i64) OVMI_SEP D(cvt_f64_s_f32) OVMI_SEP IL OVMI_SEP IL OVMI_SEP
-    IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(transmute_i32_f32) OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP
-    IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(transmute_i64_f64) OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP
-    IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(transmute_f32_i32) OVMI_SEP IL OVMI_SEP IL OVMI_SEP
-    IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(transmute_f64_i64) OVMI_SEP IL OVMI_SEP
+    IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(transmute_i32_f32) OVMI_SEP IL OVMI_SEP IL OVMI_SEP
+    IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(transmute_i64_f64) OVMI_SEP IL OVMI_SEP
+    IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(transmute_f32_i32) OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP
+    IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP D(transmute_f64_i64) OVMI_SEP IL OVMI_SEP IL OVMI_SEP IL OVMI_SEP
     IROW_INT(cmpxchg)
     IROW_SAME(illegal)
     IROW_UNTYPED(mem_size)
@@ -248,7 +248,7 @@ OVMI_INSTR_EXEC(rotr_i64) { OVM_OP(rotr64, u64); NEXT_OP; }
 
 OVM_OP_FLOAT_EXEC(min, bh_min)
 OVM_OP_FLOAT_EXEC(max, bh_max)
-OVM_OP_FLOAT_EXEC(copysign, __ovm_copysign)
+OVM_OP_FLOAT_EXEC(copysign, copysign)
 
 #undef OVM_OP
 
@@ -263,12 +263,12 @@ OVMI_INSTR_EXEC(ctz_i64) { OVM_OP(__ovm_ctzll, u64); NEXT_OP; }
 OVMI_INSTR_EXEC(popcount_i32) { OVM_OP(__ovm_popcount, u32);   NEXT_OP; }
 OVMI_INSTR_EXEC(popcount_i64) { OVM_OP(__ovm_popcountll, u64); NEXT_OP; }
 
-OVM_OP_FLOAT_EXEC(abs,     __ovm_abs)
+OVM_OP_FLOAT_EXEC(abs,     fabs)
 OVM_OP_FLOAT_EXEC(neg,     -)
-OVM_OP_FLOAT_EXEC(ceil,    __ovm_ceil)
-OVM_OP_FLOAT_EXEC(floor,   __ovm_floor)
-OVM_OP_FLOAT_EXEC(trunc,   __ovm_trunc)
-OVM_OP_FLOAT_EXEC(nearest, __ovm_nearest)
+OVM_OP_FLOAT_EXEC(ceil,    ceil)
+OVM_OP_FLOAT_EXEC(floor,   floor)
+OVM_OP_FLOAT_EXEC(trunc,   trunc)
+OVM_OP_FLOAT_EXEC(nearest, nearbyint)
 OVM_OP_FLOAT_EXEC(sqrt,    sqrt)
 
 #undef OVM_OP
@@ -655,18 +655,11 @@ OVM_CVT(f64_s, f32, f64, f32, f32);
 
 #undef OVM_CVT
 
-#define OVM_CVT(n1, n2, stype, dtype, ctype) \
-    OVMI_INSTR_EXEC(transmute_##n1##_##n2) { \
-        VAL(instr->r).dtype = *(ctype *) &VAL(instr->a).stype; \
-        NEXT_OP; \
-    }
-
-OVM_CVT(i32, f32, u32, f32, f32);
-OVM_CVT(i64, f64, u64, f64, f64);
-OVM_CVT(f32, i32, f32, u32, u32);
-OVM_CVT(f64, i64, f64, u64, u64);
-
-#undef OVM_CVT
+// Reinterpretation copies the bits, including signed zero and NaN payloads.
+OVMI_INSTR_EXEC(transmute_i32_f32) { VAL(instr->r).u32 = VAL(instr->a).u32; NEXT_OP; }
+OVMI_INSTR_EXEC(transmute_i64_f64) { VAL(instr->r).u64 = VAL(instr->a).u64; NEXT_OP; }
+OVMI_INSTR_EXEC(transmute_f32_i32) { VAL(instr->r).u32 = VAL(instr->a).u32; NEXT_OP; }
+OVMI_INSTR_EXEC(transmute_f64_i64) { VAL(instr->r).u64 = VAL(instr->a).u64; NEXT_OP; }
 
 
 //

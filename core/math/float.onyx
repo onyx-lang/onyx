@@ -1,0 +1,143 @@
+package core.math
+
+use core.intrinsics.wasm
+use core.intrinsics.types {type_is_float}
+
+#package {
+    bits64 :: (x: f64) -> u64 do return ~~wasm.reinterpret_f64(x);
+    from64 :: (u: u64) -> f64 do return wasm.reinterpret_i64(~~u);
+    bits32 :: (x: f32) -> u32 do return ~~wasm.reinterpret_f32(x);
+    from32 :: (u: u32) -> f32 do return wasm.reinterpret_i32(~~u);
+
+    // Transcendentals widen once on entry and narrow once on return.
+    real_result :: ($T: type_expr, value: f64) => {
+        #if T == f32 { return cast(f32) value; } else { return value; }
+    }
+}
+
+/// Positive infinity. Use -inf(T) for negative infinity.
+inf :: ($T: type_expr = f64) -> T where type_is_float(T) {
+    #if T == f32 { return from32(0x7f800000); } else { return from64(0x7ff0000000000000); }
+}
+
+/// Quiet NaN.
+nan :: ($T: type_expr = f64) -> T where type_is_float(T) {
+    #if T == f32 { return from32(0x7fc00000); } else { return from64(0x7ff8000000000000); }
+}
+
+is_nan :: (x: $T/type_is_float) -> bool do return x != x;
+is_inf :: (x: $T/type_is_float) -> bool do return abs(x) == inf(T);
+is_finite :: (x: $T/type_is_float) -> bool do return abs(x) < inf(T);
+is_normal :: (x: $T/type_is_float) -> bool do return abs(x) >= T.MIN_NORMAL && is_finite(x);
+is_subnormal :: (x: $T/type_is_float) -> bool do return x != 0 && abs(x) < T.MIN_NORMAL;
+signbit :: (x: $T/type_is_float) -> bool do return copysign(cast(T) 1, x) < 0;
+
+fmin :: (x, y: $T/type_is_float) -> T {
+    if is_nan(x) do return y;
+    if is_nan(y) do return x;
+    if x == y && signbit(x) do return x;
+    return x if x < y else y;
+}
+
+fmax :: (x, y: $T/type_is_float) -> T {
+    if is_nan(x) do return y;
+    if is_nan(y) do return x;
+    if x == y && signbit(y) do return x;
+    return x if x > y else y;
+}
+
+nextafter :: (x, y: $T/type_is_float) -> T {
+    if is_nan(x) || is_nan(y) do return x + y;
+    if x == y do return y;
+    if x == 0 do return copysign(T.MIN_SUBNORMAL, y);
+    increase := (y > x) == (x > 0);
+    #if T == f32 {
+        b := bits32(x);
+        return from32(b + 1 if increase else b - 1);
+    } else {
+        b := bits64(x);
+        return from64(b + 1 if increase else b - 1);
+    }
+}
+
+next_up   :: (x: $T/type_is_float) -> T do return nextafter(x, inf(T));
+next_down :: (x: $T/type_is_float) -> T do return nextafter(x, -inf(T));
+
+/// Round halfway cases away from zero. nearest uses ties to even.
+round :: (x: $T/type_is_float) -> T {
+    i := trunc(x);
+    if abs(x - i) >= 0.5 do return i + copysign(cast(T) 1, x);
+    return i;
+}
+
+/// Returns the fractional part followed by the integral part.
+modf :: (x: $T/type_is_float) -> (T, T) {
+    i := trunc(x);
+    if x == i do return copysign(cast(T) 0, x), i;
+    return x - i, i;
+}
+
+/// x = fraction * 2^exponent, with 0.5 <= |fraction| < 1 for finite nonzero x.
+frexp :: (x: $T/type_is_float) -> (T, i32) {
+    if x == 0 || !is_finite(x) do return x, 0;
+    v := cast(f64) x;
+    adjust := 0;
+    if abs(v) < f64.MIN_NORMAL {
+        v *= 18014398509481984.0;
+        adjust = -54;
+    }
+    b := bits64(v);
+    e := cast(i32) ((b >> 52) & 2047);
+    return cast(T) from64((b & 0x800fffffffffffff) | 0x3fe0000000000000), e - 1022 + adjust;
+}
+
+/// Exact scaling except for the final rounding at the subnormal boundary.
+ldexp :: (x: $T/type_is_float, n: i32) -> T {
+    if x == 0 || !is_finite(x) do return x;
+    // Every f32 result near underflow is still normal in f64.
+    v := cast(f64) x;
+    if n > 2098 do return copysign(inf(T), x);
+    if n < -2098 do return copysign(cast(T) 0, x);
+    while n > 1023 {
+        v *= from64(0x7fe0000000000000);
+        n -= 1023;
+    }
+    while n < -1022 {
+        // Leave at least 53 bits of downscaling for the last multiply.
+        v *= from64(0x0360000000000000);
+        n += 969;
+    }
+    return cast(T) (v * from64(cast(u64) (n + 1023) << 52));
+}
+scalbn :: ldexp
+
+// Binary long division. Retain only the low quotient bit for ties to even.
+// Each subtraction is exact since the operands differ by at most a factor of two.
+#local
+residue :: (x, y: f64, closest: bool) -> f64 {
+    if y == 0 || !is_finite(x) || is_nan(y) do return nan();
+    if x == 0 || is_inf(y) do return x;
+    a := abs(x);
+    b := abs(y);
+    odd := false;
+    if a >= b {
+        r, e := frexp(a);
+        d, k := frexp(b);
+        while e > k {
+            if r >= d do r -= d;
+            r *= 2;
+            e -= 1;
+            if r == 0 do return copysign(0.0, x);
+        }
+        odd = r >= d;
+        if odd do r -= d;
+        a = ldexp(r, k);
+    }
+    if closest && (a > b - a || (odd && a == b - a)) do a -= b;
+    return -a if signbit(x) else a;
+}
+
+/// Remainder with quotient truncated toward zero.
+fmod :: (x, y: $T/type_is_float) -> T do return ~~residue(~~x, ~~y, false);
+/// Remainder with quotient rounded to nearest, ties to even.
+remainder :: (x, y: $T/type_is_float) -> T do return ~~residue(~~x, ~~y, true);

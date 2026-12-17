@@ -1,0 +1,93 @@
+use core {*}
+use core.math {mat, vec}
+
+// No common layout, constructors, indexing or operator overloads required.
+Point :: struct { tag: i32; y, z, x: f32; }
+Point2 :: struct { x, y: f64; }
+Quad :: struct { w, x, y, z: i32; }
+
+near :: (a, b: $T) -> bool do return math.abs(a - b) < 0.00001;
+
+vectors :: () {
+    p := Point.{ tag=7, x=3, y=4, z=0 };
+    q := Point.{ tag=9, x=0, y=1, z=0 };
+    a := vec.add(p, q);
+    assert(a.tag == 7 && a.x == 3 && a.y == 5 && p.y == 4, "preserve metadata and inputs");
+    assert(vec.sub(a, q).y == 4 && vec.scale(p, 3).x == 9, "vector arithmetic");
+    assert(vec.dot(p, q) == 4 && vec.length_squared(p) == 25, "inner product");
+    assert(vec.length(p) == 5 && vec.distance(p, a) == 1, "length and distance");
+    n := vec.normalize(p);
+    assert(n.tag == 7 && near(n.x, 0.6) && near(n.y, 0.8), "normalize");
+    assert(vec.reflect(p, q).y == -4 && vec.lerp(0.25, p, q).y == 3.25, "reflect and interpolate");
+    assert(vec.cross(p, q).z == 3, "right-handed cross");
+    assert(vec.length(Point2.{3, 4}) == 5, "2D struct");
+    assert(vec.dot(Quad.{4, 1, 2, 3}, Quad.{1, 1, 1, 1}) == 10, "4D struct");
+    assert(vec.length(i32.[3, 4]) == 5, "integer vector length");
+    assert(vec.distance(u32.[1, 1], u32.[4, 5]) == 5, "unsigned distance");
+    assert(vec.distance(i32.[i32.MIN, 0], i32.[i32.MAX, 0]) == 4294967295.0, "wide difference");
+    assert(vec.distance(u64.[u64.MAX, 0], u64.[u64.MAX - 1, 0]) == 1, "nearby integers");
+    assert(vec.cross(i32.[1, 0, 0], i32.[0, 1, 0]).z == 1, "3D array");
+    assert(vec.dot(f64.[1, 2, 3, 4], f64.[0, 0, 0, 2]) == 8, "4D array");
+    assert(vec.length(vec.normalize(f32.[0, 0])) == 0, "zero normalization");
+    for magnitude in f64.[f64.MAX, f64.MIN_SUBNORMAL] {
+        unit := vec.normalize(f64.[magnitude, -magnitude]);
+        assert(near(vec.length(unit), 1) && unit.y < 0, "scaled normalization");
+    }
+}
+
+matrices :: () {
+    a: [2][3]i32 = .[.[1, 2, 3], .[4, 5, 6]];
+    b := mat.transpose(a);
+    c := mat.mul(a, b);
+    assert(c[0][0] == 14 && c[0][1] == 32 && c[1][1] == 77, "rectangular product");
+    assert(mat.mul_vec(a, i32.[2, 1, 0]).y == 13, "rectangular matrix times vector");
+    m: [2][2]f64 = .[.[0, 2], .[3, 4]];
+    v := mat.transform(m, Point2.{1, 2});
+    assert(v.x == 4 && v.y == 11, "custom vector transform");
+    assert(mat.determinant(m) == -6, "row swap sign");
+    inv := mat.inverse(m);
+    assert(inv.tag == .Some, "invertible matrix");
+    id := mat.mul(m, inv->unwrap());
+    assert(near(id[0][0], 1) && near(id[1][1], 1) && near(id[0][1], 0) && near(id[1][0], 0), "pivoted inverse");
+    assert(m[0][0] == 0 && m[1][1] == 4, "matrix input unchanged");
+    m[1] = .[0, 4];
+    assert(mat.inverse(m).tag == .None && mat.determinant(m) == 0, "singular matrix");
+}
+
+transforms :: () {
+    p := Point.{ x=1, y=0, z=0, tag=42 };
+    move := mat.translation(Point.{ x=3, y=4, z=5 });
+    turn := mat.rotation(f32.[0, 0, 2], math.HALF_PI);
+    stretch := mat.scaling(f32.[2, 3, 4]);
+    model := mat.mul(move, mat.mul(turn, stretch));
+    world := mat.transform_point(model, p);
+    assert(near(world.x, 3) && near(world.y, 6) && near(world.z, 5) && world.tag == 42, "transform order");
+    d := mat.transform_direction(model, p);
+    assert(near(d.x, 0) && near(d.y, 2) && near(d.z, 0), "translation ignored");
+    back := mat.transform_point(mat.inverse(model)->unwrap(), world);
+    assert(near(back.x, 1) && near(back.y, 0) && near(back.z, 0), "inverse transform");
+    eye := f32.[5, 0, 0];
+    view := mat.look_at(eye, f32.[0, 0, 0], f32.[0, 1, 0]);
+    assert(vec.length(mat.transform_point(view, eye)) == 0, "camera origin");
+    assert(mat.transform_point(view, f32.[0, 0, 0]).z == -5, "camera direction");
+    proj := mat.perspective(math.HALF_PI, 2, 1, 10);
+    clip := mat.transform(proj, f32.[2, 1, -1, 1]);
+    assert(near(clip.x, 1) && near(clip.y, 1) && near(clip.z, -1) && clip.w == 1, "near clip corner");
+    far := mat.transform_point(proj, f32.[-20, -10, -10]);
+    assert(near(far.x, -1) && near(far.y, -1) && near(far.z, 1), "perspective divide");
+    screen := mat.ortho(0, 1280, 720, 0, -1, 1);
+    center := mat.transform_point(screen, f32.[640, 360, 0]);
+    assert(near(center.x, 0) && near(center.y, 0), "integer screen bounds");
+    ortho := mat.ortho(-2.0f, 6, -1, 3, 1, 9);
+    lo := mat.transform_point(ortho, f32.[-2, -1, -1]);
+    hi := mat.transform_point(ortho, f32.[6, 3, -9]);
+    assert(lo.x == -1 && lo.y == -1 && lo.z == -1, "ortho near");
+    assert(hi.x == 1 && hi.y == 1 && hi.z == 1, "ortho far");
+}
+
+main :: () {
+    vectors();
+    matrices();
+    transforms();
+    println("ok");
+}

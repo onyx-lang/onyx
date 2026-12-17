@@ -131,32 +131,6 @@ ovm_jit_fn_t ovm_jit_calli_fast(ovm_state_t *state, i32 func_slot, i32 result_vn
     return ovm_jit_call_fast(state, state->__frame_values[func_slot].i32, result_vn);
 }
 
-static inline double jit_abs(double f) { return f >= 0 ? f : -f; }
-
-static inline double jit_floor(double f) {
-    if (f < 0) return (double) (((long long) f) - 1);
-    return (double) (long long) f;
-}
-
-static inline double jit_ceil(double f) {
-    if (f - (long long) f == 0) return (double) (long long) f;
-    return jit_floor(f) + 1;
-}
-
-static inline double jit_trunc(double f) { return (double) (long long) f; }
-
-static inline double jit_nearest(double f) {
-    if (f > 0 && f <= 0.5) return +0;
-    if (f >= -0.5 && f < 0) return -0;
-    if (f - jit_floor(f) < 0.5) return jit_floor(f);
-    return jit_ceil(f);
-}
-
-static inline double jit_copysign(double a, double b) {
-    if ((a > 0 && b > 0) || (a < 0 && b < 0)) return a;
-    return -a;
-}
-
 void ovm_jit_slow_idx(ovm_state_t *state, i32 idx) {
     if (!state || !state->program) return;
     if (idx < 0 || idx >= bh_arr_length(state->program->code)) return;
@@ -291,28 +265,28 @@ void ovm_jit_slow(ovm_state_t *state, ovm_instr_t *instr) {
         }
 
         case OVMI_ABS:
-            if (ty == OVM_TYPE_F32) V(instr->r).f32 = (f32) jit_abs(V(instr->a).f32);
-            else if (ty == OVM_TYPE_F64) V(instr->r).f64 = jit_abs(V(instr->a).f64);
+            if (ty == OVM_TYPE_F32) V(instr->r).f32 = (f32) fabs(V(instr->a).f32);
+            else if (ty == OVM_TYPE_F64) V(instr->r).f64 = fabs(V(instr->a).f64);
             break;
         case OVMI_NEG:
             if (ty == OVM_TYPE_F32) V(instr->r).f32 = -V(instr->a).f32;
             else if (ty == OVM_TYPE_F64) V(instr->r).f64 = -V(instr->a).f64;
             break;
         case OVMI_CEIL:
-            if (ty == OVM_TYPE_F32) V(instr->r).f32 = (f32) jit_ceil(V(instr->a).f32);
-            else if (ty == OVM_TYPE_F64) V(instr->r).f64 = jit_ceil(V(instr->a).f64);
+            if (ty == OVM_TYPE_F32) V(instr->r).f32 = (f32) ceil(V(instr->a).f32);
+            else if (ty == OVM_TYPE_F64) V(instr->r).f64 = ceil(V(instr->a).f64);
             break;
         case OVMI_FLOOR:
-            if (ty == OVM_TYPE_F32) V(instr->r).f32 = (f32) jit_floor(V(instr->a).f32);
-            else if (ty == OVM_TYPE_F64) V(instr->r).f64 = jit_floor(V(instr->a).f64);
+            if (ty == OVM_TYPE_F32) V(instr->r).f32 = (f32) floor(V(instr->a).f32);
+            else if (ty == OVM_TYPE_F64) V(instr->r).f64 = floor(V(instr->a).f64);
             break;
         case OVMI_TRUNC:
-            if (ty == OVM_TYPE_F32) V(instr->r).f32 = (f32) jit_trunc(V(instr->a).f32);
-            else if (ty == OVM_TYPE_F64) V(instr->r).f64 = jit_trunc(V(instr->a).f64);
+            if (ty == OVM_TYPE_F32) V(instr->r).f32 = (f32) trunc(V(instr->a).f32);
+            else if (ty == OVM_TYPE_F64) V(instr->r).f64 = trunc(V(instr->a).f64);
             break;
         case OVMI_NEAREST:
-            if (ty == OVM_TYPE_F32) V(instr->r).f32 = (f32) jit_nearest(V(instr->a).f32);
-            else if (ty == OVM_TYPE_F64) V(instr->r).f64 = jit_nearest(V(instr->a).f64);
+            if (ty == OVM_TYPE_F32) V(instr->r).f32 = (f32) nearbyint(V(instr->a).f32);
+            else if (ty == OVM_TYPE_F64) V(instr->r).f64 = nearbyint(V(instr->a).f64);
             break;
         case OVMI_SQRT:
             if (ty == OVM_TYPE_F32) V(instr->r).f32 = sqrtf(V(instr->a).f32);
@@ -327,8 +301,8 @@ void ovm_jit_slow(ovm_state_t *state, ovm_instr_t *instr) {
             else if (ty == OVM_TYPE_F64) V(instr->r).f64 = V(instr->a).f64 > V(instr->b).f64 ? V(instr->a).f64 : V(instr->b).f64;
             break;
         case OVMI_COPYSIGN:
-            if (ty == OVM_TYPE_F32) V(instr->r).f32 = (f32) jit_copysign(V(instr->a).f32, V(instr->b).f32);
-            else if (ty == OVM_TYPE_F64) V(instr->r).f64 = jit_copysign(V(instr->a).f64, V(instr->b).f64);
+            if (ty == OVM_TYPE_F32) V(instr->r).f32 = (f32) copysign(V(instr->a).f32, V(instr->b).f32);
+            else if (ty == OVM_TYPE_F64) V(instr->r).f64 = copysign(V(instr->a).f64, V(instr->b).f64);
             break;
 
         case OVMI_CVT_F32:

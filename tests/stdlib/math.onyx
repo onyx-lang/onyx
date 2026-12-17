@@ -1,0 +1,100 @@
+#load "./math_vectors.src"
+
+use core {*}
+use core.intrinsics.wasm
+
+float32 :: (b: u32) -> f32 do return wasm.reinterpret_i32(~~b);
+float64 :: (b: u64) -> f64 do return wasm.reinterpret_i64(~~b);
+
+check32 :: (name: str, x, y: u32, actual: f32, expected, tolerance: u32) {
+    if math.is_nan(float32(expected)) && math.is_nan(actual) do return;
+    bits := cast(u32) wasm.reinterpret_f32(actual);
+    if bits == expected do return;
+    distance := math.max(bits, expected) - math.min(bits, expected);
+    if distance <= tolerance && actual != 0 && float32(expected) != 0 &&
+       math.is_finite(actual) && math.is_finite(float32(expected)) do return;
+    printf("f32 {}({}, {}) expected {} got {} ({} ULP)\n", name, x, y, expected, bits, distance);
+}
+
+check64 :: (name: str, x, y: u64, actual: f64, expected, tolerance: u64) {
+    if math.is_nan(float64(expected)) && math.is_nan(actual) do return;
+    bits := cast(u64) wasm.reinterpret_f64(actual);
+    if bits == expected do return;
+    distance := math.max(bits, expected) - math.min(bits, expected);
+    if distance <= tolerance && actual != 0 && float64(expected) != 0 &&
+       math.is_finite(actual) && math.is_finite(float64(expected)) do return;
+    printf("f64 {}({}, {}) expected {} got {} ({} ULP)\n", name, x, y, expected, bits, distance);
+}
+
+main :: () {
+    vectors();
+    sine: (f32) -> f32 = math.sin;
+    assert(sine(0.0f) == 0, "generic procedure value");
+    assert((typeof math.pow(2.0f, 3.0)) == f64 && (typeof math.log(2.0f, 3.0f)) == f32, "precision");
+    floating(f32);
+    floating(f64);
+    integer();
+    assert(libc.ldexp(2.0, -4) == 0.125 && libc.pow(9.0, 0.5) == 3, "C wrappers");
+    assert(math.exp(1) == math.E64 && math.log(8, 2) == 3, "integer promotion");
+    assert(math.pow(2.0, -1074) == f64.MIN_SUBNORMAL, "subnormal power");
+    assert(math.lerp(0.5 + f64.EPSILON, 0.0, 1.0) > 0.5, "weight precision");
+    println("ok");
+}
+
+floating :: ($T: type_expr) {
+    use core.math {*}
+    zero: T = 0;
+    one: T = 1;
+    negative_zero := copysign(zero, -one);
+    infinity := inf(T);
+    assert(signbit(negative_zero) && !signbit(abs(negative_zero)), "absolute zero");
+    assert(signbit(fmin(zero, negative_zero)) && !signbit(fmax(negative_zero, zero)), "zero ordering");
+    assert(fmin(one, nan(T)) == one && fmax(nan(T), one) == one, "single NaN");
+    assert(!is_finite(infinity) && !is_normal(nan(T)), "nonfinite");
+    assert(next_up(zero) == T.MIN_SUBNORMAL && next_down(zero) == -T.MIN_SUBNORMAL, "adjacent to zero");
+    assert(next_up(T.MAX) == infinity && next_down(infinity) == T.MAX, "max finite");
+    assert(next_up(one) - one == T.EPSILON, "epsilon");
+    assert(signbit(nextafter(zero, negative_zero)), "nextafter equal");
+    assert(is_normal(T.MIN_NORMAL) && is_subnormal(next_down(T.MIN_NORMAL)), "normal boundary");
+    assert(signbit(sqrt(negative_zero)) && signbit(round(negative_zero)), "negative zero");
+    assert(floor(-one) == -one && ceil(-one) == -one && trunc(infinity) == infinity, "integral values");
+    half: T = 0.5;
+    assert(round(-half) == -one && round(next_down(half)) == zero, "round");
+    assert(signbit(nearest(-half)) && nearest(2 * one + half) == 2, "nearest even");
+    frac, whole := modf(-infinity);
+    assert(signbit(frac) && frac == zero && whole == -infinity, "split infinity");
+    frac, whole = modf(-one - half);
+    assert(frac == -half && whole == -one, "split fraction");
+    for v in T.[T.MIN_SUBNORMAL, -T.MIN_NORMAL, one, T.MAX] {
+        f, e := frexp(v);
+        assert(half <= abs(f) && abs(f) < one && ldexp(f, e) == v, "frexp round trip");
+    }
+    assert(scalbn(T.MIN_SUBNORMAL, -1) == zero, "tie to zero");
+    assert(ldexp(3 * T.MIN_SUBNORMAL, -1) == 2 * T.MIN_SUBNORMAL, "tie to even subnormal");
+    assert(ldexp(-one, i32.MAX) == -infinity && signbit(ldexp(-one, i32.MIN)), "extreme exponents");
+    s, c := sincos(T.MAX);
+    assert(s == sin(T.MAX) && c == cos(T.MAX), "sincos");
+    assert(degrees(radians(one)) == one, "angles");
+    assert(lerp(half, -T.MAX, T.MAX) == zero, "lerp opposite signs");
+    assert(lerp(one, -T.MAX, T.MAX) == T.MAX, "lerp endpoint");
+    assert(pow(base=one + one, p= -3) == 0.125, "negative integer exponent");
+    assert(pow(-one, i64.MIN) == one && pow(-one, i64.MAX) == -one, "exponent parity");
+    assert(log(a=one * 8, base=one * 2) == 3 && log(one) == 0, "log overloads");
+    assert(is_nan(log(one, one)), "invalid base");
+}
+
+integer :: () {
+    use core.math {*}
+    hi32: u32 = u32.MAX;
+    hi64: u64 = u64.MAX;
+    assert(u16.MAX == 65535 && (hi32 >> 31) == 1 && (hi64 >> 63) == 1, "unsigned maxima");
+    assert(i64.MIN + i64.MAX == -1, "signed limits");
+    assert(gcd(i32.MIN, 12) == 4 && gcd(i64.MIN, cast(i64) 0) == i64.MIN, "signed minimum");
+    assert(lcm(0, 0) == 0 && lcm(-6, 4) == 12 && lcm(1000000, 500000) == 1000000, "lcm");
+    assert(choose(30, 15) == 155117520 && choose(4, 5) == 0 && choose(5, -1) == 0, "choose");
+    assert(choose(cast(i64) 66, 33) == 7219428434016265740, "wide choose");
+    assert(pow(0, 0) == 1 && pow(3, 5) == 243, "integer power");
+    assert(pow(2, cast(i64) 1 << 32) == 0, "full exponent width");
+    assert(power_mod(5, 0, 1) == 0 && power_mod(5, 3, 7) == 6, "power_mod");
+    assert(ilog2(cast(u32) 0) == u32.MAX && ilog2(cast(u64) 8) == 3, "ilog2");
+}

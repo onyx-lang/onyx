@@ -53,7 +53,7 @@ static inline int __ovm_popcountll(unsigned long long v) { return (int)__popcnt6
 #define __ovm_popcountll(v) __builtin_popcountll(v)
 #endif
 
-#include <math.h> // REMOVE THIS!!!  only needed for sqrt
+#include <math.h>
 
 #ifdef OVM_DEBUG
 #define ovm_assert(c) assert((c))
@@ -591,48 +591,6 @@ ovm_value_t ovm_func_call(ovm_engine_t *engine, ovm_state_t *state, ovm_program_
         state->pc = pc;
     }
     return result;
-}
-
-static inline double __ovm_abs(double f) {
-    return f >= 0 ? f : -f;
-}
-
-static inline double __ovm_floor(double f) {
-    if (f < 0) {
-        return (double) (((long long) f) - 1);
-    } else {
-        return (double) (long long) f;
-    }
-}
-
-static inline double __ovm_ceil(double f) {
-    if (f - (long long) f == 0) {
-        return (double) (long long) f;
-    } else {
-        return __ovm_floor(f) + 1;
-    }
-}
-
-static inline double __ovm_trunc(double f) {
-    return (double) (long long) f;
-}
-
-static inline double __ovm_nearest(double f) {
-    if (f > 0 && f <= 0.5) {
-        return +0;
-    }
-
-    if (f >= -0.5 && f < 0) {
-        return -0;
-    }
-
-    if (f - __ovm_floor(f) < 0.5) return __ovm_floor(f);
-    else                          return __ovm_ceil(f);
-}
-
-static inline double __ovm_copysign(double a, double b) {
-    if ((a > 0 && b > 0) || (a < 0 && b < 0)) return a;
-    return -a;
 }
 
 static inline u32 rotl32(u32 value, u32 count) {

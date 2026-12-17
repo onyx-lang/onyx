@@ -89,7 +89,7 @@ pow :: (base, exponent: f64) -> f64 {
 
 /// C `ldexp`
 ldexp :: (a: f64, b: i32) -> f64 {
-    return a * ~~math.pow(2, b)
+    return math.ldexp(a, b)
 }
 
 // Errno numbers from the wasm32-wasi-musl libc that typical freestanding

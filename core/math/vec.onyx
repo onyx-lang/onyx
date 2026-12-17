@@ -1,0 +1,129 @@
+/// Operations on [2]T, [3]T, [4]T and structs with matching x, y, z, w
+/// fields. Vector results preserve the first argument's type and other fields.
+package core.math.vec
+
+use core.math
+use core.intrinsics.types {type_is_struct, type_is_number, type_is_float}
+
+#local HasW :: interface (V: type_expr) { v as V; v.w; }
+#local HasZ :: interface (V: type_expr) { v as V; v.z; }
+
+/// Read components in coordinate order, independent of struct layout.
+components :: #match {
+    (v: [$N]$T/type_is_number) -> [N]T where (N >= 2 && N <= 4) {
+        return v;
+    },
+    (v: $V/type_is_struct) -> [4] typeof v.x where HasW(V) {
+        return .[v.x, v.y, v.z, v.w];
+    },
+    (v: $V/type_is_struct) -> [3] typeof v.x where HasZ(V) {
+        return .[v.x, v.y, v.z];
+    },
+    (v: $V/type_is_struct) -> [2] typeof v.x {
+        return .[v.x, v.y];
+    }
+}
+
+/// Replace the coordinates of a copy of v.
+with_components :: (v: $V, values: typeof components(v)) -> V do return replace(v, values);
+
+#local
+replace :: (v: $V, values: [$N]$T) -> V {
+    result := v;
+    result.x = values[0];
+    result.y = values[1];
+    #if N >= 3 do result.z = values[2];
+    #if N == 4 do result.w = values[3];
+    return result;
+}
+
+add :: (a: $V, b: V) -> V do return with_components(a, components(a) + components(b));
+sub :: (a: $V, b: V) -> V do return with_components(a, components(a) - components(b));
+scale :: (v: $V, factor: typeof v.x) -> V do return with_components(v, components(v) * factor);
+
+#local
+inner :: (a, b: [$N]$T/type_is_number) -> T {
+    sum: T = 0;
+    for i in 0 .. N do sum += a[i] * b[i];
+    return sum;
+}
+
+dot :: (a: $V, b: V) => inner(components(a), components(b));
+length_squared :: (v: $V) => dot(v, v);
+
+#local
+cross3 :: (a, b: [3]$T) -> [3]T {
+    return .[a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x];
+}
+
+/// Right-handed three-dimensional cross product.
+cross :: (a: $V, b: V) -> V do return with_components(a, cross3(components(a), components(b)));
+
+// Work in scaled coordinates so normalization also works when the length
+// itself would overflow or the sum of squares would underflow.
+#local
+max_abs :: (a: [$N]$T/type_is_float) -> T {
+    largest: T = 0;
+    for x in a {
+        if math.is_nan(x) do return x;
+        largest = math.max(largest, math.abs(x));
+    }
+    return largest;
+}
+
+#local
+norm :: (a: [$N]$T/type_is_number) => {
+    #if T == f32 || T == f64 {
+        s := max_abs(a);
+        if s == 0 || !math.is_finite(s) do return s;
+        u := a / s;
+        return s * math.sqrt(inner(u, u));
+    } else {
+        sum := 0.0;
+        for x in a do sum += cast(f64) x * cast(f64) x;
+        return math.sqrt(sum);
+    }
+}
+
+length :: (v: $V) => norm(components(v));
+#local
+separation :: (a, b: [$N]$T/type_is_number) => {
+    #if T == f32 || T == f64 {
+        return norm(a - b);
+    } else {
+        // Opposite signs can overflow a signed difference. For equal signs,
+        // subtract before converting so nearby large integers stay distinct.
+        delta: [N]f64;
+        for x, i in a {
+            y := b[i];
+            if (x < 0) != (y < 0) {
+                delta[i] = cast(f64) x - cast(f64) y;
+            } else {
+                delta[i] = cast(f64) (x - y if x >= y else y - x);
+            }
+        }
+        return norm(delta);
+    }
+}
+
+distance :: (a: $V, b: V) => separation(components(a), components(b));
+
+/// Normalize a floating-point vector. Zero vectors are returned unchanged.
+normalize :: (v: $V) -> V {
+    a := components(v);
+    s := max_abs(a);
+    if s == 0 do return v;
+    u := a / s;
+    return with_components(v, u / math.sqrt(inner(u, u)));
+}
+
+/// Reflect about a unit normal.
+reflect :: (v: $V, normal: V) -> V {
+    return sub(v, scale(normal, 2 * dot(v, normal)));
+}
+
+lerp :: (t: $R, a: $V, b: V) -> V {
+    x, y := components(a), components(b);
+    for &value, i in x do *value = math.lerp(t, *value, y[i]);
+    return with_components(a, x);
+}
