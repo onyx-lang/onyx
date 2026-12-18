@@ -2914,6 +2914,17 @@ CHECK_FUNC(do_block, AstDoBlock** pdoblock) {
     return Check_Success;
 }
 
+// In expression position, &T starts as address-of. Check the replacement
+// as an expression too, so it has type type_expr on the first successful pass.
+static CHECK_FUNC(pointer_type_expression, AstAddressOf **paof, AstType *elem) {
+    AstPointerType *pt = onyx_ast_node_new(context->ast_alloc, sizeof(AstPointerType), Ast_Kind_Pointer_Type);
+    pt->token = (*paof)->token;
+    pt->elem = elem;
+    pt->next = (*paof)->next;
+    *paof = (AstAddressOf *) pt;
+    return check_expression(context, (AstTyped **) paof);
+}
+
 CHECK_FUNC(address_of, AstAddressOf** paof) {
     AstAddressOf* aof = *paof;
 
@@ -2944,13 +2955,7 @@ CHECK_FUNC(address_of, AstAddressOf** paof) {
     }
 
     if (node_is_type((AstNode *) expr)) {
-        AstPointerType *pt = onyx_ast_node_new(context->ast_alloc, sizeof(AstPointerType), Ast_Kind_Pointer_Type);
-        pt->token     = aof->token;
-        pt->elem      = (AstType *) expr;
-        pt->next      = aof->next;
-        *paof         = (AstAddressOf *) pt;
-        CHECK(type, (AstType **) &pt);
-        return Check_Success;
+        return check_pointer_type_expression(context, paof, (AstType *) expr);
     }
 
     CHECK(expression, &aof->expr);
@@ -2965,13 +2970,7 @@ CHECK_FUNC(address_of, AstAddressOf** paof) {
 
     expr = (AstTyped *) strip_aliases((AstNode *) aof->expr);
     if (node_is_type((AstNode *) expr)) {
-        AstPointerType *pt = onyx_ast_node_new(context->ast_alloc, sizeof(AstPointerType), Ast_Kind_Pointer_Type);
-        pt->token     = aof->token;
-        pt->elem      = (AstType *) expr;
-        pt->next      = aof->next;
-        *paof         = (AstAddressOf *) pt;
-        CHECK(type, (AstType **) &pt);
-        return Check_Success;
+        return check_pointer_type_expression(context, paof, (AstType *) expr);
     }
 
     if ((expr->kind != Ast_Kind_Subscript

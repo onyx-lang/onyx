@@ -25,6 +25,19 @@ Sized :: interface (T: type_expr, N: i32) where N > 0 {
 }
 
 Item :: struct { items: [3] i32; }
+Convertible :: interface (T: type_expr) {
+    t as T;
+    { convert(t) } -> i32;
+    convert :: #match {}
+}
+#overload
+Convertible.convert :: (item: &Item) => item.items[0];
+
+convert_item :: (item: $T) -> i32 where Convertible(&T) {
+    copy := item;
+    return Convertible.convert(&copy);
+}
+
 AlsoAddable :: Addable
 can_add :: Addable(i32)
 cannot_add :: !Addable(Item)
@@ -52,6 +65,9 @@ is_numeric :: (_: $T) -> bool {
 }
 
 main :: () {
+    assert(Convertible(&Item) && !Convertible(&i32), "pointer type arguments");
+    assert(types.type_is_pointer(& &Item), "nested pointer type argument");
+    assert(convert_item(Item.{ .[7, 8, 9] }) == 7, "pointer to a polymorphic type in where");
     assert(can_add && cannot_add && selected, "constant and static if");
     assert(!Guarded(i32), "skip the dependent body when a prerequisite fails");
     box := Box(i32).{42};
