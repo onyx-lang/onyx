@@ -17,12 +17,17 @@ package core.sync
 /// instructions, which currently are not supported by any runtime
 /// outside of the browser.
 Condition_Variable :: struct {
+    /// One waiter in the condition variable's queue.
     Node :: struct {
+        /// Blocks the waiter until it is signaled.
         semaphore : Semaphore;
+        /// Link to the next waiting thread.
         next      : &Node;
     }
 
+    /// Protects the wait queue.
     mutex: Mutex;
+    /// Tracks sleeping threads awaiting a signal.
     queue: &Node;
 }
 

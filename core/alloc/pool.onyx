@@ -12,8 +12,11 @@ package core.alloc.pool
 
 use core
 
+/// Reuses slots for a single element type. Each free slot holds a link to the next one.
 PoolAllocator :: struct (Elem: type_expr) {
+    /// Contiguous storage divided into equal-size slots.
     buffer     : [] Elem;
+    /// Head of the free list, or null when all slots are occupied.
     first_free : &Elem;
 
     alloc :: pool_alloc
@@ -42,6 +45,7 @@ pool_allocator_proc :: (pool: &PoolAllocator($Elem), aa: AllocationAction, size:
     return null;
 }
 
+/// Removes and returns the first free slot, or null when exhausted.
 pool_alloc :: (pool: &PoolAllocator($Elem)) -> &Elem {
     if pool.first_free == null do return null;
 
@@ -49,6 +53,7 @@ pool_alloc :: (pool: &PoolAllocator($Elem)) -> &Elem {
     return pool.first_free;
 }
 
+/// Returns a live slot to its original pool. Do not return a slot twice.
 pool_free :: (pool: &PoolAllocator($Elem), elem: &Elem) {
     // @TODO
     // Add a check that the elem pointer is actually in the buffer?? 
@@ -64,12 +69,14 @@ pool_free :: (pool: &PoolAllocator($Elem), elem: &Elem) {
 // I think I'm going to veto that idea because when the buffer is a slice of Elem
 // its guaranteed that the size allocated for the buffer is a multiple of the size
 // of Elem.
+/// Constructs a fixed-capacity pool for the requested element type.
 PoolAllocator.make :: (buffer: [] $Elem) -> PoolAllocator(Elem) {
     pool: PoolAllocator(Elem);
     PoolAllocator.init(&pool, buffer);
     return pool;
 }
 
+/// Prepares the backing buffer and links the available slots.
 PoolAllocator.init :: (pool: &PoolAllocator($Elem), buffer: [] Elem) {
     assert(sizeof Elem >= sizeof rawptr, "Cannot have a pool allocator of a type less than a rawptr in size.");
 
@@ -95,6 +102,7 @@ PoolAllocator.delete :: (pool: &PoolAllocator) {
 }
 
 #match core.alloc.as_allocator PoolAllocator.as_allocator
+/// Exposes the pool through the allocation interface for requests matching its element size.
 PoolAllocator.as_allocator :: (pool: &PoolAllocator($Elem)) -> Allocator {
     return Allocator.{
         func = #solidify pool_allocator_proc { Elem = Elem },

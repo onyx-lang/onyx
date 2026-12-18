@@ -32,17 +32,30 @@ package core.intrinsics.types
 // Slice: [] $T
 // Function: () -> void
 
+/// Accepts the boolean type.
 type_is_bool     :: interface (T: type_expr) #intrinsic
+/// Accepts integer types of either signedness.
 type_is_int      :: interface (T: type_expr) #intrinsic
+/// Accepts f32 and f64.
 type_is_float    :: interface (T: type_expr) #intrinsic
+/// Accepts integer and floating-point types.
 type_is_number   :: interface (T: type_expr) #intrinsic
+/// Accepts SIMD vector types.
 type_is_simd     :: interface (T: type_expr) #intrinsic
+/// Accepts pointer types including rawptr.
 type_is_pointer  :: interface (T: type_expr) #intrinsic
+/// Accepts enumeration types.
 type_is_enum     :: interface (T: type_expr) #intrinsic
+/// Accepts scalar, pointer, enum and SIMD types.
 type_is_simple   :: interface (T: type_expr) #intrinsic
+/// Accepts fixed-size array types.
 type_is_array    :: interface (T: type_expr) #intrinsic
+/// Accepts slice types such as `[] u8`.
 type_is_slice    :: interface (T: type_expr) #intrinsic
+/// Accepts structure types.
 type_is_struct   :: interface (T: type_expr) #intrinsic
+/// Accepts compound values such as multiple procedure results.
 type_is_compound :: interface (T: type_expr) #intrinsic
+/// Accepts procedure types.
 type_is_function :: interface (T: type_expr) #intrinsic
 

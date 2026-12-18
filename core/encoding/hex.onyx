@@ -1,12 +1,27 @@
+/// Convert binary data to hexadecimal for display or transport. Import
+/// `core.encoding.hex` and release successful results with the allocator used.
+///
+/// ```onyx
+/// use core.encoding.hex
+/// main :: () {
+///     text := hex.encode("A");
+///     defer delete(&text);
+///     assert(text == "41", "Expected the ASCII byte for A");
+/// }
+/// ```
 package core.encoding.hex
 
 use core { Result }
 
+/// Reason a hexadecimal string could not be decoded.
 Error :: enum {
+    /// The last hexadecimal digit lacks a partner.
     Invalid_Length
+    /// A character falls outside the hexadecimal alphabet.
     Invalid_Digit
 }
 
+/// Allocates two lowercase hexadecimal characters per input byte.
 encode :: (s: str, allocator := context.allocator) -> str {
     #persist encode_map := u8.['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'];
 
@@ -19,6 +34,7 @@ encode :: (s: str, allocator := context.allocator) -> str {
     return new_str;
 }
 
+/// Validates the complete input before allocating the decoded bytes. Each pair of digits produces one byte.
 decode :: (s: str, allocator := context.allocator) -> Result(str, Error) {
     if s.count & 1 != 0 do return .{ Err = .Invalid_Length }
 

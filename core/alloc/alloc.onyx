@@ -1,3 +1,6 @@
+/// Choose an allocator according to how long the data must live. Use the heap for
+/// individually freed allocations, an arena to discard a group together, or stack storage
+/// for work confined to a call. See [[core.memory]] for slice allocation.
 package core.alloc
 #shared_for_dylib
 
@@ -92,15 +95,18 @@ copy_closure :: (f: $F/type_is_function, a: Allocator) -> F {
     return F.{ f.__funcidx, new_closure };
 }
 
-TEMPORARY_ALLOCATOR_SIZE :: 1 << 16; // 16Kb
+/// Size in bytes of the initial temporary allocation region.
+TEMPORARY_ALLOCATOR_SIZE :: 1 << 16; // 64 KiB
 
 // The global heap allocator, set up upon program intialization.
+/// Default heap interface initialized by the runtime.
 heap_allocator : Allocator;
 
 // The global temp allocator, set up upon program intialization.
 #local #thread_local
 temp_state     : arena.Arena;
 
+/// Thread-local allocation interface. Clearing temporary storage invalidates its allocations.
 #thread_local
 temp_allocator : Allocator;
 
@@ -118,6 +124,7 @@ clear_temp_allocator :: () {
 }
 
 
+/// Tracks allocations during the enclosing scope and reports outstanding allocations on exit.
 report_leaks_in_scope :: macro () {
     use core.alloc
 

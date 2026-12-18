@@ -1120,6 +1120,7 @@ struct AstStructType {
 };
 struct AstStructMember {
     AstTyped_base;
+    const char *notes, *default_text;
     AstTyped* initial_value;
 
     bh_arr(AstTyped *) meta_tags;
@@ -1190,6 +1191,7 @@ struct AstUnionType {
 };
 struct AstUnionVariant {
     AstTyped_base;
+    const char *notes;
     bh_arr(AstTyped *) meta_tags;
 
     AstTyped *explicit_tag_value;
@@ -1222,7 +1224,7 @@ struct AstEnumType {
 
     b32 is_flags : 1;
 };
-struct AstEnumValue    { AstTyped_base; AstTyped* value; };
+struct AstEnumValue    { AstTyped_base; AstTyped* value; const char *notes; };
 struct AstTypeAlias    { AstType_base; AstType* to; };
 struct AstTypeRawAlias { AstType_base; Type* to; };
 struct AstCompoundType {
@@ -1249,6 +1251,8 @@ struct AstAlias         { AstTyped_base; AstTyped* alias; };
 struct AstInclude       { AstNode_base;  AstTyped* name_node; char* name; Module *import; b32 recursive: 1; };
 struct AstBinding       {
     AstTyped_base;
+    const char *doc_source;
+    const char *doc_name;
     AstNode* node;
 
     // Captured from `///` doc comments.
@@ -1294,6 +1298,7 @@ struct AstParam {
     // to here.                                        - brendanfh 2020/09/18
     AstLocal *local;
     AstTyped *default_value;
+    const char *default_text, *type_text;
 
     VarArgKind vararg_kind;
     b32 is_used       : 1;
@@ -1547,6 +1552,7 @@ struct AstFunction {
     bh_arr(AstParam) params;
     AstType* return_type;
     bh_arr(AstLocal *) named_return_locals;
+    const char *return_text;
 
     AstBlock *body;
 
@@ -1677,6 +1683,7 @@ struct AstDirectiveAddOverload {
 
 struct AstDirectiveOperator {
     AstNode_base;
+    const char *notes, *spelling;
 
     BinaryOp operator;
     OnyxToken *operator_token;
@@ -2189,12 +2196,21 @@ enum Runtime {
 };
 
 
+typedef struct DocBuiltin {
+    Package *package;
+    const char *name, *type, *notes;
+    u32 line;
+} DocBuiltin;
+
 typedef struct OnyxDocInfo {
+    bh_arr(DocBuiltin) builtins;
     bh_arr(AstBinding *) procedures;
     bh_arr(AstBinding *) structures;
     bh_arr(AstBinding *) enumerations;
     bh_arr(AstBinding *) distinct_types;
     bh_arr(AstBinding *) unions;
+    bh_arr(AstBinding *) declarations;
+    bh_arr(AstDirectiveOperator *) operators;
 
     Table(u32) file_ids;
     u32 next_file_id;
@@ -2730,6 +2746,8 @@ typedef struct BuiltinSymbol {
     char*    package;
     char*    sym;
     u32      offset; // Offset into the context structure where the builtin node lives
+    const char *notes;
+    u32 line;
 } BuiltinSymbol;
 
 extern const BuiltinSymbol builtin_symbols[];

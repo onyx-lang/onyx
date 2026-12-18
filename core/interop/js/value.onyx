@@ -1,4 +1,7 @@
 
+/// Exchange values with the JavaScript host when compiling with `-r js`. Use [[Value]] to
+/// refer to host objects and convert values at the boundary before performing Onyx
+/// operations on them.
 package core.js
 
 use core.math
@@ -7,26 +10,44 @@ use core.alloc
 /// Used to represent a JavaScript value.
 Value :: #distinct u64
 
+/// Converts an Onyx value to its JavaScript representation using [[Value.from]].
 value :: Value.from
 
+/// Discriminant describing the JavaScript value behind a handle.
 Type :: enum {
+    /// No value has been assigned.
     Undefined :: 0;
+    /// Explicit null value.
     Null      :: 1;
+    /// True or false.
     Boolean   :: 2;
+    /// JavaScript floating-point number.
     Number    :: 3;
+    /// JavaScript text.
     String    :: 4;
+    /// Unique JavaScript symbol.
     Symbol    :: 5;
+    /// Reference to a JavaScript object.
     Object    :: 6;
+    /// Callable JavaScript object.
     Function  :: 7;
 }
 
+/// Represents the absence of a defined JavaScript value.
 Undefined  :: Value.{0}
+/// JavaScript number representing an invalid numeric result.
 NaN        :: Value.{0x7ff8000000000000}
+/// Encoded JavaScript number zero.
 Zero       :: Value.{0x7ff8000000000001}
+/// Handle representing JavaScript null.
 Null       :: Value.{0x7ff8000000000002}
+/// JavaScript boolean true.
 True       :: Value.{0x7ff8000000000003}
+/// JavaScript boolean false.
 False      :: Value.{0x7ff8000000000004}
+/// Handle to the host global object.
 Global     :: Value.{0x7ff8000000000005}
+/// Host object through which JavaScript interacts with the Onyx instance.
 Onyx       :: Value.{0x7ff8000000000006}
 
 /// Creates a new JavaScript object and returns the `Value` handle to it.
@@ -232,18 +253,22 @@ Value.delete :: (v: Value, property: str) {
     return __delete(v, property);
 }
 
+/// Compares encoded values for identity. NaN compares unequal even to itself.
 Value.equals :: (v1: Value, v2: Value) -> bool {
     return cast(u64, v1) == cast(u64, v2) && cast(u64, v1) != cast(u64, NaN);
 }
 
+/// Tests for explicit JavaScript null.
 Value.is_null :: (v: Value) -> bool {
     return cast(u64) v == cast(u64) Null;
 }
 
+/// Tests whether the value represents undefined.
 Value.is_undefined :: (v: Value) -> bool {
     return cast(u64) v == cast(u64) Undefined;
 }
 
+/// Tests for the encoded NaN value.
 Value.is_nan :: (v: Value) -> bool {
     return cast(u64) v == cast(u64) NaN;
 }
@@ -378,17 +403,21 @@ __add_to_pool :: macro (v: Value) {
 /// To aid in managing `Value`s that are created over the life time of the program,
 /// `ValuePool` collects all of the `Value`s and allows for releasing them all at once.
 ValuePool :: struct {
+    /// Host references retained for grouped cleanup.
     values: [..] Value = make([..] Value, alloc.heap_allocator);
 }
 
+/// Tracks a value for release by this pool.
 ValuePool.add :: (vp: &ValuePool, v: Value) {
     vp.values << v;
 }
 
+/// Stops tracking a value without releasing the host reference.
 ValuePool.remove :: (vp: &ValuePool, v: Value) {
     Array.filter(&vp.values, [x](cast(u64) x != cast(u64) v));
 }
 
+/// Releases every tracked host reference.
 ValuePool.release_all :: (vp: &ValuePool) {
     for v in vp.values {
         __free(v);
@@ -397,6 +426,7 @@ ValuePool.release_all :: (vp: &ValuePool) {
     Array.clear(&vp.values);
 }
 
+/// Releases tracked values and the pool's storage.
 ValuePool.destroy :: (vp: &ValuePool) {
     vp->release_all();
     delete(&vp.values);

@@ -17,23 +17,33 @@ use core.io
 use core.encoding.osad
 use runtime
 
+/// Protocol version sent to the memory watch client.
 VERSION :: 1
+/// Default TCP port for the memory watch connection.
 DEFAULT_PORT :: 4004
 
+/// Wraps an allocator and streams activity to a memory watch client.
 MemWatchState :: struct {
+    /// Allocator that actually handles each request.
     wrapped_allocator: Allocator;
+    /// Local endpoint on which to accept a client.
     listen_addr: net.SocketAddress;
 
+    /// Connected monitor, when present.
     socket: ? net.Socket;
+    /// Output buffer for serialized records.
     writer: ? io.Writer;
 }
 
+/// Identifies records sent to the memory monitor.
 MemWatchMsg :: union {
+    /// Begins a monitoring session.
     Start: struct {
         version: u32;
         heap_base_address: u32;
     };
 
+    /// Describes an allocation operation.
     Action: struct {
         action: AllocationAction;
         oldptr: u32;
@@ -44,20 +54,27 @@ MemWatchMsg :: union {
     };
 }
 
+/// Source location recorded for one call frame.
 MemWatchStackNode :: struct {
+    /// Source file containing the procedure.
     file: str;
+    /// Line where the procedure begins.
     line: u32;
+    /// Line executing when the stack was recorded.
     current_line: u32;
+    /// Name of the executing procedure.
     func_name: str;
 }
 
 
+/// Creates a monitor state over a supplied allocator.
 MemWatchState.make :: (a: Allocator, listen_addr: &net.SocketAddress) -> MemWatchState {
     m: MemWatchState;
     MemWatchState.init(&m, a, listen_addr);
     return m;
 }
 
+/// Sets the backing allocator and listening address.
 MemWatchState.init :: (m: &MemWatchState, a: Allocator, listen_addr: &net.SocketAddress) {
     m.wrapped_allocator = a;
     m.listen_addr = *listen_addr;
@@ -65,6 +82,7 @@ MemWatchState.init :: (m: &MemWatchState, a: Allocator, listen_addr: &net.Socket
     m.writer = .None;
 }
 
+/// Releases resources associated with the monitor connection.
 MemWatchState.delete :: (m: &MemWatchState) {
     io.Writer.free(m.writer->unwrap_ptr());
     m.socket->unwrap_ptr()->close();
@@ -72,6 +90,7 @@ MemWatchState.delete :: (m: &MemWatchState) {
 
 MemWatchState.free :: MemWatchState.delete
 
+/// Waits for a monitor to connect before sending allocation events.
 MemWatchState.wait_for_connection :: (m: &MemWatchState) -> Result(void, io.Error) {
     listen_socket := net.socket_create(.Inet, .Stream, .ANY)?;
     listen_socket->option(.ReuseAddress, true);
@@ -91,6 +110,7 @@ MemWatchState.wait_for_connection :: (m: &MemWatchState) -> Result(void, io.Erro
 builtin.delete :: MemWatchState.delete
 
 
+/// Installs monitoring for the enclosing scope and restores the previous allocator on exit.
 enable_in_scope :: macro (a: Allocator, port := DEFAULT_PORT) {
     use core.alloc.memwatch
 
@@ -109,6 +129,7 @@ enable_in_scope :: macro (a: Allocator, port := DEFAULT_PORT) {
 
 #overload
 alloc.as_allocator :: MemWatchState.as_allocator
+/// Returns the allocation interface that reports activity to the monitor.
 MemWatchState.as_allocator :: (memwatch: &MemWatchState) => Allocator.{ memwatch, memwatch_proc }
 
 #local

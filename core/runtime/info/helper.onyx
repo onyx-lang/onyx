@@ -3,6 +3,7 @@ package runtime.info
 use core
 use core.io
 
+/// Writes a readable representation of the type to a writer.
 write_type_name :: (writer: &io.Writer, t: type_expr) {
     info := get_type_info(t);
     if info == null do return;
@@ -147,12 +148,14 @@ write_type_name :: (writer: &io.Writer, t: type_expr) {
     }
 }
 
+/// Recognizes raw, single and multi-pointers.
 is_pointer :: (t: type_expr) -> bool {
     if t == rawptr do return true;
     info := get_type_info(t);
     return info.kind == .Pointer || info.kind == .Multi_Pointer;
 }
 
+/// Returns storage size in bytes or zero when metadata is unavailable.
 size_of :: (t: type_expr) -> u32 {
     info := get_type_info(t);
     if info == null do return 0;
@@ -210,6 +213,7 @@ size_of :: (t: type_expr) -> u32 {
     };
 }
 
+/// Finds the byte displacement of a named field from the struct's start.
 offset_of :: (T: type_expr, member_name: str) -> u32 {
     info := get_type_info(T);
     if info == null         do return 0;
@@ -224,6 +228,7 @@ offset_of :: (T: type_expr, member_name: str) -> u32 {
     return 0;
 }
 
+/// Finds a member by name, returning null when absent.
 get_struct_member :: (S: type_expr, member_name: str) -> &Type_Info_Struct.Member {
     info := cast(&Type_Info_Struct) get_type_info(S);
     if info == null do return null;
@@ -236,6 +241,7 @@ get_struct_member :: (S: type_expr, member_name: str) -> &Type_Info_Struct.Membe
     return null;
 }
 
+/// Retrieves annotations attached to a named field.
 get_tags_for_member :: (S: type_expr, member_name: str) -> [] any {
     ti := get_type_info(S);
     if ti.kind != .Struct do return .[];
@@ -249,6 +255,7 @@ get_tags_for_member :: (S: type_expr, member_name: str) -> [] any {
     return .[];
 }
 
+/// Tests whether a struct specializes a given polymorphic struct.
 struct_constructed_from :: (struct_type: type_expr, base_type: type_expr) -> bool {
     struct_info := get_type_info(struct_type);
     if struct_info.kind != .Struct do return false;
@@ -256,6 +263,7 @@ struct_constructed_from :: (struct_type: type_expr, base_type: type_expr) -> boo
     return (cast(&Type_Info_Struct) struct_info).constructed_from == base_type;
 }
 
+/// Checks the embedded base type chain of a struct.
 struct_inherits :: (struct_type: type_expr, base_type: type_expr) -> bool {
     struct_info := cast(&Type_Info_Struct) get_type_info(struct_type);
     if struct_info.kind != .Struct do return false;
@@ -264,6 +272,7 @@ struct_inherits :: (struct_type: type_expr, base_type: type_expr) -> bool {
     return first_member.used && first_member.type == base_type;
 }
 
+/// Tests whether a union specializes a given polymorphic union.
 union_constructed_from :: (union_type: type_expr, base_type: type_expr) -> bool {
     union_info := get_type_info(union_type);
     if union_info.kind != .Union do return false;
@@ -272,6 +281,7 @@ union_constructed_from :: (union_type: type_expr, base_type: type_expr) -> bool 
 }
 
 
+/// Compares parameter and result types, variadic status and calling convention.
 #operator == (t1: Type_Info_Function, t2: Type_Info_Function) -> bool {
     if t1.parameter_types.count != t2.parameter_types.count do return false;
     if t1.return_type           != t2.return_type           do return false;
@@ -286,6 +296,7 @@ union_constructed_from :: (union_type: type_expr, base_type: type_expr) -> bool 
     return true;
 }
 
+/// Finds the first name with this value, or returns an empty string.
 enum_name :: (value: $Backing_Type) -> str {
     info := get_type_info(Backing_Type);
     if info.kind != .Enum do return null_str;
@@ -298,6 +309,7 @@ enum_name :: (value: $Backing_Type) -> str {
     return null_str;
 }
 
+/// Looks up a member by exact name. Missing names yield zero, which may also be a valid member.
 enum_value :: ($E: type_expr, name: str) -> E {
     info := get_type_info(E); 
     if info.kind != .Enum do return ~~0;
@@ -310,6 +322,7 @@ enum_value :: ($E: type_expr, name: str) -> E {
     return ~~0;
 }
 
+/// Lists the declared members, or an empty slice for a non-enum.
 enum_values :: (E: type_expr) -> [] Type_Info_Enum.Member {
     info := cast(&Type_Info_Enum) get_type_info(E);
     if info.kind != .Enum do return .[];
@@ -317,6 +330,7 @@ enum_values :: (E: type_expr) -> [] Type_Info_Enum.Member {
     return info.members;
 }
 
+/// Finds a named method as a type-erased value, or returns null.
 get_struct_method :: (type: type_expr, method_name: str) -> &any {
     info := cast(&Type_Info_Struct) get_type_info(type);
     if info.kind != .Struct do return null;
@@ -326,6 +340,7 @@ get_struct_method :: (type: type_expr, method_name: str) -> &any {
     return null;
 }
 
+/// Fills procedure fields from matching methods on the implementing type.
 populate_struct_vtable :: (table: &$Table_Type, struct_type: type_expr, safe := true) {
     v_info := cast(&Type_Info_Struct) get_type_info(Table_Type);
     if v_info.kind != .Struct do return;

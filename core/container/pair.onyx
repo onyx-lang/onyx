@@ -9,12 +9,16 @@ package core
 /// and equatable.
 @conv.Custom_Format.{#solidify _format {First_Type=First_Type, Second_Type=Second_Type}}
 Pair :: struct (First_Type: type_expr, Second_Type: type_expr) {
+    /// First component.
     first: First_Type;
+    /// Second component, which may have a different type.
     second: Second_Type;
 }
 
+/// Constructs a pair, inferring both component types from the arguments.
 Pair.make :: macro (x: $X, y: $Y) => #this_package.Pair(X, Y).{x, y};
 
+/// Displays both values in parentheses separated by a comma.
 Pair._format :: (output: &conv.Format_Output, format: &conv.Format, p: &Pair($First_Type, $Second_Type)) {
     conv.format(output, "({}, {})", p.first, p.second);
 }
@@ -28,10 +32,12 @@ hash.hash :: (p: Pair($First_Type/hash.Hashable, $Second_Type/hash.Hashable)) =>
 }
 
 
+/// Tests equality. Both fields participate.
 #operator == (p1, p2: Pair($First_Type/Equatable, $Second_Type/Equatable)) => {
     return p1.first == p2.first && p1.second == p2.second;
 }
 
+/// Tests inequality. Both fields participate.
 #operator != (p1, p2: Pair($First_Type/Equatable, $Second_Type/Equatable)) => {
     return !(p1.first == p2.first) || !(p1.second == p2.second);
 }

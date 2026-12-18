@@ -1,18 +1,33 @@
+/// Coordinate threads through naturally aligned integers in shared memory. Loads, stores
+/// and updates support integer widths from 8 to 64 bits. Wait accepts i32 or i64. Prefer
+/// [[core.sync]] for structured synchronization.
 package core.intrinsics.atomics
 
 // __atomic_wait is only valid for i32 and i64
+/// Waits while the addressed i32 or i64 equals the expected value. Timeout is in nanoseconds. Returns 0 when notified, 1 on mismatch or 2 on timeout.
 __atomic_wait   :: (addr: &$T, value: T, timeout: i64 = -1) -> i32 #intrinsic ---
+/// Wakes at most maximum waiters at this address and returns the number woken.
 __atomic_notify :: (addr: rawptr, maximum: i32 = 1) -> i32 #intrinsic ---
 
+/// Orders atomic memory operations across the fence.
 __atomic_fence  :: () -> void #intrinsic ---
 
 // These are only valid for the eight integer types (i8, u8, i16, u16, i32, u32, i64, u64)
+/// Reads the integer atomically.
 __atomic_load    :: (addr: &$T) -> T                       #intrinsic ---
+/// Replaces the integer atomically.
 __atomic_store   :: (addr: &$T, value: T) -> void          #intrinsic ---
+/// Adds the operand atomically and returns the old value.
 __atomic_add     :: (addr: &$T, value: T) -> T             #intrinsic ---
+/// Subtracts the operand atomically and returns the old value.
 __atomic_sub     :: (addr: &$T, value: T) -> T             #intrinsic ---
+/// Stores the bitwise AND atomically and returns the old value.
 __atomic_and     :: (addr: &$T, value: T) -> T             #intrinsic ---
+/// Stores the bitwise OR atomically and returns the old value.
 __atomic_or      :: (addr: &$T, value: T) -> T             #intrinsic ---
+/// Stores the bitwise exclusive OR atomically and returns the old value.
 __atomic_xor     :: (addr: &$T, value: T) -> T             #intrinsic ---
+/// Replaces the integer atomically and returns its previous value.
 __atomic_xchg    :: (addr: &$T, value: T) -> T             #intrinsic ---
+/// Stores the replacement only when the old value equals the expected value. Returns the old value in either case.
 __atomic_cmpxchg :: (addr: &$T, compare: T, value: T) -> T #intrinsic ---

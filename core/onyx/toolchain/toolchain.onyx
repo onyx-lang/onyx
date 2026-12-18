@@ -5,48 +5,66 @@ use core.encoding.protobuf
 use onyx.toolchain.native
 use protobuf.onyx.toolchain.events { CompilerEvents }
 
+/// Location within a source file.
 TextPosition :: struct {
+    /// Line containing the position.
     line: u32
+    /// Offset within the line.
     column: u32
 }
 
+/// Span between two source positions.
 TextRange :: struct {
+    /// First position in the span.
     start, end: TextPosition
 }
 
+/// Compiler diagnostic with its source range.
 CompilerError :: struct {
+    /// Severity assigned by the compiler.
     rank: native.onyx_error_t
+    /// Human-readable diagnostic.
     message: str
+    /// Path associated with the diagnostic.
     filename: str
+    /// Span to highlight in the source.
     range: TextRange
 }
 
+/// Owns a compiler context. Configure inputs before compiling and call `destroy` when done.
 Builder :: struct {
+    /// Underlying native context used for compilation.
     ctx: native.onyx_context_t
 }
 
+/// Creates a fresh compiler context.
 Builder.make :: () -> #Self {
     return .{
         ctx = native.onyx_context_create()
     }
 }
 
+/// Releases the native context and its borrowed results.
 Builder.destroy :: (use self: &#Self) {
     native.onyx_context_free(ctx)
 }
 
+/// Maps a logical include prefix to a directory.
 Builder.map_dir :: (use self: &#Self, name: str, directory: str) {
     native.onyx_add_mapped_dir(ctx, name, directory)
 }
 
+/// Queues a source file for compilation.
 Builder.add_source :: (use self: &#Self, filename: str) {
     native.onyx_include_file(ctx, filename)
 }
 
+/// Supplies source from memory.
 Builder.inject_source :: (use self: &#Self, source: str) {
     native.onyx_inject_code(ctx, source)
 }
 
+/// Supplies in-memory source with a filename for diagnostics.
 Builder.inject_source_as :: (use self: &#Self, filename: str, source: str) {
     native.onyx_inject_code_as(ctx, filename, source)
 }
@@ -56,6 +74,7 @@ Builder.overlay_file :: (use self: &#Self, filename: str, source: str) {
     native.onyx_overlay_file(ctx, filename, source)
 }
 
+/// Selects the runtime used to resolve platform imports.
 Builder.set_platform :: (use self: &#Self, platform: native.onyx_platform_t) {
     native.onyx_set_option_int(ctx, .PLATFORM, ~~platform)
 }
@@ -66,22 +85,27 @@ Builder.set_platform_file :: (use self: &#Self, path: str) -> bool {
     return native.onyx_set_option_bytes(ctx, .PLATFORM_FILE, path) != 0
 }
 
+/// Sets a compile-time argument for a package.
 Builder.supply_package_parameter :: (use self: &#Self, param: [] u8, value: [] u8) {
     native.onyx_supply_package_parameter(ctx, param, value)
 }
 
+/// Turns on a compiler option for this build.
 Builder.enable :: (use self: &#Self, option: native.onyx_option_t) {
     native.onyx_set_option_int(ctx, option, 1)
 }
 
+/// Turns off a compiler option for this build.
 Builder.disable :: (use self: &#Self, option: native.onyx_option_t) {
     native.onyx_set_option_int(ctx, option, 0)
 }
 
+/// Advances compilation by one step and returns its status.
 Builder.pump :: (use self: &#Self) -> bool {
     return native.onyx_pump(ctx) == .CONTINUE
 }
 
+/// Drives compilation to completion or failure.
 Builder.compile :: (use self: &#Self) {
     while native.onyx_pump(ctx) == .CONTINUE {}
 }
@@ -92,10 +116,12 @@ Builder.parse :: (use self: &#Self) {
     while native.onyx_pump(ctx) == .CONTINUE {}
 }
 
+/// Tests whether compilation produced errors.
 Builder.has_errors :: (use self: &#Self) -> bool {
     return native.onyx_error_count(ctx) > 0
 }
 
+/// Collects diagnostics produced by the compiler.
 Builder.get_errors :: (use self: &#Self, allocator := context.allocator) -> [] CompilerError {
     return Iterator.from(0 .. native.onyx_error_count(ctx))
         |> Iterator.map((i) use (ctx, allocator) => {
@@ -116,6 +142,7 @@ Builder.get_errors :: (use self: &#Self, allocator := context.allocator) -> [] C
         |> Iterator.collect()
 }
 
+/// Requests the selected output from the compiler.
 Builder.generate_output :: (
     use self: &#Self,
     type: native.onyx_output_type_t,
@@ -179,6 +206,7 @@ Builder.update_compilation_info :: (use self: &#Self, info: &CompilationInfo, al
 
 
 
+/// Runs a WebAssembly module with the Onyx runtime.
 run_wasm :: (wasm_bytes: [] u8, args: [] str, jit_enabled := 0) {
     argv := alloc.array_from_stack(cptr(u8), args.length)
     for v, i in args {
@@ -193,6 +221,7 @@ run_wasm :: (wasm_bytes: [] u8, args: [] str, jit_enabled := 0) {
     native.onyx_run_wasm(wasm_bytes, argv.length, argv.data, jit_enabled)
 }
 
+/// Runs a WebAssembly module with debugger support.
 run_wasm_with_debug :: (wasm_bytes: [] u8, args: [] str, debug_socket_path: [] str, jit_enabled := 0) {
     argv := alloc.array_from_stack(cptr(u8), args.length)
     for v, i in args {

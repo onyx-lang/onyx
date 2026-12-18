@@ -14,25 +14,31 @@ Allocation_Action_Strings := str.[
     "resize",
 ];
 
+/// Forwards requests and prints allocation activity.
 LoggingAllocator :: struct {
+    /// Destination for all forwarded requests.
     wrapped: Allocator;
 }
 
+/// Creates a logging wrapper over an existing allocator.
 LoggingAllocator.make :: (a: Allocator) -> LoggingAllocator {
     l: LoggingAllocator;
     LoggingAllocator.init(&l, a);
     return l;
 }
 
+/// Selects the allocator that receives the logged requests.
 LoggingAllocator.init :: (l: &LoggingAllocator, a: Allocator) {
     l.wrapped = a;
 }
 
+/// Disposes the wrapper state. The wrapped allocator has its own lifetime.
 LoggingAllocator.delete :: (l: &LoggingAllocator) {
     l.wrapped = .{};
 }
 
 #match core.alloc.as_allocator LoggingAllocator.as_allocator
+/// Returns the interface that logs requests before forwarding them.
 LoggingAllocator.as_allocator :: (l: &LoggingAllocator) -> Allocator {
     return logging_allocator(&l.wrapped);
 }
@@ -60,6 +66,7 @@ logging_allocator_proc :: (data: rawptr, aa: AllocationAction, size: u32, align:
     return res;
 }
 
+/// Creates a logging allocation interface for the specified backing allocator.
 logging_allocator :: (alloc: &Allocator) -> Allocator {
     return Allocator.{
         func = logging_allocator_proc,

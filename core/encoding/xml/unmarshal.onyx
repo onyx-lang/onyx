@@ -5,6 +5,7 @@ use core {package, *}
 use core.array {Untyped_Array}
 use runtime.info {*}
 
+/// Decodes XML text or a parsed document into the supplied record type and reports mapping errors.
 decode_as :: #match #local {}
 
 /// String → T. Parses a document, then unmarshals the root element.
@@ -27,6 +28,7 @@ Document.decode_as :: (doc: &Document, $T: type_expr) -> Result(T, Error) {
     return from_document(doc, T)
 }
 
+/// Converts the specified subtree into a typed value.
 from_element :: (doc: &Document, el: Element.Index, $T: type_expr) -> Result(T, Error) {
     x: T
     path := make(dyn_str, allocator=context.temp_allocator)
@@ -187,6 +189,7 @@ set_optional_none :: (out: rawptr) {
     *cast(&? void) out = .{}
 }
 
+/// Converts an element into caller-provided storage using runtime type information. The path tracks errors in nested fields.
 unmarshal :: (doc: &Document, el: Element.Index, type: type_expr, out: rawptr, path: &dyn_str) -> Error {
     t_info := get_type_info(type)
 

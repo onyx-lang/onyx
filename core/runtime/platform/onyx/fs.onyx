@@ -2,16 +2,23 @@ package runtime.platform
 
 use core {*}
 
+/// Platform handle and state for an open file.
 FileData :: #distinct i64
+/// Platform handle for an open directory enumeration.
 DirectoryData :: #distinct u64
 
+/// A request for notifications and the events observed by the host.
 PollDescription :: struct {
+    /// Descriptor to monitor.
     fd: u64;
+    /// Events requested by the caller.
     in_events: io.PollEvent;
+    /// Events reported by the host.
     out_events: io.PollEvent;
 }
 
 #foreign "onyx_runtime" {
+    /// Waits for requested descriptor events or a timeout.
     __poll :: (fds: [] PollDescription, timeout: i32) -> void ---
 }
 
@@ -20,15 +27,25 @@ PollDescription :: struct {
     #foreign "onyx_runtime" {
         __file_open_impl :: (path: str, mode: os.OpenMode, flags: os.OpenFlags, out_handle: &FileData) -> os.FileError ---
 
+        /// Releases the file handle.
         __file_close :: (fd: FileData) -> os.FileError ---
+        /// Queries file metadata by path.
         __file_stat    :: (path: str, stat: &os.FileStat) -> bool ---
+        /// Queries metadata without following the final symbolic link.
         __file_lstat   :: (path: str, stat: &os.FileStat) -> bool ---
+        /// Tests whether a path resolves to a file.
         __file_exists  :: (path: str) -> bool ---
+        /// Unlinks the named file.
         __file_remove  :: (path: str) -> bool ---
+        /// Moves a file to a new path.
         __file_rename  :: (old_path: str, new_path: str) -> bool ---
+        /// Creates a symbolic link to a target path.
         __file_symlink :: (target: str, link_path: str) -> bool ---
+        /// Creates another hard link to the same file.
         __file_link    :: (target: str, link_path: str) -> bool ---
+        /// Reads the target path stored in a symbolic link.
         __file_readlink :: (path: str, buf: [] u8) -> i32 ---
+        /// Changes a file's length in bytes.
         __file_truncate :: (fd: FileData, size: i64) -> bool ---
 
         __file_seek  :: (handle: FileData, to: i32, whence: io.SeekFrom) -> i32 ---
@@ -38,16 +55,22 @@ PollDescription :: struct {
         __file_flush :: (handle: FileData) -> io.Error ---
         __file_size  :: (handle: FileData) -> u32 ---
 
+        /// Opens a directory for sequential enumeration.
         __dir_open   :: (path: str, dir: &DirectoryData) -> bool ---
+        /// Releases directory enumeration state.
         __dir_close  :: (dir: DirectoryData) -> void ---
+        /// Retrieves the next directory entry.
         __dir_read   :: (dir: DirectoryData, out_entry: &os.DirectoryEntry) -> bool ---
+        /// Creates one directory at the requested path.
         __dir_create :: (path: str) -> bool ---
+        /// Removes an empty directory.
         __dir_remove :: (path: str) -> bool ---
         __dir_cwd    :: (pathbuf: [] u8) -> i32 ---
         __dir_chdir  :: (path: cstr) -> bool ---
     }
 }
 
+/// Opens a path with the requested access mode.
 __file_open :: (path: str, mode := os.OpenMode.Read, flags := os.OpenFlags.{}) -> (FileData, os.FileError) {
     handle: FileData;
     error := __file_open_impl(path, mode, flags, &handle);
@@ -56,22 +79,38 @@ __file_open :: (path: str, mode := os.OpenMode.Read, flags := os.OpenFlags.{}) -
 }
 
 // Export symbols from #foreign table
+/// Releases the file handle.
 __file_close    :: __file_close
+/// Queries file metadata by path.
 __file_stat     :: __file_stat
+/// Queries metadata without following the final symbolic link.
 __file_lstat    :: __file_lstat
+/// Tests whether a path resolves to a file.
 __file_exists   :: __file_exists
+/// Unlinks the named file.
 __file_remove   :: __file_remove
+/// Moves a file to a new path.
 __file_rename   :: __file_rename
+/// Creates a symbolic link to a target path.
 __file_symlink  :: __file_symlink
+/// Creates another hard link to the same file.
 __file_link     :: __file_link
+/// Reads the target path stored in a symbolic link.
 __file_readlink :: __file_readlink
+/// Changes a file's length in bytes.
 __file_truncate :: __file_truncate
+/// Opens a directory for sequential enumeration.
 __dir_open     :: __dir_open
+/// Releases directory enumeration state.
 __dir_close    :: __dir_close
+/// Retrieves the next directory entry.
 __dir_read     :: __dir_read
+/// Creates one directory at the requested path.
 __dir_create   :: __dir_create
+/// Removes an empty directory.
 __dir_remove   :: __dir_remove
 
+/// Changes the working directory for relative paths.
 __chdir :: (path: str) -> bool {
     #persist buf: [1024] u8;
     memory.copy(~~buf, path.data, math.min(1023, path.length));
@@ -79,6 +118,7 @@ __chdir :: (path: str) -> bool {
     return __dir_chdir(~~ buf);
 }
 
+/// Reads the working directory used for relative paths.
 __getcwd :: () -> str {
     #persist buf: [1024] u8;
     length := __dir_cwd(.{ ~~buf, 1024 });
@@ -89,6 +129,7 @@ __getcwd :: () -> str {
     return buf[0 .. length];
 }
 
+/// Dispatch table used by the stream interface for files.
 __file_stream_vtable := io.Stream_Vtable.{
     seek = (use fs: &os.File, to: i32, whence: io.SeekFrom) -> io.Error {
         now := __file_seek(data, to, whence);

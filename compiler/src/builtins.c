@@ -24,41 +24,41 @@ static OnyxToken *make_symbol_token(Context *context, const char *name) {
 
 const BuiltinSymbol builtin_symbols[] = {
     #define OFFSET(member) (isize) &((Context *) 0)->basic_types.member
-    { NULL, "void",       OFFSET(type_void) },
-    { NULL, "bool",       OFFSET(type_bool) },
-    { NULL, "i8",         OFFSET(type_i8) },
-    { NULL, "u8",         OFFSET(type_u8) },
-    { NULL, "i16",        OFFSET(type_i16) },
-    { NULL, "u16",        OFFSET(type_u16) },
-    { NULL, "i32",        OFFSET(type_i32) },
-    { NULL, "u32",        OFFSET(type_u32) },
-    { NULL, "i64",        OFFSET(type_i64) },
-    { NULL, "u64",        OFFSET(type_u64) },
-    { NULL, "f32",        OFFSET(type_f32) },
-    { NULL, "f64",        OFFSET(type_f64) },
-    { NULL, "rawptr",     OFFSET(type_rawptr) },
-    { NULL, "type_expr",  OFFSET(type_type_expr) },
+    { NULL, "void",       OFFSET(type_void), "Absence of a result or payload. Use it for procedures that return no value.", __LINE__ },
+    { NULL, "bool",       OFFSET(type_bool), "Logical value with the literals `true` and `false`.", __LINE__ },
+    { NULL, "i8",         OFFSET(type_i8), "8-bit signed integer value.", __LINE__ },
+    { NULL, "u8",         OFFSET(type_u8), "8-bit unsigned integer value.", __LINE__ },
+    { NULL, "i16",        OFFSET(type_i16), "16-bit signed integer value.", __LINE__ },
+    { NULL, "u16",        OFFSET(type_u16), "16-bit unsigned integer value.", __LINE__ },
+    { NULL, "i32",        OFFSET(type_i32), "32-bit signed integer value.", __LINE__ },
+    { NULL, "u32",        OFFSET(type_u32), "32-bit unsigned integer value.", __LINE__ },
+    { NULL, "i64",        OFFSET(type_i64), "64-bit signed integer value.", __LINE__ },
+    { NULL, "u64",        OFFSET(type_u64), "64-bit unsigned integer value.", __LINE__ },
+    { NULL, "f32",        OFFSET(type_f32), "32-bit floating-point value.", __LINE__ },
+    { NULL, "f64",        OFFSET(type_f64), "64-bit floating-point value.", __LINE__ },
+    { NULL, "rawptr",     OFFSET(type_rawptr), "Untyped memory address. Convert to a pointer with the correct element type and alignment before dereferencing.", __LINE__ },
+    { NULL, "type_expr",  OFFSET(type_type_expr), "Identifies an Onyx type. Use `typeof` to obtain it from an expression and [[runtime.info]] for runtime reflection.", __LINE__ },
 
-    { "simd", "i8x16",    OFFSET(type_i8x16) },
-    { "simd", "i16x8",    OFFSET(type_i16x8) },
-    { "simd", "i32x4",    OFFSET(type_i32x4) },
-    { "simd", "i64x2",    OFFSET(type_i64x2) },
-    { "simd", "f32x4",    OFFSET(type_f32x4) },
-    { "simd", "f64x2",    OFFSET(type_f64x2) },
-    { "simd", "v128",     OFFSET(type_v128 ) },
+    { "simd", "i8x16",    OFFSET(type_i8x16), "16 parallel lanes with an 8-bit signed integer in each.", __LINE__ },
+    { "simd", "i16x8",    OFFSET(type_i16x8), "8 parallel lanes with a 16-bit signed integer in each.", __LINE__ },
+    { "simd", "i32x4",    OFFSET(type_i32x4), "4 parallel lanes with a 32-bit signed integer in each.", __LINE__ },
+    { "simd", "i64x2",    OFFSET(type_i64x2), "2 parallel lanes with a 64-bit signed integer in each.", __LINE__ },
+    { "simd", "f32x4",    OFFSET(type_f32x4), "4 parallel lanes with a 32-bit floating-point value in each.", __LINE__ },
+    { "simd", "f64x2",    OFFSET(type_f64x2), "2 parallel lanes with a 64-bit floating-point value in each.", __LINE__ },
+    { "simd", "v128",     OFFSET(type_v128 ), "WebAssembly SIMD vector containing 128 uninterpreted bits.", __LINE__ },
     #undef OFFSET
 
     #define OFFSET(member) (isize) &((Context *) 0)->builtins.member
-    { "builtin", "__heap_start", OFFSET(heap_start) },
-    { "builtin", "__stack_top",  OFFSET(stack_top) },
-    { "builtin", "__tls_base",   OFFSET(tls_base) },
-    { "builtin", "__tls_size",   OFFSET(tls_size) },
-    { "builtin", "__tls_align",  OFFSET(tls_align) },
-    { "builtin", "__tls_image",  OFFSET(tls_image) },
-    { "builtin", "__closure_base",   OFFSET(closure_base) },
+    { "builtin", "__heap_start", OFFSET(heap_start), "First address available to the runtime heap.", __LINE__ },
+    { "builtin", "__stack_top",  OFFSET(stack_top), "Current boundary of the program stack in linear memory.", __LINE__ },
+    { "builtin", "__tls_base",   OFFSET(tls_base), "Address of this thread's local data.", __LINE__ },
+    { "builtin", "__tls_size",   OFFSET(tls_size), "Bytes required to store one thread's local data.", __LINE__ },
+    { "builtin", "__tls_align",  OFFSET(tls_align), "Required byte alignment for a thread-local storage block.", __LINE__ },
+    { "builtin", "__tls_image",  OFFSET(tls_image), "Initial data copied into each new thread's local storage.", __LINE__ },
+    { "builtin", "__closure_base",   OFFSET(closure_base), "Address of the captured environment for a closure invocation.", __LINE__ },
     #undef OFFSET
 
-    { NULL, NULL, 0 },
+    { NULL, NULL, 0, NULL, 0 },
 };
 
 
@@ -564,6 +564,15 @@ void initalize_special_globals(Context *context) {
     }
 }
 
+static void introduce_build_option(Context *context, Package *package, char *name,
+                                   AstNode *value, const char *type, const char *notes, u32 line) {
+    symbol_builtin_introduce(context, package->scope, name, value);
+    if (context->doc_info) {
+        DocBuiltin entry = { package, name, type, notes, line };
+        bh_arr_push(context->doc_info->builtins, entry);
+    }
+}
+
 void introduce_build_options(Context *context) {
     // type_expr is either a dense id or the address of a Type_Info.
     type_expr_set_is_info_pointer(context, context->options.generate_type_info);
@@ -583,7 +592,8 @@ void introduce_build_options(Context *context) {
     AstNumLit* runtime_type = make_int_literal(context, context->options.runtime);
     runtime_type->type_node = Runtime_Type;
     add_entities_for_node(&context->entities, NULL, (AstNode *) runtime_type, NULL, NULL);
-    symbol_builtin_introduce(context, p->scope, "runtime", (AstNode *) runtime_type);
+    introduce_build_option(context, p, "runtime", (AstNode *) runtime_type, "Runtime",
+        "Selected host environment. Use its platform capability flags to test for optional services.", __LINE__);
 
     AstType* Target_Type = (AstType *) symbol_raw_resolve(context, p->scope, "Target_Type");
     if (Target_Type == NULL) {
@@ -597,28 +607,34 @@ void introduce_build_options(Context *context) {
     AstNumLit* target_type = make_int_literal(context, target_type_value);
     target_type->type_node = Target_Type;
     add_entities_for_node(&context->entities, NULL, (AstNode *) target_type, NULL, NULL);
-    symbol_builtin_introduce(context, p->scope, "target_type", (AstNode *) target_type);
+    introduce_build_option(context, p, "target_type", (AstNode *) target_type, "Target_Type",
+        "Link mode requested for the current output module.", __LINE__);
 
     AstNumLit *has_platform_file = make_int_literal(context, context->options.platform_file != NULL);
     has_platform_file->type_node = (AstType *) &context->basic_types.type_bool;
-    symbol_builtin_introduce(context, p->scope, "Has_Platform_File", (AstNode *) has_platform_file);
+    introduce_build_option(context, p, "Has_Platform_File", (AstNode *) has_platform_file, "bool",
+        "True when a custom platform source file was supplied.", __LINE__);
 
     AstNumLit* multi_threaded = make_int_literal(context, context->options.use_multi_threading);
     multi_threaded->type_node = (AstType *) &context->basic_types.type_bool;
-    symbol_builtin_introduce(context, p->scope, "Multi_Threading_Enabled", (AstNode *) multi_threaded);
+    introduce_build_option(context, p, "Multi_Threading_Enabled", (AstNode *) multi_threaded, "bool",
+        "Whether this build enables multiple threads and shared memory.", __LINE__);
 
     AstNumLit* debug_mode = make_int_literal(context, context->options.debug_info_enabled);
     debug_mode->type_node = (AstType *) &context->basic_types.type_bool;
-    symbol_builtin_introduce(context, p->scope, "Debug_Mode_Enabled", (AstNode *) debug_mode);
+    introduce_build_option(context, p, "Debug_Mode_Enabled", (AstNode *) debug_mode, "bool",
+        "Whether the compiler was asked to emit debug information.", __LINE__);
 
     AstNumLit* stack_trace = make_int_literal(context, context->options.stack_trace_enabled);
     stack_trace->type_node = (AstType *) &context->basic_types.type_bool;
-    symbol_builtin_introduce(context, p->scope, "Stack_Trace_Enabled", (AstNode *) stack_trace);
+    introduce_build_option(context, p, "Stack_Trace_Enabled", (AstNode *) stack_trace, "bool",
+        "Whether procedure calls record stack trace data.", __LINE__);
 
     Package *info = package_lookup_or_create(context, &context->global_module, "runtime.info", context->global_scope, context->global_scope->created_at);
     AstNumLit *type_info_enabled = make_int_literal(context, context->options.generate_type_info ? 1 : 0);
     type_info_enabled->type_node = (AstType *) &context->basic_types.type_bool;
-    symbol_builtin_introduce(context, info->scope, "Type_Info_Enabled", (AstNode *) type_info_enabled);
+    introduce_build_option(context, info, "Type_Info_Enabled", (AstNode *) type_info_enabled, "bool",
+        "Whether this module includes metadata for runtime reflection.", __LINE__);
 
     AstNumLit* version_major = make_int_literal(context, VERSION_MAJOR);
     version_major->type_node = (AstType *) &context->basic_types.type_i32;
@@ -626,9 +642,12 @@ void introduce_build_options(Context *context) {
     version_minor->type_node = (AstType *) &context->basic_types.type_i32;
     AstNumLit* version_patch = make_int_literal(context, VERSION_PATCH);
     version_patch->type_node = (AstType *) &context->basic_types.type_i32;
-    symbol_builtin_introduce(context, p->scope, "onyx_version_major", (AstNode *) version_major);
-    symbol_builtin_introduce(context, p->scope, "onyx_version_minor", (AstNode *) version_minor);
-    symbol_builtin_introduce(context, p->scope, "onyx_version_patch", (AstNode *) version_patch);
+    introduce_build_option(context, p, "onyx_version_major", (AstNode *) version_major, "i32",
+        "Major version of the compiler processing this source.", __LINE__);
+    introduce_build_option(context, p, "onyx_version_minor", (AstNode *) version_minor, "i32",
+        "Minor version of the compiler processing this source.", __LINE__);
+    introduce_build_option(context, p, "onyx_version_patch", (AstNode *) version_patch, "i32",
+        "Patch version of the compiler processing this source.", __LINE__);
 
 
     i32 os;
@@ -651,7 +670,8 @@ void introduce_build_options(Context *context) {
     AstNumLit* os_type = make_int_literal(context, os);
     os_type->type_node = OS_Type;
     add_entities_for_node(&context->entities, NULL, (AstNode *) os_type, NULL, NULL);
-    symbol_builtin_introduce(context, p->scope, "compiler_os", (AstNode *) os_type);
+    introduce_build_option(context, p, "compiler_os", (AstNode *) os_type, "OS",
+        "Operating system on which the compiler is running.", __LINE__);
 
     i32 arch = 0;
     #if defined(__x86_64__) || defined(_M_X64)
@@ -671,11 +691,13 @@ void introduce_build_options(Context *context) {
     AstNumLit* arch_type = make_int_literal(context, arch);
     arch_type->type_node = Arch_Type;
     add_entities_for_node(&context->entities, NULL, (AstNode *) arch_type, NULL, NULL);
-    symbol_builtin_introduce(context, p->scope, "arch", (AstNode *) arch_type);
+    introduce_build_option(context, p, "arch", (AstNode *) arch_type, "Arch",
+        "Processor architecture on which the compiler is running.", __LINE__);
 
     if (context->options.generate_foreign_info) {
         AstNumLit* foreign_info = make_int_literal(context, 1);
         foreign_info->type_node = (AstType *) &context->basic_types.type_bool;
-        symbol_builtin_introduce(context, p->scope, "Generated_Foreign_Info", (AstNode *) foreign_info);
+        introduce_build_option(context, p, "Generated_Foreign_Info", (AstNode *) foreign_info, "bool",
+        "Defined only when foreign import metadata was requested with `--generate-foreign-info`. Test with `#defined`.", __LINE__);
     }
 }

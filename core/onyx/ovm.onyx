@@ -1,3 +1,6 @@
+/// Load `core:onyx/ovm` to open a library built with `--emit-wasm-dylib` in the Onyx
+/// runtime. Resolve symbols while the library is loaded and discard pointers before
+/// closing it.
 package onyx.ovm
 
 // Bytes reserved per thread for all simultaneously loaded libraries.
@@ -10,10 +13,15 @@ use core
 
 #if runtime.runtime == .Onyx {
     #foreign "ovm" {
+        /// Opens a module from a path given as an address and byte count.
         __dlopen :: (path_data: rawptr, path_len: u32) -> u32 ---
+        /// Releases the loader reference identified by this handle.
         __dlclose :: (handle: u32) -> bool ---
+        /// Looks up an exported data address by name.
         __dlsym_data :: (handle: u32, name_data: rawptr, name_len: u32) -> rawptr ---
+        /// Looks up the table index of a named procedure.
         __dlsym_func :: (handle: u32, name_data: rawptr, name_len: u32) -> u32 ---
+        /// Copies the latest loader diagnostic into a caller-supplied byte buffer.
         __dlerror :: (buf: rawptr, cap: u32) -> u32 ---
     }
 
@@ -45,6 +53,7 @@ use core
     // Private TLS must be zero-initialized and aligned to at most 16 bytes.
     // Loading fails if no contiguous range fits in TLS_Reserve. Closing a
     // library makes its range available for reuse on every thread.
+    /// Loads a shared module by path. A zero handle indicates failure. Consult `last_error` for details.
     load_library :: (path: str) -> u32 {
         return __dlopen(path.data, cast(u32) path.count);
     }
@@ -53,16 +62,19 @@ use core
     // may already be loaded. Data pointers become invalid and saved functions
     // trap on use. Release any library-managed resources before closing.
     // On failure the handle is unchanged. See last_error() for details.
+    /// Releases a loaded module. Stop using symbols from that module before closing it.
     close_library :: (handle: u32) -> bool {
         return __dlclose(handle);
     }
 
+    /// Returns an exported data address valid while the module remains loaded.
     lookup_symbol :: (handle: u32, name: str) -> rawptr {
         return __dlsym_data(handle, name.data, cast(u32) name.count);
     }
 
     // A #cproc value is the function index alone. A normal procedure
     // value is that index plus a null closure.
+    /// Resolves a callable export. Supply the exact procedure type expected by the library.
     lookup_function :: (handle: u32, name: str, $T: type_expr) -> T {
         idx := __dlsym_func(handle, name.data, cast(u32) name.count);
 
@@ -73,6 +85,7 @@ use core
         }
     }
 
+    /// Returns the loader diagnostic for the most recent failure.
     last_error :: () -> str {
         #persist buf: [256] u8;
         n := __dlerror(~~buf, 256);

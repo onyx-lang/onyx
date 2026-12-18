@@ -1,3 +1,19 @@
+/// Associate unique keys with values. Define equality and a consistent [[core.hash.hash]]
+/// for custom keys. A lookup that borrows an entry should be repeated after insertions or
+/// removals.
+///
+/// Check for an absent key separately from a stored zero.
+///
+/// ```onyx
+/// use core {*}
+/// main :: () {
+///     counts := make(Map(str, i32));
+///     defer delete(&counts);
+///     counts->put("seen", 0);
+///     assert(counts->get("seen")->unwrap() == 0, "stored zero");
+///     assert(!counts->get("other"), "missing key");
+/// }
+/// ```
 package core.map
 
 use core
@@ -14,21 +30,32 @@ use core.intrinsics.onyx { __initialize }
 /// the core.hash.hash, and the '==' operator.
 @conv.Custom_Format.{ #solidify format_map {K=Key_Type, V=Value_Type} }
 Map :: struct (Key_Type: type_expr, Value_Type: type_expr) where ValidKey(Key_Type) {
+    /// Owns the bucket and entry arrays.
     allocator : Allocator;
 
+    /// Index of the first entry in each collision chain.
     hashes  : [] i32;
+    /// Dense key-value storage. Removal may move the last entry to another index.
     entries : [..] Entry;
 
+    /// Key and value stored together in a collision chain.
     Entry :: struct {
+        /// Index of the next entry in this bucket.
         next  : i32;
+        /// Cached hash used during lookup and resizing.
         hash  : u32;
+        /// Key compared for equality during lookup.
         key   : Key_Type;
+        /// Value associated with the key.
         value : Value_Type;
     }
 }
 
+/// Key comparison and hashing hooks used to choose and search buckets.
 Map.Key_Operations :: struct (K: type_expr) {}
+/// Computes the hash used for bucket selection. Equal keys must hash identically.
 Map.Key_Operations.hash :: macro t => core.hash.hash(t)
+/// Tests key equivalence within a bucket.
 Map.Key_Operations.eq   :: macro (a, b) => a == b
 
 #local ValidKey :: interface (T: type_expr) {
@@ -43,6 +70,7 @@ Map.Key_Operations.eq   :: macro (a, b) => a == b
 }
 
 
+/// Convenient name for [[core.map.Map]].
 builtin.Map :: Map
 
 
@@ -307,7 +335,9 @@ __for_expansion :: macro (map: &Map($K, $V), $flags: __For_Expansion_Flags, $bod
 // Helper operator overloads for accessing values, accessing
 // values by pointer, and setting values.
 #operator []  macro (map: Map($K, $V), key: K) -> ?V     { return #this_package.Map.get(&map, key); }
+/// Borrows the stored value or returns null for a missing key. Mutations can invalidate the pointer.
 #operator &[] macro (map: Map($K, $V), key: K) -> &V     { return #this_package.Map.get_ptr(&map, key); }
+/// Associates the key with the supplied value, replacing any previous value.
 #operator []= macro (map: Map($K, $V), key: K, value: V) { #this_package.Map.put(&map, key, value); }
 
 //

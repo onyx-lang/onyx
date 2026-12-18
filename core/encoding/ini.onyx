@@ -1,3 +1,27 @@
+/// Load explicitly with `#load "core:encoding/ini"`. Map each section to a nested record
+/// and each setting to a field. Use a buffered reader for input and a writer for output.
+///
+/// Read a port from the `[server]` section of an in-memory configuration.
+///
+/// ```onyx
+/// #load "core:encoding/ini"
+/// use core {*}
+/// use core.encoding.ini
+///
+/// Config :: struct {
+///     server: struct { port: i32; };
+/// }
+///
+/// main :: () {
+///     reader, stream := io.Reader.from_string("[server]\nport=8080\n");
+///     defer cfree(stream);
+///     defer delete(&reader);
+///     config: Config;
+///     status, err := ini.parse_ini_file(&reader, &config);
+///     assert(status == .Success, err.msg);
+///     assert(config.server.port == 8080, "server port");
+/// }
+/// ```
 package core.encoding.ini
 #allow_stale_code
 
@@ -43,15 +67,21 @@ use runtime
 
 //
 // Represents if the parsing was successful or encountered an error.
+/// Indicates whether the configuration was read successfully.
 IniParseResult :: enum {
+    /// The configuration was read successfully.
     Success;
+    /// Parsing stopped at an invalid entry.
     Error;
 }
 
 //
 // Represents an error that occured while parsing.
+/// Location and message for the first reported configuration error.
 IniParseError :: struct {
+    /// Description of the malformed entry.
     msg: str;
+    /// Input line associated with the failure.
     line: u32;
 }
 
@@ -59,6 +89,7 @@ IniParseError :: struct {
 // Parses an ini file into the variable given. Only structures
 // work with this procedure, as the structure provides the section
 // and value names.
+/// Reads sections into a caller-supplied record. Inspect the accompanying error before using the result.
 parse_ini_file :: macro (r: &io.Reader, output_ptr: &$T/type_is_struct) => {
     parse_ini_file_inner :: parse_ini_file_inner
 
@@ -166,6 +197,7 @@ parse_ini_file_inner :: (r: &io.Reader, output_ptr: any) -> (IniParseResult, Ini
 
 //
 // Outputs a two-level structure into an ini file. The inverse of `parse_ini_file`.
+/// Writes a record as sections and key-value pairs. Use the empty-string option to control which fields appear.
 write_ini_file :: macro (w: &io.Writer, output: $T/type_is_struct, leave_empty_strings := false) => {
     write_ini_file_inner :: write_ini_file_inner
 

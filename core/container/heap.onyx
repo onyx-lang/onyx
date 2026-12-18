@@ -1,10 +1,38 @@
+/// Maintain a priority queue with a comparison procedure. Insert items and remove the
+/// highest-priority item without sorting the whole collection. Changing a stored key can
+/// invalidate the heap order.
+///
+/// Process the earliest deadline first. A negative comparison gives the first
+/// argument higher priority.
+///
+/// ```onyx
+/// use core {*}
+///
+/// main :: () {
+///     deadlines := Heap.make(i32, (a, b) => {
+///         if a < b do return -1;
+///         if a > b do return 1;
+///         return 0;
+///     });
+///     defer delete(&deadlines);
+///     deadlines->insert(30);
+///     deadlines->insert(10);
+///     deadlines->insert(20);
+///     assert(deadlines->remove_top()->unwrap() == 10, "earliest deadline");
+///     assert(deadlines->peek_top()->unwrap() == 20, "next deadline");
+/// }
+/// ```
 package core.heap
 
+/// Array-backed binary heap. Use the comparison callback to select which element rises to the root.
 Heap :: struct (T: type_expr) {
+    /// Backing array in heap order. Only the root is guaranteed to have highest priority.
     data: [..] T;
+    /// Ordering callback used when moving values up or down.
     compare: (T, T) -> i32 = null_proc;
 }
 
+/// Convenient name for [[core.heap.Heap]].
 builtin.Heap :: Heap
 
 #overload
@@ -12,6 +40,7 @@ __make_overload :: macro (_: &Heap($T), allocator := context.allocator) -> Heap(
     return Heap.make(T, allocator = allocator);
 }
 
+/// Frees the backing array. Resources owned by individual values remain the caller's responsibility.
 Heap.delete :: (h: &Heap) {
     Array.free(&h.data);
 }
@@ -32,33 +61,40 @@ Heap.copy :: (h: &Heap, allocator := context.allocator) -> Heap(h.T) {
 #overload
 builtin.delete :: Heap.delete
 
+/// Constructs an empty heap with the given ordering and allocator.
 Heap.make :: ($T: type_expr, cmp: (T, T) -> i32 = null_proc, allocator := context.allocator) -> Heap(T) {
     h: Heap(T);
     Heap.init(&h, cmp, allocator);
     return h;
 }
 
+/// Initializes storage and records the comparator. Release any previous allocation first.
 Heap.init :: (use heap: &Heap, cmp: (heap.T, heap.T) -> i32 = null_proc, allocator := context.allocator) {
     Array.init(&data, allocator = allocator);
     compare = cmp;
 }
 
+/// Appends a value and restores order by moving it toward the root in logarithmic time.
 Heap.insert :: (use heap: &Heap, v: heap.T) {
     data << v;
     shift_up(heap, data.count - 1);
 }
 
+/// Inserts one element and restores priority order.
 #operator << macro (heap: Heap($T), v: T) {
     #this_package.Heap.insert(&heap, v);
 }
 
+/// Tests whether any elements remain.
 Heap.empty :: macro (heap: &Heap) => heap.data.count == 0;
 
+/// Returns the root without removing it, or None for an empty heap.
 Heap.peek_top :: (use heap: &Heap) -> ? heap.T {
     if data.count == 0 do return .None;
     return data[0];
 }
 
+/// Removes and returns the root in logarithmic time. An empty heap yields None.
 Heap.remove_top :: (use heap: &Heap) -> ? heap.T {
     if data.count == 0 do return .None;
 
@@ -70,6 +106,7 @@ Heap.remove_top :: (use heap: &Heap) -> ? heap.T {
 
 Heap.pop :: Heap.remove_top
 
+/// Scans the backing array for the first matching element and removes it. Returns None if no element matches.
 Heap.remove :: macro (heap: &Heap, cond: Code) -> ? heap.T {
     shift_down :: shift_down
 

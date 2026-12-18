@@ -50,6 +50,7 @@ __lookup_all_envs :: () {
     all_env = result;
 }
 
+/// Enumerates environment entries provided by the host.
 __get_all_env :: () -> [] Pair(str, str) {
     __lookup_all_envs();
 
@@ -81,6 +82,7 @@ __get_all_env :: () -> [] Pair(str, str) {
     return result;
 }
 
+/// Retrieves one environment variable by name.
 __get_env :: (key: str) -> ? str {
     if overlay_ready {
         if deleted->has(key) do return .None;
@@ -94,6 +96,7 @@ __get_env :: (key: str) -> ? str {
         |> Optional.transform(x => x.second);
 }
 
+/// Sets a named environment variable.
 __set_env :: (key: str, value: str) -> bool {
     ensure_overlay();
     deleted->remove(key);
@@ -101,6 +104,7 @@ __set_env :: (key: str, value: str) -> bool {
     return true;
 }
 
+/// Removes a variable from the host environment.
 __unset_env :: (key: str) -> bool {
     ensure_overlay();
     overlay->remove(key);

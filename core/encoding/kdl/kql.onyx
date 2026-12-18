@@ -9,14 +9,17 @@ Document.query_all :: query_doc_all
 Node.query     :: query_node
 Node.query_all :: query_node_all
 
+/// Finds the first node matching a query from a document or node.
 query :: #match #local {
     query_doc, query_node
 }
 
+/// Lazily visits all matches from a document or node.
 query_all :: #match #local {
     query_doc_all, query_node_all
 }
 
+/// Searches a document for the first matching node and returns None if absent.
 query_doc :: (d: &Document, query: str) -> ? &Node {
     query_iter := query_doc_all(d, query);
     node := iter.next(query_iter);
@@ -25,6 +28,7 @@ query_doc :: (d: &Document, query: str) -> ? &Node {
     return node;
 }
 
+/// Iterates over matching nodes in the document. Keep the document alive throughout.
 query_doc_all :: (d: &Document, query: str) -> Iterator(&Node) {
     arena := alloc.arena.Arena.make(context.allocator, 16 * 1024);
     q     := parse_query(query, alloc.as_allocator(&arena));
@@ -38,6 +42,7 @@ query_doc_all :: (d: &Document, query: str) -> Iterator(&Node) {
     );
 }
 
+/// Searches relative to an existing node and returns the first match.
 query_node :: (n: &Node, query: str) -> ? &Node {
     query_iter := query_node_all(n, query);
     node := iter.next(query_iter);
@@ -46,6 +51,7 @@ query_node :: (n: &Node, query: str) -> ? &Node {
     return node;
 }
 
+/// Iterates over all matches relative to an existing node.
 query_node_all :: (n: &Node, query: str) -> Iterator(&Node) {
     if n == null do return iter.empty(&Node);
 

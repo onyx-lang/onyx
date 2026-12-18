@@ -1,3 +1,27 @@
+/// Encode and decode Protocol Buffer messages using field numbers and wire types. Use the
+/// generated message metadata when available. Keep field numbers stable when extending a
+/// message.
+///
+/// Round-trip a counter. In the field tag, `1` is the field number and `13` is the
+/// Protobuf type code for `uint32`.
+///
+/// ```onyx
+/// use core {*}
+/// use core.encoding.protobuf
+///
+/// @protobuf.Message
+/// Counter :: struct {
+///     @protobuf.Field.{1, 13}
+///     count: u32;
+/// }
+///
+/// main :: () {
+///     bytes := protobuf.marshal(Counter.{ count = 150 })->unwrap();
+///     defer str.free(bytes);
+///     counter := protobuf.unmarshal(bytes, Counter)->unwrap();
+///     assert(counter.count == 150, "decoded count");
+/// }
+/// ```
 package core.encoding.protobuf
 #allow_stale_code
 
@@ -5,25 +29,40 @@ package core.encoding.protobuf
 // Descriptor types
 //
 
+/// Cached layout for a message type.
 Proto_Message_Descriptor :: struct {
+    /// Descriptors for the message's declared fields.
     fields: [] Proto_Field_Descriptor
     // proto_field_number -> fields index+1; 0 means missing
+    /// Maps a field number to its index plus one. Zero indicates no match.
     by_number: [] i32
 }
 
+/// Runtime mapping between one wire field and its storage in an Onyx message.
 Proto_Field_Descriptor :: struct {
+    /// True when the field tracks presence separately.
     is_optional:        bool
+    /// True when the message can carry multiple occurrences.
     is_repeated:        bool
+    /// True for an alternative of a tagged union.
     is_oneof:           bool
+    /// Byte offset used to access the optional payload.
     optional_offset:    u16
+    /// Size in bytes of the union discriminant.
     oneof_tag_size:     u16
+    /// Discriminant selecting this alternative.
     oneof_tag:          u32
 
+    /// Byte displacement from the message base.
     field_offset:       i32
+    /// In-memory field width in bytes.
     field_size:         i32
+    /// Onyx type used to access the stored value.
     field_type:         type_expr
 
+    /// Protocol Buffer type that determines encoding.
     proto_field_type:   _Field_Type
+    /// Numeric identifier in a serialized message.
     proto_field_number: i32
 }
 
@@ -32,8 +71,15 @@ Proto_Field_Descriptor :: struct {
 // Tag Types
 //
 
+/// Tag marking a record as a serializable Protocol Buffer message.
 Message :: #distinct void
-Field   :: struct { number: i32; protobuf_type: u32 }
+/// Describes how a record member maps to a numbered Protocol Buffer field.
+Field :: struct {
+    /// Positive field number used to identify this member on the wire.
+    number: i32;
+    /// Protocol Buffer type code for the field.
+    protobuf_type: u32;
+}
 
 
 #package
@@ -68,6 +114,7 @@ _Field_Type :: enum {
     SINT64 :: 18
 }
 
+/// Sets the active case number using the union's discriminant width.
 write_union_tag :: (base: rawptr, tag: u32, size: u16) {
     switch size {
         case 1 do *cast(&u8)  base = ~~ tag
@@ -78,6 +125,7 @@ write_union_tag :: (base: rawptr, tag: u32, size: u16) {
     }
 }
 
+/// Reads the active case number using the union's discriminant width.
 read_union_tag :: (base: rawptr, size: u16) -> u32 {
     switch size {
         case 1 do return ~~ *cast(&u8)  base

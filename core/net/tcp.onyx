@@ -12,60 +12,89 @@ use runtime
 
 // Should TCP_Connection be an abstraction of both the client and the server?
 // Or is there not enough shared between them to justify that?
+/// Couples a socket to an event queue. Closing the event iterator releases queued payloads.
 TCP_Connection :: struct {
+    /// Underlying connection or listener.
     socket: Socket
 
+    /// Owns event payloads until the iterator closes.
     event_allocator: Allocator
+    /// Notifications waiting to be consumed.
     events: [..] TCP_Event
+    /// Index of the next notification.
     event_cursor := 0
 }
 
+/// A queued notification. Match on `kind` before casting `data`. Copy anything needed beyond the iteration.
 TCP_Event :: struct {
+    /// Selects the record type stored at `data`.
     kind: Kind
+    /// Borrowed event payload, valid until iterator cleanup.
     data: rawptr
 
+    /// Selects the payload stored at the event's data pointer.
     Kind :: enum {
+        /// No event has been assigned.
         Undefined
+        /// A peer connected.
         Connection
+        /// A peer disconnected.
         Disconnection
+        /// Bytes were received.
         Data
+        /// The socket is ready for reading.
         Ready
     }
 
+    /// Identifies a newly connected peer.
     Connection :: struct {
+        /// Remote endpoint associated with this event.
         address : &SocketAddress
 
         // This is only set when the event is coming from the server.
+        /// Client record for server-side events only.
         client  : &TCP_Server.Client
     }
 
+    /// Identifies the peer that disconnected.
     Disconnection :: struct {
+        /// Remote endpoint associated with this event.
         address: &SocketAddress
 
         // This is only set when the event is coming from the server.
+        /// Client record for server-side events only.
         client  : &TCP_Server.Client
     }
 
+    /// Borrowed bytes and their sender. Copy the contents before event cleanup to retain them.
     Data :: struct {
+        /// Remote endpoint associated with this event.
         address: &SocketAddress
         // This is only set when the event is coming from the server.
+        /// Client record for server-side events only.
         client  : &TCP_Server.Client
 
+        /// Bytes received from the peer.
         contents: [] u8
     }
 
+    /// Identifies a readable connection.
     Ready :: struct {
+        /// Remote endpoint associated with this event.
         address: &SocketAddress
         // This is only set when the event is coming from the server.
+        /// Client record for server-side events only.
         client : &TCP_Server.Client
     }
 }
 
 // Iterator implementation for TCP_Connection
+/// Rewinds the cursor to the first queued event.
 TCP_Connection.iter_open :: (use conn: &TCP_Connection) {
     conn.event_cursor = 0
 }
 
+/// Returns the next queued event or None once the queue has been visited.
 TCP_Connection.iter_next :: (use conn: &TCP_Connection) -> ? TCP_Event {
     if event_cursor == events.count do return .None
 
@@ -73,6 +102,7 @@ TCP_Connection.iter_next :: (use conn: &TCP_Connection) -> ? TCP_Event {
     return events[event_cursor]
 }
 
+/// Releases event records and received bytes using the connection's event allocator.
 TCP_Connection.iter_close :: (use conn: &TCP_Connection) {
     for events {
         switch it.kind {
@@ -92,16 +122,24 @@ TCP_Connection.iter_close :: (use conn: &TCP_Connection) {
 // TCP Server
 //
 
+/// Polls a bounded set of clients. Use [[TCP_Server.event_iter]] to drive the server and process notifications.
 TCP_Server :: struct {
+    /// Listener and event queue.
     use connection: TCP_Connection
 
+    /// Fixed collection of slots, each holding at most one connected client.
     clients: [] ? Client
+    /// Number of occupied slots.
     client_count: u32; // max clients is stored as clients.count.
 
+    /// Controls whether the server continues polling.
     alive         := true
+    /// Polling interval in milliseconds.
     pulse_time_ms := 500
 
+    /// Receive incoming bytes into Data events instead of only announcing readiness.
     emit_data_events := true
+    /// Allow repeated readiness notifications for a client.
     emit_ready_event_multiple_times := false
 }
 
@@ -115,30 +153,44 @@ TCP_Server.event_iter      :: tcp_server_event_iter
 TCP_Server.kill_client     :: tcp_server_kill_client
 TCP_Server.transfer_client :: tcp_server_transfer_client
 
+/// Connection managed by a TCP server. Detach it before taking over socket management.
 TCP_Server.Client :: struct {
+    /// Socket used for client traffic.
     use socket  : Socket
+    /// Remote endpoint of the accepted connection.
     address : SocketAddress
+    /// Per-connection application state.
     state   : State
+    /// Server responsible for servicing this connection.
     server  : &TCP_Server
 
+    /// Whether a pending event already reports readable data.
     recv_ready_event_present := false
 
+    /// Connection lifetime as tracked by the server.
     State :: enum {
+        /// The client is active.
         Alive
+        /// A close request is being processed.
         Being_Killed
+        /// Shutdown is in progress.
         Dying
+        /// The client is no longer active.
         Dead
     }
 }
 
+/// Acknowledges a receive notification so the server can report further input.
 TCP_Server.Client.read_complete :: (use this: &TCP_Server.Client) {
     recv_ready_event_present = false
 }
 
+/// Moves responsibility for this connection to another server.
 TCP_Server.Client.transfer :: (use this: &TCP_Server.Client, new_server: &TCP_Server) -> ? TCP_Server.Client {
     return tcp_server_transfer_client(server, this, new_server)
 }
 
+/// Removes this connection from server management.
 TCP_Server.Client.detach :: (use this: &TCP_Server.Client) -> (res: Socket) {
     res = this.socket
 
@@ -153,6 +205,7 @@ TCP_Server.Client.detach :: (use this: &TCP_Server.Client) -> (res: Socket) {
     return
 }
 
+/// Allocates a server with a fixed number of client slots. Returns null if the IPv4 socket cannot be created.
 tcp_server_make :: (max_clients := 32, allocator := context.allocator) -> &TCP_Server {
     maybe_socket := socket_create(.Inet, .Stream, .IP); // IPv6?
     if maybe_socket.Err do return null
@@ -170,6 +223,7 @@ tcp_server_make :: (max_clients := 32, allocator := context.allocator) -> &TCP_S
     return server
 }
 
+/// Binds to all IPv4 interfaces on the specified port and starts listening.
 tcp_server_listen :: (use server: &TCP_Server, port: u16) -> bool {
     sa: SocketAddress
     make_ipv4_address(&sa, "0.0.0.0", port)
@@ -180,6 +234,7 @@ tcp_server_listen :: (use server: &TCP_Server, port: u16) -> bool {
     return true
 }
 
+/// Marks the server inactive and shuts down connections.
 tcp_server_stop :: (use server: &TCP_Server) {
     server.alive = false
 
@@ -193,6 +248,7 @@ tcp_server_stop :: (use server: &TCP_Server) {
     server.socket->close()
 }
 
+/// Checks for new connections and activity, queuing events for the current iteration.
 tcp_server_pulse :: (use server: &TCP_Server) -> bool {
     //
     // Check for new connection
@@ -317,10 +373,12 @@ tcp_server_pulse :: (use server: &TCP_Server) -> bool {
     return server.alive
 }
 
+/// Attempts one send to a client. Use [[socket_send]] directly when partial sends matter.
 tcp_server_send :: (use server: &TCP_Server, client: &TCP_Server.Client, data: [] u8) {
     client.socket->send(data)
 }
 
+/// Sends to each live client except the optional excluded client.
 tcp_server_broadcast :: (use server: &TCP_Server, data: [] u8, except: &TCP_Server.Client = null) {
     for& clients {
         if !*it do continue
@@ -333,6 +391,7 @@ tcp_server_broadcast :: (use server: &TCP_Server, data: [] u8, except: &TCP_Serv
     }
 }
 
+/// Drives the server loop and dispatches events through the supplied switch cases.
 tcp_server_handle_events :: macro (server: &TCP_Server, handler: Code) {
     while server->pulse() {
         for Iterator.from(&server.connection) {
@@ -341,6 +400,7 @@ tcp_server_handle_events :: macro (server: &TCP_Server, handler: Code) {
     }
 }
 
+/// Advances the server as needed to yield queued events. Process event payloads before advancing.
 tcp_server_event_iter :: (server: &TCP_Server) -> Iterator(TCP_Event) {
     return Iterator.generator_no_copy(
         new(.{ server = server, inner_iter = Optional.empty(Iterator(TCP_Event)) })
@@ -367,12 +427,14 @@ tcp_server_event_iter :: (server: &TCP_Server) -> Iterator(TCP_Event) {
     )
 }
 
+/// Marks a client for removal and closes both directions of its socket.
 tcp_server_kill_client :: (use server: &TCP_Server, client: &TCP_Server.Client) {
     client.state = .Being_Killed
     client.socket->shutdown(.ReadWrite)
     client.socket->close()
 }
 
+/// Transfers a connection to another server. Returns None if the destination has no free slots.
 tcp_server_transfer_client :: (server: &TCP_Server, client: &TCP_Server.Client, other_server: &TCP_Server) -> ? TCP_Server.Client {
     if other_server.client_count >= other_server.clients.count do return .None
 
@@ -404,7 +466,9 @@ tcp_server_transfer_client :: (server: &TCP_Server, client: &TCP_Server.Client, 
 // TCP Client
 //
 
+/// Client-side socket and queued notifications.
 TCP_Client :: struct {
+    /// Socket and event queue used by the client.
     use connection: TCP_Connection
 }
 

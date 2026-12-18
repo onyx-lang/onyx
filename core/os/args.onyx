@@ -3,6 +3,7 @@ package core.os
 use runtime
 use core.iter
 
+/// Returns host-provided command-line arguments as byte strings using the requested allocator.
 args :: (allocator := context.allocator) -> (result: [] str) {
     args := runtime.platform.__args(allocator)
 

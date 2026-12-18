@@ -1,3 +1,6 @@
+/// Start work on another thread and wait for completion before reclaiming shared
+/// arguments. Use [[core.sync]] to coordinate concurrent access. Requires a platform with
+/// threading enabled.
 package core.thread
 
 use runtime
@@ -18,12 +21,16 @@ Thread_ID :: #type i32
 /// Represents a thread. Currently, this is very simple; just the id
 /// of the thread and whether or not it is alive.
 Thread :: struct {
+    /// Identifier assigned by the threading runtime.
     id    : Thread_ID;
     /// 1 while the worker is running, 0 after `__exited`. Futex wait word.
     join_word : i32;
+    /// Whether the worker has yet to exit.
     alive : bool;
 
+    /// Base of the worker's stack allocation.
     stack_base : rawptr
+    /// Base address of this worker's thread-local storage.
     tls_base   : rawptr
 }
 
@@ -97,6 +104,8 @@ __initialize :: () {
 
 // New threads already start with zeroed TLS. Reset a reused library range
 // on the main thread and every worker whose TLS is still live.
+/// @internal
+/// Clears a library’s range of thread-local storage before that range can be reused.
 __clear_dylib_tls :: (offset: u32, size: u32) {
     sync.scoped_mutex(&thread_mutex)
     memory.set(memory.ptr_add(main_tls_base, offset), 0, size)

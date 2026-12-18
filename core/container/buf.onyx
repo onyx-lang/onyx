@@ -10,10 +10,13 @@ use core.memory
 ///     b[0] = 1;
 ///     delete(&b);
 Buf :: struct (T: type_expr) {
+    /// Owned contiguous element storage.
     data: [] T;
+    /// Used to release the slice.
     allocator: Allocator;
 }
 
+/// Convenient name for [[core.slice.Buf]].
 builtin.Buf :: Buf
 
 /// Allocates `n` zeroed elements.
@@ -57,10 +60,12 @@ Buf.clear :: (b: &Buf($T)) {
     memory.set(b.data.data, 0, b.data.count * sizeof T);
 }
 
+/// Returns the length of the owned slice.
 Buf.count :: (b: &Buf) -> i32 {
     return b.data.count;
 }
 
+/// Tests whether the owned slice has zero length.
 Buf.empty :: (b: &Buf) -> bool {
     return b.data.count == 0;
 }
@@ -70,14 +75,17 @@ Buf.as_slice :: (b: &Buf) -> [] b.T {
     return b.data;
 }
 
+/// Reads the element at a valid zero-based index.
 #operator [] macro (b: Buf($T), idx: i32) -> T {
     return b.data[idx];
 }
 
+/// Replaces an existing element at a valid index without growing the collection.
 #operator []= macro (b: Buf($T), idx: i32, value: T) {
     b.data[idx] = value;
 }
 
+/// Borrows a pointer to the indexed element. Keep the backing storage alive.
 #operator &[] macro (b: Buf($T), idx: i32) -> &T {
     return &b.data[idx];
 }

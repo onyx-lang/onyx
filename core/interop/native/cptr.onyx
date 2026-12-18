@@ -14,13 +14,16 @@ package core
 // methods, namely: read(), extract_str(), and to_rawptr().
 //
 
+/// Typed native address outside the ordinary Onyx pointer representation. Keep the host allocation alive during access.
 @conv.Custom_Format.{ #solidify cptr.format {T=T} }
 cptr :: struct (T: type_expr) {
+    /// Numeric address in the host address space.
     data: u64;
 }
 
 //
 // Creates a new C-pointer from an Onyx pointer.
+/// Converts a pointer into linear memory to the corresponding native address.
 cptr.make :: macro (ptr: &$T) -> cptr(T) {
     __cptr_make :: __cptr_make
     return .{ __cptr_make(ptr) };
@@ -28,6 +31,7 @@ cptr.make :: macro (ptr: &$T) -> cptr(T) {
 
 //
 // Extract the data out of a C pointer into a buffer in the Onyx memory.
+/// Copies a value of the pointed-to type from readable native storage.
 cptr.read :: #match {
     //
     // Special, error-inducing case for cptr(void)
@@ -46,13 +50,21 @@ cptr.read :: #match {
 
 //
 // Helper procedures for quickly reading an integer of various sizes.
+/// Reads an unsigned 8-bit integer from native storage.
 cptr.read_u8  :: (this: cptr(u8))  => __cptr_read_u8(this.data);
+/// Reads an unsigned 16-bit integer from native storage.
 cptr.read_u16 :: (this: cptr(u16)) => __cptr_read_u16(this.data);
+/// Reads an unsigned 32-bit integer from native storage.
 cptr.read_u32 :: (this: cptr(u32)) => __cptr_read_u32(this.data);
+/// Reads an unsigned 64-bit integer from native storage.
 cptr.read_u64 :: (this: cptr(u64)) => __cptr_read_u64(this.data);
+/// Reads a signed 8-bit integer from native storage.
 cptr.read_i8  :: (this: cptr(i8))  => cast(i8)  __cptr_read_u8(this.data);
+/// Reads a signed 16-bit integer from native storage.
 cptr.read_i16 :: (this: cptr(i16)) => cast(i16) __cptr_read_u16(this.data);
+/// Reads a signed 32-bit integer from native storage.
 cptr.read_i32 :: (this: cptr(i32)) => cast(i32) __cptr_read_u32(this.data);
+/// Reads a signed 64-bit integer from native storage.
 cptr.read_i64 :: (this: cptr(i64)) => cast(i64) __cptr_read_u64(this.data);
 
 //
@@ -62,8 +74,10 @@ cptr.read_i64 :: (this: cptr(i64)) => cast(i64) __cptr_read_u64(this.data);
 // procedure returns the length of the string as given
 // by strlen(). This exists because iterating byte by byte
 // using __cptr_read_u8 would be slow compared to strlen().
+/// Copies native string bytes into the destination. An empty destination queries the length.
 cptr.extract_str :: (this: cptr(u8), dest: [] u8) => __cptr_extract_str(this.data, dest);
 
+/// Copies a NUL-terminated native string into a new Onyx byte slice.
 cptr.copy_str :: (this: cptr(u8), allocator := context.allocator) -> [] u8 {
     length := cptr.extract_str(this, .[])
     buffer := make([] u8, length, allocator)
@@ -74,6 +88,7 @@ cptr.copy_str :: (this: cptr(u8), allocator := context.allocator) -> [] u8 {
 //
 // This procedure attempts to convert a C-pointer back into an
 // Onyx pointer, if the pointer lives with the Onyx memory space.
+/// Converts a native address inside linear memory back to an Onyx pointer. Null maps to null.
 cptr.to_rawptr :: (this: cptr($T)) -> &T {
     // I'm treating NULL as more of a concept, than as an actual value here,
     // because if something returns a NULL pointer, it should logically map
@@ -89,15 +104,18 @@ cptr.to_rawptr :: (this: cptr($T)) -> &T {
     return ~~(this.data - mem_base_ptr + 1);
 }
 
+/// Reinterprets the same native address as another element type without validation.
 cptr.as_unsafe :: (this: cptr($T), $new_type: type_expr) -> cptr(new_type) {
     return .{ this.data };
 }
 
+/// Reads the element at the given signed offset. No bounds check is performed.
 cptr.at :: (this: cptr($T), index: i32) -> T {
     elem := this + index;
     return elem->read();
 }
 
+/// Prints the element type and native hexadecimal address.
 cptr.format :: (output: &conv.Format_Output, format: &conv.Format, p: &cptr($T)) {
     conv.format(output, "cptr({})[0x{b16}]", T, p.data);
 }
@@ -105,6 +123,7 @@ cptr.format :: (output: &conv.Format_Output, format: &conv.Format, p: &cptr($T))
 
 //
 // Allows for pointer addition.
+/// Offsets the native address by a signed number of elements of the pointed-to type.
 #operator + macro (p: cptr($T), v: i32) -> cptr(T) {
     return .{ p.data + ~~(v * sizeof T) };
 }

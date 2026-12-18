@@ -1,3 +1,6 @@
+/// @internal
+/// Lift and lower guest values at WebAssembly component boundaries. Generated
+/// bindings use these routines to manage returned allocations.
 package runtime.component.abi
 
 use runtime
@@ -15,157 +18,191 @@ use core.intrinsics.wasm {
 // cm32p2_realloc and cm32p2_initialize are the names wasm-tools
 // standard32 expects on the core module.
 
+/// Integer representation of a wasm32 pointer.
 uintptr :: #type u32
 
+/// Whether component runtime initialization has completed.
 initialized: bool
 
+/// Converts a guest pointer to a wasm32 linear memory address.
 ptr_u32 :: (p: rawptr) -> u32 {
     if p == null do return 0;
     return cast(u32) cast(uintptr) p;
 }
 
+/// Interprets a wasm32 address as a guest pointer.
 u32_ptr :: (v: u32) -> rawptr {
     return cast(rawptr) cast(uintptr) v;
 }
 
+/// Aborts the current WebAssembly call on an ABI violation.
 trap :: () {
     unreachable();
 }
 
+/// Reads a `u8` at the given guest byte address.
 load_u8 :: (addr: u32) -> u8 {
     v: u8 = 0;
     memory.copy(&v, u32_ptr(addr), 1);
     return v;
 }
 
+/// Reads a `u16` at the given guest byte address.
 load_u16 :: (addr: u32) -> u16 {
     v: u16 = 0;
     memory.copy(&v, u32_ptr(addr), 2);
     return v;
 }
 
+/// Reads a `u32` at the given guest byte address.
 load_u32 :: (addr: u32) -> u32 {
     v: u32 = 0;
     memory.copy(&v, u32_ptr(addr), 4);
     return v;
 }
 
+/// Reads a `u64` at the given guest byte address.
 load_u64 :: (addr: u32) -> u64 {
     v: u64 = 0;
     memory.copy(&v, u32_ptr(addr), 8);
     return v;
 }
 
+/// Reads a `i8` at the given guest byte address.
 load_i8 :: (addr: u32) -> i8 {
     return cast(i8) load_u8(addr);
 }
 
+/// Reads a `i16` at the given guest byte address.
 load_i16 :: (addr: u32) -> i16 {
     return cast(i16) load_u16(addr);
 }
 
+/// Reads a `i32` at the given guest byte address.
 load_i32 :: (addr: u32) -> i32 {
     return cast(i32) load_u32(addr);
 }
 
+/// Reads a `i64` at the given guest byte address.
 load_i64 :: (addr: u32) -> i64 {
     return cast(i64) load_u64(addr);
 }
 
+/// Reads a `f32` at the given guest byte address.
 load_f32 :: (addr: u32) -> f32 {
     v: f32 = 0;
     memory.copy(&v, u32_ptr(addr), 4);
     return v;
 }
 
+/// Reads a `f64` at the given guest byte address.
 load_f64 :: (addr: u32) -> f64 {
     v: f64 = 0;
     memory.copy(&v, u32_ptr(addr), 8);
     return v;
 }
 
+/// Reads a `bool` at the given guest byte address.
 load_bool :: (addr: u32) -> bool {
     b := load_u8(addr);
     if b > 1 do trap();
     return b == 1;
 }
 
+/// Writes a `u8` at the given guest byte address.
 store_u8 :: (addr: u32, v: u8) {
     tmp := v;
     memory.copy(u32_ptr(addr), &tmp, 1);
 }
 
+/// Writes a `u16` at the given guest byte address.
 store_u16 :: (addr: u32, v: u16) {
     tmp := v;
     memory.copy(u32_ptr(addr), &tmp, 2);
 }
 
+/// Writes a `u32` at the given guest byte address.
 store_u32 :: (addr: u32, v: u32) {
     tmp := v;
     memory.copy(u32_ptr(addr), &tmp, 4);
 }
 
+/// Writes a `u64` at the given guest byte address.
 store_u64 :: (addr: u32, v: u64) {
     tmp := v;
     memory.copy(u32_ptr(addr), &tmp, 8);
 }
 
+/// Writes a `i8` at the given guest byte address.
 store_i8 :: (addr: u32, v: i8) {
     store_u8(addr, cast(u8) v);
 }
 
+/// Writes a `i16` at the given guest byte address.
 store_i16 :: (addr: u32, v: i16) {
     store_u16(addr, cast(u16) v);
 }
 
+/// Writes a `i32` at the given guest byte address.
 store_i32 :: (addr: u32, v: i32) {
     store_u32(addr, cast(u32) v);
 }
 
+/// Writes a `i64` at the given guest byte address.
 store_i64 :: (addr: u32, v: i64) {
     store_u64(addr, cast(u64) v);
 }
 
+/// Writes a `f32` at the given guest byte address.
 store_f32 :: (addr: u32, v: f32) {
     tmp := v;
     memory.copy(u32_ptr(addr), &tmp, 4);
 }
 
+/// Writes a `f64` at the given guest byte address.
 store_f64 :: (addr: u32, v: f64) {
     tmp := v;
     memory.copy(u32_ptr(addr), &tmp, 8);
 }
 
+/// Writes a `bool` at the given guest byte address.
 store_bool :: (addr: u32, v: bool) {
     b: u8 = 0;
     if v do b = 1;
     store_u8(addr, b);
 }
 
+/// Widens the low 32 bits to 64 bits without sign extension.
 zext_i32 :: (v: i32) -> i64 {
     return cast(i64) cast(u64) cast(u32) v;
 }
 
+/// Reinterprets the bits of a `f32` as `i32` without numeric conversion.
 f32_as_i32 :: (v: f32) -> i32 {
     return reinterpret_f32(v);
 }
 
+/// Reinterprets the bits of a `i32` as `f32` without numeric conversion.
 i32_as_f32 :: (v: i32) -> f32 {
     return reinterpret_i32(v);
 }
 
+/// Reinterprets the bits of a `f64` as `i64` without numeric conversion.
 f64_as_i64 :: (v: f64) -> i64 {
     return reinterpret_f64(v);
 }
 
+/// Reinterprets the bits of a `i64` as `f64` without numeric conversion.
 i64_as_f64 :: (v: i64) -> f64 {
     return reinterpret_i64(v);
 }
 
+/// Traps if the code point is outside the Unicode scalar range.
 check_char :: (c: u32) {
     if !utf8.valid_rune(cast(i32) c) do trap();
 }
 
+/// Checks the byte range for well-formed UTF-8.
 utf8_ok :: (p: rawptr, len: i32) -> bool {
     if len < 0 do return false;
     if len == 0 do return true;
@@ -179,6 +216,7 @@ utf8_ok :: (p: rawptr, len: i32) -> bool {
     return true;
 }
 
+/// Initializes runtime state once before a component call.
 initialize :: () {
     if initialized do return;
     initialized = true;
@@ -188,6 +226,7 @@ initialize :: () {
 
 #export "cm32p2_initialize" initialize
 
+/// Resizes a canonical ABI buffer while preserving the overlapping bytes.
 realloc :: (old_ptr: u32, old_size: u32, align: u32, new_size: u32) -> u32 {
     if !initialized do initialize();
     if align == 0 do align = 1;
@@ -212,29 +251,36 @@ realloc :: (old_ptr: u32, old_size: u32, align: u32, new_size: u32) -> u32 {
 
 #export "cm32p2_realloc" realloc
 
+/// Releases a guest allocation. Zero is a no-op.
 free_bytes :: (p: u32) {
     if p == 0 do return;
     raw_free(context.allocator, u32_ptr(p));
 }
 
+/// Allocates aligned guest storage for an ABI buffer.
 alloc_bytes :: (align: u32, size: u32) -> u32 {
     if size == 0 do return 0;
     return realloc(0, 0, align, size);
 }
 
 // Return values the host still has to copy out. Freed by the post-return export.
+/// Guest addresses awaiting exported result cleanup.
 post_ptrs: [..] u32
+/// Offsets delimiting nested scopes for exported result cleanup.
 post_marks: [..] i32
 
+/// Begins a nested cleanup scope for exported result cleanup.
 post_push :: () {
     post_marks << post_ptrs.count;
 }
 
+/// Schedules a nonzero allocation for exported result cleanup.
 post_add :: (p: u32) {
     if p == 0 do return;
     post_ptrs << p;
 }
 
+/// Pops a scope and releases its allocations during exported result cleanup.
 post_free :: () {
     if post_marks.count <= 0 do trap();
     start := post_marks[post_marks.count - 1];
@@ -246,18 +292,23 @@ post_free :: () {
 }
 
 // Temporary ABI buffers for an import call. Freed before the import returns to user code.
+/// Guest addresses awaiting temporary import buffer cleanup.
 temp_ptrs: [..] u32
+/// Offsets delimiting nested scopes for temporary import buffer cleanup.
 temp_marks: [..] i32
 
+/// Begins a nested cleanup scope for temporary import buffer cleanup.
 temp_push :: () {
     temp_marks << temp_ptrs.count;
 }
 
+/// Schedules a nonzero allocation for temporary import buffer cleanup.
 temp_add :: (p: u32) {
     if p == 0 do return;
     temp_ptrs << p;
 }
 
+/// Pops a scope and releases its allocations during temporary import buffer cleanup.
 temp_free :: () {
     if temp_marks.count <= 0 do trap();
     start := temp_marks[temp_marks.count - 1];
@@ -268,16 +319,19 @@ temp_free :: () {
     temp_ptrs.count = start;
 }
 
+/// Records an allocation for cleanup according to its ownership.
 note_alloc :: (p: u32, owned: bool) {
     if owned do post_add(p);
     else do temp_add(p);
 }
 
+/// Returns the address of the first byte of a string.
 str_ptr :: (s: str) -> i32 {
     if s.count <= 0 do return 0;
     return cast(i32) ptr_u32(s.data);
 }
 
+/// Copies guest UTF-8 bytes into the context allocator.
 clone_string :: (ptr: u32, len: u32) -> str {
     if len == 0 do return .{};
     raw := u32_ptr(ptr);
@@ -288,16 +342,19 @@ clone_string :: (ptr: u32, len: u32) -> str {
     return .{ cast([&] u8) buf, cast(i32) len };
 }
 
+/// Copies a guest string and releases its source allocation.
 take_string :: (ptr: u32, len: u32) -> str {
     s := clone_string(ptr, len);
     free_bytes(ptr);
     return s;
 }
 
+/// Reads a pointer and length pair, copies the string and releases the original bytes.
 lift_string_at :: (addr: u32) -> str {
     return take_string(load_u32(addr), load_u32(addr + 4));
 }
 
+/// Writes the address and byte length. Owned results are copied for post-return cleanup.
 store_string :: (addr: u32, s: str, owned: bool) {
     if s.count <= 0 {
         store_u32(addr, 0);

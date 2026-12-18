@@ -1,0 +1,52 @@
+use core {*}
+
+main :: (args: [] cstr) {
+    data := os.get_contents(str.as_str(args[args.count - 1]));
+    d := doc.load(data)->expect("Expected documentation version 2");
+    assert(!doc.load("ODOC\x01\x00\x00\x00"), "Accepts old version");
+    assert(!doc.load("bad"), "Accepts truncated header");
+    assert(!doc.load(data[0 .. 52]), "Accepts truncated offset table");
+    assert(d.header.version == 2, "Version mismatch");
+    checks := 0;
+    for &pkg in d.packages {
+        if pkg.qualified_name == "core.doc" {
+            assert(d.packages[pkg.parent].qualified_name == "core", "Wrong parent package");
+            checks += 1;
+        }
+    }
+    for &item in d.structures {
+        if item.name == "Box.Entry" && item.members[0].type == "T" && str.contains(item.members[0].notes, "payload") do checks += 1;
+        if item.name != "Point" do continue;
+        assert(str.contains(item.notes, "A position"), "Missing type notes");
+        assert(str.contains(item.members[0].notes, "edge of the screen."), "Truncated long field notes");
+        assert(str.contains(item.members[0].notes, "outside the viewport."), "Missing second line of field notes");
+        assert(str.contains(item.members[1].notes, "Vertical"), "Corrupted adjacent field notes");
+        assert(item.members[0].default_value == "3", "Field default");
+        assert(str.contains(item.methods[0].notes, "sum"), "Missing nested method notes");
+        checks += 1;
+    }
+    for &item in d.enumerations {
+        if item.name == "Direction" && str.contains(item.values[1].notes, "back") do checks += 1;
+    }
+    for &item in d.unions {
+        if item.name == "Choice" && str.contains(item.variants[0].notes, "supplied") do checks += 1;
+    }
+    for &item in d.procedures {
+        if item.name == "horizontal" && item.overloads.count == 2 do checks += 1;
+        if item.name == "offset" && item.params[1].default_value == "Scale + 1" && item.return_type == "Axis" do checks += 1;
+    }
+    for &item in d.declarations {
+        if item.name == "i32" && item.kind == "builtin" && str.contains(item.notes, "signed") do checks += 1;
+        if item.name == "observed" && item.kind == "variable" && str.contains(item.source, "i32") do checks += 1;
+        if item.name == "Point.unit" && item.source == "1" do checks += 1;
+        if item.name == "Scale" && item.source == "2" do checks += 1;
+        if item.name == "Axis" && item.kind == "alias" do checks += 1;
+        if item.name == "Comparable" && item.kind == "interface" do checks += 1;
+        if item.name == "hidden" && item.visibility == .Local do checks += 1;
+    }
+    for &op in d.operators {
+        if op.spelling == "+" && str.contains(op.procedure.notes, "coordinates") do checks += 1;
+    }
+    assert(checks == 15, "Missing documentation records");
+    println("ODOC v2 round trip passed");
+}

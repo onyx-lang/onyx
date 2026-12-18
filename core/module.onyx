@@ -1,3 +1,6 @@
+/// Import `use core {*}` to bring the common types, output routines and subpackages into
+/// scope. For a smaller namespace, select just the names you need with `use core {println,
+/// math}`.
 package core
 
 use runtime

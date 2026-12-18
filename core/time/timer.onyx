@@ -3,10 +3,13 @@ package core.time
 /// One-shot deadline. `wait` sleeps until it fires (or returns immediately if
 /// it already has). No thread and no channel: pair this with `sleep` / `Instant`.
 Timer :: struct {
+    /// Wall time when the timer fires.
     deadline: Instant;
+    /// True after cancellation and before reset.
     stopped: bool;
 }
 
+/// Schedules a one-shot deadline relative to the current wall time.
 Timer.make :: (d: Duration) -> Timer {
     return .{
         deadline = Instant.now() + d,
@@ -14,20 +17,24 @@ Timer.make :: (d: Duration) -> Timer {
     };
 }
 
+/// Disables this timer until reset.
 Timer.stop :: (t: &Timer) {
     t.stopped = true;
 }
 
+/// Restarts with a new interval measured from now.
 Timer.reset :: (t: &Timer, d: Duration) {
     t.stopped = false;
     t.deadline = Instant.now() + d;
 }
 
+/// Tests whether an active timer has reached its deadline. Stopped timers return false.
 Timer.expired :: (t: Timer) -> bool {
     if t.stopped do return false;
     return Instant.now() >= t.deadline;
 }
 
+/// Returns zero for a stopped or elapsed timer, otherwise the time until its deadline.
 Timer.remaining :: (t: Timer) -> Duration {
     if t.stopped do return Duration.from_ns(0);
     d := t.deadline - Instant.now();
@@ -46,11 +53,15 @@ Timer.wait :: (t: &Timer) -> bool {
 /// Repeating timer. `wait` sleeps until the next tick, then advances.
 /// Slow consumers skip missed ticks rather than bursting.
 Ticker :: struct {
+    /// Time between scheduled ticks.
     period: Duration;
+    /// Deadline for the next tick.
     next: Instant;
+    /// True when the schedule has been cancelled.
     stopped: bool;
 }
 
+/// Schedules the first tick one period from now. Supply a positive duration.
 Ticker.make :: (d: Duration) -> Ticker {
     return .{
         period = d,
@@ -59,10 +70,12 @@ Ticker.make :: (d: Duration) -> Ticker {
     };
 }
 
+/// Disables subsequent waits until reset.
 Ticker.stop :: (t: &Ticker) {
     t.stopped = true;
 }
 
+/// Restarts the schedule with the supplied period.
 Ticker.reset :: (t: &Ticker, d: Duration) {
     t.stopped = false;
     t.period = d;

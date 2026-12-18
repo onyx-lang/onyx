@@ -1,3 +1,5 @@
+/// Implement host services here for a custom runtime. Check the corresponding `Supports_*` flag before invoking an optional operation. Application code should use `core.os`, `core.io` and `core.net`.
+/// @internal
 package runtime.platform
 
 #package_parameters(
@@ -23,35 +25,52 @@ use runtime {
 // #load "core:onyx/fault_handling"
 
 // Platform supports
+/// Whether the platform provides files.
 Supports_Files :: true
+/// Whether the platform provides directories.
 Supports_Directories :: true
+/// Whether the platform provides operating system services.
 Supports_Os :: true
+/// Whether the platform provides processes.
 Supports_Processes :: true
+/// Whether the platform provides time.
 Supports_Time :: true
+/// Whether the platform provides networking.
 Supports_Networking :: true
+/// Whether the platform provides runtime reflection.
 Supports_Type_Info :: true
+/// Whether the platform provides threads.
 Supports_Threads :: true
+/// Whether the platform provides environment variables.
 Supports_Env_Vars :: true
+/// Whether the platform provides futexes.
 Supports_Futexes :: true
+/// Whether the platform provides terminal control.
 Supports_TTY :: true
 
 
 #library "onyx_runtime"
 
+/// Host's standard output handle.
 __stdout: os.File;
+/// Host's standard error handle.
 __stderr: os.File;
+/// Host's standard input handle.
 __stdin:  os.File;
 
+/// Forwards bytes to the host output service.
 __output_string :: (s: str) -> u32 {
     wrote := io.Stream.write(&__stdout, s).Ok ?? 0;
     return wrote;
 }
 
+/// Writes diagnostic bytes to the host error stream.
 __output_error :: (s: str) -> u32 {
     wrote := io.Stream.write(&__stderr, s).Ok ?? 0;
     return wrote;
 }
 
+/// Reads into the supplied buffer. Platforms without input may return zero.
 __read_from_input :: (buffer: [] u8) -> i32 {
     switch io.Stream.read(&__stdin, buffer) {
         case .Err as err {
@@ -65,6 +84,7 @@ __read_from_input :: (buffer: [] u8) -> i32 {
     }
 }
 
+/// Checks for input availability within a timeout.
 __wait_for_input :: (timeout: i32) -> bool {
     switch io.Stream.poll(&__stdin, .Read, timeout) {
         case .Err as err {
@@ -77,43 +97,66 @@ __wait_for_input :: (timeout: i32) -> bool {
 }
 
 
+/// Host identifier for a child process.
 ProcessData :: #distinct u64
 
 #foreign "onyx_runtime" {
     // Arguments
+    /// Copies the argument vector into caller storage.
     __args_get       :: (argv: & &u8, arg_buf: &u8) -> void ---
+    /// Queries the number of arguments and backing bytes needed.
     __args_sizes_get :: (argc: &i32, arg_buf_size: &i32) -> void ---
 
     // OS
+    /// Terminates execution with a host status code or traps on hosts without an exit service.
     __exit :: (status: i32) -> void ---
+    /// Suspends execution for the supplied duration.
     __sleep :: (milliseconds: i32) -> void ---
+    /// Blocks while the synchronization word matches the expected value.
     __futex_wait :: (addr: rawptr, expected: i32, timeout: i32) -> i32 ---
+    /// Wakes waiters on a synchronization word.
     __futex_wake :: (addr: rawptr, maximum: i32) -> i32 ---
 
     // TTY
+    /// Queries the terminal settings.
     __tty_get :: (state: &os.TTY_State) -> void ---
+    /// Applies new terminal settings.
     __tty_set :: (state: &os.TTY_State) -> bool ---
+    /// Switches the terminal to unbuffered raw input.
     __tty_enter_raw :: () -> bool ---
+    /// Restores terminal settings after raw input.
     __tty_leave_raw :: () -> bool ---
 
     // Time and sleep
+    /// Reads wall-clock time. Check `Supports_Time` before calling.
     __time :: () -> u64 ---
+    /// Reads an elapsed-time clock. Check `Supports_Time` before calling.
     __monotonic :: () -> i64 ---
 
     // Processes
+    /// Starts a child with the supplied arguments and stream configuration.
     __process_spawn   :: (path: str, args: [] str, env: [&] cptr(u8), opts: &os.ProcessSpawnOpts) -> ProcessData ---
+    /// Reads the child's standard output.
     __process_read    :: (handle: ProcessData, buffer: [] u8) -> i32 ---
+    /// Reads the child's diagnostic output.
     __process_read_stderr :: (handle: ProcessData, buffer: [] u8) -> i32 ---
+    /// Writes bytes to the child's standard input.
     __process_write   :: (handle: ProcessData, buffer: [] u8) -> i32 ---
+    /// Requests termination of a child process.
     __process_kill    :: (handle: ProcessData) -> bool ---
+    /// Waits for child termination and collects its status.
     __process_wait    :: (handle: ProcessData) -> i32 ---
+    /// Releases host resources for a child process.
     __process_destroy :: (handle: ProcessData) -> void ---
 
     // Misc
+    /// Wraps a standard descriptor for use with file operations.
     __file_get_standard :: (fd: i32, out: &FileData) -> bool ---
+    /// Fills caller storage with host random bytes.
     __random_get        :: (buf: [] u8) -> void ---
 }
 
+/// Command-line arguments supplied by the host.
 __args :: (allocator: Allocator) -> [] cstr {
     args : [] cstr;
     argv_buf_size : i32;
@@ -134,6 +177,7 @@ __args :: (allocator: Allocator) -> [] cstr {
     MAIN_FUNCTION :: () {}
 }
 
+/// Host entry point responsible for runtime initialization and application startup.
 __start :: () {
     fd: FileData;
     __file_get_standard(1, &fd);
@@ -201,8 +245,11 @@ __start :: () {
 }
 
 #if Multi_Threading_Enabled {
+    /// Starts a worker with its own runtime thread state.
     __spawn_thread :: (id: i32, tls_base: rawptr, stack_base: rawptr, func: (data: rawptr) -> void, data: rawptr) -> bool #foreign "onyx_runtime" "__spawn_thread" ---
+    /// Requests termination of a worker.
     __kill_thread  :: (id: i32) -> i32 #foreign "onyx_runtime" "__kill_thread" ---
+    /// Waits for the selected worker to exit.
     __join_thread  :: (id: i32) -> i32 #foreign "onyx_runtime" "__join_thread" ---
 
     #if runtime.target_type == .Executable {

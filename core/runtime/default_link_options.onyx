@@ -1,8 +1,11 @@
+/// Inspect compiler definitions with `#defined(runtime.vars.Name)` before reading optional
+/// settings supplied through `-DName`.
 package runtime.vars
 
 #if runtime == .Wasip2 || #defined(Component_Build) {
     // standard32 component modules export their memory under this name
     // and do not export the indirect function table.
+    /// Default memory, stack and import settings used when linking this target.
     link_options :: Link_Options.{
         export_memory = true,
         export_memory_name = "cm32p2_memory",
@@ -13,6 +16,7 @@ package runtime.vars
 
 #if runtime != .Wasip2 && !#defined(Component_Build) {
     #if !#defined(link_options) {
+        /// Default memory, stack and import settings used when linking this target.
         link_options :: Link_Options.{}
     }
 }

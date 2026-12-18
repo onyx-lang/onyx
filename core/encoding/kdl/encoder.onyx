@@ -1,10 +1,12 @@
 package core.encoding.kdl
 #allow_stale_code
 
+/// Number of spaces per indentation level when writing nodes.
 KDL_TAB_SIZE :: 4
 
 use core {io, string}
 
+/// Serializes the document to a caller-supplied writer.
 write :: (d: &Document, w: &io.Writer) {
     for d.nodes {
         write_node(it, w);
@@ -14,6 +16,7 @@ write :: (d: &Document, w: &io.Writer) {
 
 Document.write :: write
 
+/// Serializes a document to a new string owned by the caller.
 write_string :: (d: &Document, allocator := context.allocator) -> str {
     stream := io.BufferStream.make(256);
     writer := io.Writer.make(&stream, 0);
@@ -25,6 +28,7 @@ write_string :: (d: &Document, allocator := context.allocator) -> str {
 
 Document.write_string :: write_string
 
+/// Emits a node with its arguments, properties and children.
 write_node :: (n: &Node, w: &io.Writer, indentation := 0) {
     for indentation * KDL_TAB_SIZE do io.Writer.write(w, " ");
 
@@ -61,6 +65,7 @@ write_node :: (n: &Node, w: &io.Writer, indentation := 0) {
     io.Writer.write(w, "\n");
 }
 
+/// Emits the type annotation and literal representation of one value.
 write_value :: (v: Value, w: &io.Writer) {
     if v.type_annotation as ta {
         io.Writer.write_format(w, "({}) ", ta);

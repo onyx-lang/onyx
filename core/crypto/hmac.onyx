@@ -1,3 +1,5 @@
+/// Compute a keyed message authentication code with a shared key. The caller selects the
+/// digest algorithm required by the protocol. See [[core.crypto.keys]] for token handling.
 package core.crypto
 #allow_stale_code
 
@@ -5,9 +7,13 @@ use core.hash
 use core.alloc
 use core.memory
 
+/// Selects the underlying digest for the HMAC construction.
 HashingAlgorithm :: enum {
+	/// MD5 with a 16-byte result.
 	MD5
+	/// SHA-1 with a 20-byte result.
 	SHA1
+	/// SHA-256 with a 32-byte result.
 	SHA256
 }
 

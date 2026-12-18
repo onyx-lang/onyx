@@ -1,221 +1,403 @@
+/// Use these preview 1 imports when implementing a WASI platform. Check the returned status before reading output buffers and restrict paths to preopened directories.
+/// @internal
 package wasi
 
 #if !#defined(WASI_VERSION) {
+    /// Import module used to resolve preview 1 functions.
     WASI_VERSION :: "wasi_snapshot_preview1"
 }
 
+/// Buffer length or element count in the guest ABI.
 Size      :: #type u32;
+/// Unsigned file length or absolute byte offset.
 Filesize  :: #type u64;
+/// Nanoseconds measured by a WASI clock.
 Timestamp :: #type u64;
 
+/// Time source for a timestamp or timer.
 ClockID   :: enum (u32) {
+    /// Wall time since the Unix epoch.
     Realtime         :: 0x00;
+    /// Nondecreasing clock for elapsed time.
     Monotonic        :: 0x01;
+    /// CPU time consumed by the process.
     ProcessCPUTimeID :: 0x02;
+    /// CPU time consumed by this thread.
     ThreadCPUTimeID  :: 0x03;
 }
 
+/// Status returned by WASI calls. Inspect output parameters on success.
 Errno :: enum (u16) {
+    /// Operation completed successfully.
     Success      :: 0x00;
+    /// Argument list too long.
     TooBig       :: 0x01;
+    /// Access denied.
     Access       :: 0x02;
+    /// Address already in use.
     AddrInUse    :: 0x03;
+    /// Address unavailable.
     AddrNotAvail :: 0x04;
+    /// Address family unsupported.
     AFNoSupport  :: 0x05;
+    /// Try again when the resource is ready.
     Again        :: 0x06;
+    /// Operation already in progress.
     Already      :: 0x07;
+    /// Invalid descriptor.
     BadFile      :: 0x08;
+    /// Malformed message.
     BadMsg       :: 0x09;
+    /// Resource busy.
     Busy         :: 0x0a;
+    /// Request canceled.
     Canceled     :: 0x0b;
+    /// No child process.
     Child        :: 0x0c;
+    /// Connection aborted.
     ConnAborted  :: 0x0d;
+    /// Connection refused.
     ConnRefused  :: 0x0e;
+    /// Peer reset the connection.
     ConnReset    :: 0x0f;
+    /// Operation would deadlock.
     DeadLock     :: 0x10;
+    /// Destination address required.
     DestAddrReq  :: 0x11;
+    /// Argument outside the function domain.
     Domain       :: 0x12;
+    /// Disk quota exceeded.
     DQUOT        :: 0x13;
+    /// Path already exists.
     Exist        :: 0x14;
+    /// Invalid memory address.
     Fault        :: 0x15;
+    /// File exceeds size limit.
     FileTooBig   :: 0x16;
+    /// Host unreachable.
     HostUnreach  :: 0x17;
+    /// Identifier removed.
     IdentRemoved :: 0x18;
+    /// Illegal byte sequence.
     IllegalSeq   :: 0x19;
+    /// Operation in progress.
     InProgress   :: 0x1a;
+    /// Interrupted by a signal.
     Interrupt    :: 0x1b;
+    /// Invalid argument.
     Invalid      :: 0x1c;
+    /// Input or output failure.
     IO           :: 0x1d;
+    /// Socket already connected.
     IsConnection :: 0x1e;
+    /// Path denotes a directory.
     IsDirectory  :: 0x1f;
+    /// Too many symbolic link traversals.
     Loop         :: 0x20;
+    /// Process descriptor limit reached.
     MFile        :: 0x21;
+    /// Too many hard links.
     MLink        :: 0x22;
+    /// Message too large.
     MsgSize      :: 0x23;
+    /// Multihop attempted.
     MultiHop     :: 0x24;
+    /// Name exceeds length limit.
     NameTooLong  :: 0x25;
+    /// Network down.
     NetDown      :: 0x26;
+    /// Network connection reset.
     NetReset     :: 0x27;
+    /// Network unreachable.
     NetUnreach   :: 0x28;
+    /// System file limit reached.
     NFile        :: 0x29;
+    /// No buffer space.
     NoBufs       :: 0x2a;
+    /// Device unavailable.
     NoDev        :: 0x2b;
+    /// No such file or directory.
     NoEntry      :: 0x2c;
+    /// Invalid executable format.
     NoExec       :: 0x2d;
+    /// No locks available.
     NoLock       :: 0x2e;
+    /// Link severed.
     NoLink       :: 0x2f;
+    /// Insufficient memory.
     NoMemory     :: 0x30;
+    /// No matching message.
     NoMsg        :: 0x31;
+    /// Unknown protocol option.
     NoProtoOpt   :: 0x32;
+    /// No space left.
     NoSpace      :: 0x33;
+    /// System call unavailable.
     NoSys        :: 0x34;
+    /// Socket disconnected.
     NotConn      :: 0x35;
+    /// Expected a directory.
     NotDir       :: 0x36;
+    /// Directory contains entries.
     NotEmpty     :: 0x37;
+    /// State cannot be recovered.
     NotRecover   :: 0x38;
+    /// Expected a socket.
     NotSock      :: 0x39;
+    /// Unsupported operation.
     NotSupported :: 0x3a;
+    /// Invalid terminal operation.
     NoTTY        :: 0x3b;
+    /// No such device or address.
     NXIO         :: 0x3c;
+    /// Value exceeds representation.
     Overflow     :: 0x3d;
+    /// Previous lock owner died.
     OwnerDead    :: 0x3e;
+    /// Operation forbidden.
     Permission   :: 0x3f;
+    /// Broken pipe.
     Pipe         :: 0x40;
+    /// Protocol error.
     Protocol     :: 0x41;
+    /// Protocol unsupported.
     ProtoNoSup   :: 0x42;
+    /// Protocol and socket type incompatible.
     Prototype    :: 0x43;
+    /// Result outside representable range.
     Range        :: 0x44;
+    /// Read-only filesystem.
     ReadonlyFS   :: 0x45;
+    /// Descriptor cannot seek.
     SeekPipe     :: 0x46;
+    /// No matching process.
     Search       :: 0x47;
+    /// Stale file handle.
     Stale        :: 0x48;
+    /// Deadline expired.
     Timedout     :: 0x49;
+    /// Executable file busy.
     TextBusy     :: 0x4a;
+    /// Operation crosses devices.
     XDev         :: 0x4b;
 
+    /// Descriptor lacks the required capability.
     NotCapable   :: 0x4c;
 }
 
+/// Capability mask limiting operations on a descriptor and its descendants.
 Rights :: enum #flags (u64) {
+    /// Flush file data.
     DataSync;
+    /// Read bytes.
     Read;
+    /// Move the file position.
     Seek;
+    /// Change descriptor flags.
     FdStatSetFlags;
+    /// Flush data and metadata.
     Sync;
+    /// Query the file position.
     Tell;
+    /// Write bytes.
     Write;
+    /// Supply access hints.
     Advise;
+    /// Reserve file space.
     Allocate;
+    /// Create a directory.
     PathCreateDirectory;
+    /// Create a file.
     PathCreateFile;
+    /// Select a hard link source.
     PathLinkSource;
+    /// Create a hard link target.
     PathLinkTarget;
+    /// Open a relative path.
     PathOpen;
+    /// List directory entries.
     ReadDir;
+    /// Read symbolic link contents.
     PathReadlink;
+    /// Rename from this directory.
     PathRenameSource;
+    /// Rename into this directory.
     PathRenameTarget;
+    /// Inspect metadata by path.
     PathFilestatGet;
+    /// Change length by path.
     PathFilestateSetSize;
+    /// Change timestamps by path.
     PathFilestateSetTimes;
+    /// Inspect descriptor metadata.
     FilestatGet;
+    /// Change descriptor length.
     FilestatSetSize;
+    /// Change descriptor timestamps.
     FilestatSetTimes;
+    /// Create a symbolic link.
     PathSymlink;
+    /// Remove an empty directory.
     PathRemoveDirectory;
+    /// Unlink a file.
     PathUnlinkFile;
+    /// Poll for read or write readiness.
     PollFDReadWrite;
+    /// Shut down socket traffic.
     SockShutdown;
 }
 
+/// Integer handle indexing host resources.
 FileDescriptor :: #type i32;
 
+/// One contiguous buffer for a vectored transfer.
 IOVec :: struct {
+    /// Start of the byte range.
     buf : u32; // actually a &u8, but WASM is 32-bit at the moment;
+    /// Length in bytes.
     len : u32;
 }
 
+/// Source buffer for a gather write.
 CIOVec :: #type IOVec; // Constant IOVec
 
+/// Signed byte displacement for seeks.
 FileDelta :: #type i64;
 
+/// Origin from which to apply a signed seek offset.
 Whence :: enum (u8) {
+    /// Measure from the beginning.
     Set :: 0x00;
+    /// Measure from the current position.
     Cur :: 0x01;
+    /// Measure from the end.
     End :: 0x02;
 }
 
+/// Opaque resume position returned by directory enumeration.
 DirCookie  :: #type u64;
+/// Directory entry name length in bytes.
 DirNameLen :: #type u32;
+/// File serial number within a device.
 INode      :: #type u64;
 
+/// Kind of filesystem object or socket.
 Filetype :: enum (u8) {
+    /// Unknown file kind.
     Unknown      :: 0x00;
+    /// Block-oriented device.
     BlockDevice  :: 0x01;
+    /// Character device.
     CharDevice   :: 0x02;
+    /// Directory of entries.
     Directory    :: 0x03;
+    /// Ordinary byte file.
     RegularFile  :: 0x04;
+    /// Datagram socket.
     SocketDgram  :: 0x05;
+    /// Stream socket.
     SocketStream :: 0x06;
+    /// Symbolic link.
     SymLink      :: 0x07;
 }
 
+/// Header followed by the name bytes in a directory listing.
 DirEnt :: struct {
+    /// Cookie for resuming iteration.
     d_next   : DirCookie;
+    /// File serial number.
     d_ino    : INode;
+    /// Number of name bytes following this record.
     d_namlen : DirNameLen;
+    /// Kind of directory entry.
     d_type   : Filetype;
 }
 
+/// Expected access pattern for a range of file bytes.
 Advice :: enum (u8) {
+    /// Default cache behavior.
     Normal     :: 0x00;
+    /// Expect increasing offsets.
     Sequential :: 0x01;
+    /// Expect unrelated offsets.
     Random     :: 0x02;
+    /// Expect access soon.
     WillNeed   :: 0x03;
+    /// Cached data may be discarded.
     DontNeed   :: 0x04;
+    /// Expect a single pass.
     NoReuse    :: 0x05;
 }
 
+/// Options controlling descriptor transfers.
 FDFlags :: enum #flags (u16) {
+    /// Write at end of file.
     Append;
+    /// Synchronize data on writes.
     DSync;
+    /// Return immediately when blocked.
     NonBlock;
+    /// Synchronize reads.
     RSync;
+    /// Synchronize file data and metadata.
     Sync;
 }
 
+/// Descriptor type, options and capability masks.
 FDStat :: struct {
+    /// Kind of object referenced.
     fs_filetype          : Filetype;
+    /// Active descriptor options.
     fs_flags             : FDFlags;
+    /// Operations allowed on this descriptor.
     fs_rights_base       : Rights;
+    /// Rights available to derived descriptors.
     fs_rights_inheriting : Rights;
 }
 
+/// Identifier for the filesystem containing a file.
 Device :: #type u64;
 
+/// Selects which timestamps to update and where to obtain their values.
 FSTFlags :: enum #flags (u16) {
+    /// Apply the supplied access time.
     ATIM;
+    /// Set access time to now.
     ATIM_NOW;
+    /// Apply the supplied modification time.
     MTIM;
+    /// Set modification time to now.
     MTIM_NOW;
 }
 
+/// Controls symbolic link resolution.
 LookupFlags :: enum #flags (u32) {
+    /// Follow the final symbolic link.
     SymLinkFollow;
 }
 
+/// Creation and validation options for opening a path.
 OFlags :: enum #flags (u16) {
+    /// Create a missing file.
     Creat;
+    /// Require a directory.
     Directory;
+    /// Fail if creation would replace a file.
     FailIfExists;
+    /// Truncate to zero length.
     Trunc;
 }
 
+/// Number of hard links referring to a file.
 LinkCount :: #type u64;
 
+/// Metadata snapshot for an open file or path.
 FileStat :: struct {
+    /// Containing device.
     dev      : Device;
+    /// File identifier on that device.
     ino      : INode;
+    /// Object kind.
     filetype : Filetype;
 
     // ANGER(Brendan Hansen): I give the worst documentation in
@@ -237,131 +419,216 @@ FileStat :: struct {
     //                                   - brendanfh 2020/12/05
     //                                   - brendanfh 2020/12/07
     //                                   - brendanfh 2021/07/10
+    /// Hard link count.
     nlink    : LinkCount;
 
+    /// Length in bytes.
     size     : Filesize;
+    /// Last access time.
     atim     : Timestamp;
+    /// Last data modification.
     mtim     : Timestamp;
+    /// Last metadata change.
     ctim     : Timestamp;
 }
 
+/// Caller-selected token for correlating asynchronous events.
 Userdata :: #type u64;
 
+/// Selects the clock or descriptor event payload.
 EventType :: enum (u8) {
+    /// Clock deadline reached.
     Clock;
+    /// Ready to read.
     FDRead;
+    /// Ready to write.
     FDWrite;
 }
 
+/// Conditions accompanying a descriptor event.
 EventRWFlags :: enum #flags (u16) {
+    /// Peer hung up.
     ReadWriteHangUp;
 }
 
+/// Transfer size and status of a ready descriptor.
 EventFDReadWrite :: struct {
+    /// Bytes available for transfer.
     nbytes : Filesize;
+    /// Additional readiness conditions.
     flags  : EventRWFlags;
 }
 
+/// Result for one ready subscription.
 Event :: struct {
+    /// Caller token copied from the subscription.
     userdata     : Userdata;
+    /// Status of this event.
     error        : Errno;
+    /// Discriminator selecting the event payload.
     type         : EventType;
+    /// Descriptor readiness information.
     fd_readwrite : EventFDReadWrite;
 }
 
+/// Determines how to interpret a timer deadline.
 SubClockFlags :: enum #flags (u16) {
+    /// Interpret timeout as an absolute timestamp.
     ClockAbsTime;
 }
 
+/// Timer deadline and precision requirements.
 SubscriptionClock :: struct {
+    /// Clock used to measure the deadline.
     id        : ClockID;
+    /// Delay or absolute time in nanoseconds.
     timeout   : Timestamp;
+    /// Permitted timing slack in nanoseconds.
     precision : Timestamp;
+    /// Controls absolute versus relative timing.
     flags     : SubClockFlags;
 }
 
+/// Input for a descriptor readiness notification.
 SubscriptionFDReadWrite :: struct {
+    /// Descriptor to monitor.
     file_descriptor : FileDescriptor;
 }
 
+/// Tagged payload describing a condition to monitor.
 SubscriptionTagged :: struct {
+    /// Condition discriminator.
     tag : EventType;
 
+    /// Clock or descriptor parameters.
     use u : struct #union {
         clock    : SubscriptionClock;
+        /// Scatters a read across buffers and reports the actual bytes transferred.
         fd_read  : SubscriptionFDReadWrite;
+        /// Gathers buffers into a write and reports the actual bytes transferred.
         fd_write : SubscriptionFDReadWrite;
     };
 }
 
+/// One condition and its caller token for polling.
 Subscription :: struct {
+    /// Opaque token returned in the matching event.
     userdata : Userdata;
 
+    /// Tagged condition to monitor.
     u : SubscriptionTagged;
 }
 
+/// Process termination status passed to the host.
 ExitCode :: #type u32;
+/// Process notification requested through the host.
 Signal :: enum (u8) {
+    /// No signal.
     None;
+    /// Terminal disconnected.
     Hup;
+    /// Interrupt request.
     Int;
+    /// Quit request.
     Quit;
+    /// Illegal instruction.
     Ill;
+    /// Trace or breakpoint trap.
     Trap;
+    /// Abort request.
     Abrt;
+    /// Bus error.
     Bus;
+    /// Arithmetic exception.
     Fpe;
+    /// Immediate termination.
     Kill;
+    /// First application-defined signal.
     USR1;
+    /// Invalid memory reference.
     Segv;
+    /// Second application-defined signal.
     USR2;
+    /// Write to a closed pipe.
     Pipe;
+    /// Alarm expired.
     Alrm;
+    /// Termination request.
     Term;
+    /// Child status changed.
     Chld;
+    /// Suspend execution.
     Stop;
+    /// Terminal stop request.
     Tstp;
+    /// Background terminal read.
     Ttin;
+    /// Urgent socket data.
     Urg;
+    /// CPU time limit exceeded.
     Xcpu;
+    /// File size limit exceeded.
     Xfsz;
+    /// Virtual timer expired.
     Vtalrm;
+    /// Profiling timer expired.
     Prof;
+    /// Window size changed.
     Winch;
+    /// Descriptor ready.
     Poll;
+    /// Power failure.
     Pwr;
+    /// Invalid system call.
     Sys;
 }
 
+/// Options supplied to a socket receive.
 RIFlags :: enum #flags (u16) {
+    /// Inspect data without consuming it.
     RecvPeek;
+    /// Wait for the requested byte count.
     RecvWaitAll;
 }
 
+/// Conditions reported after a socket receive.
 ROFlags :: enum #flags (u16) {
+    /// Message exceeded the receive buffer.
     RecvDataTruncated :: 1;
 }
 
+/// Options supplied to a socket send.
 SIFlags :: enum #flags (u16) {
+    /// Use default send behavior.
     None;
 }
 
+/// Directions in which to stop socket transfers.
 SDFlags :: enum #flags (u16) {
+    /// Disable receives.
     RD;
+    /// Disable sends.
     WR;
 }
 
+/// Kind of resource supplied at startup.
 PreopenType :: enum (u8) {
+    /// Preopened directory.
     Dir :: 0x00;
 }
 
+/// Size information for a preopened directory name.
 PrestatDir :: struct {
+    /// Bytes needed for the guest path.
     pr_name_len : Size;
 }
 
+/// Description of a resource opened by the host before startup.
 PrestatTagged :: struct {
+    /// Preopen kind.
     tag : PreopenType;
 
+    /// Kind-specific payload.
     u : struct #union {
         dir : PrestatDir;
     };
@@ -369,42 +636,74 @@ PrestatTagged :: struct {
 
 
 // FUNCTIONS
+/// Writes argument pointers and NUL-terminated bytes into caller storage.
 args_get       :: (argv: & &u8, argv_buf: &u8) -> Errno #foreign WASI_VERSION "args_get"---
+/// Queries the argument count and total backing bytes.
 args_sizes_get :: (argc: &Size, argv_buf_size: &Size) -> Errno #foreign WASI_VERSION "args_sizes_get" ---
 
+/// Copies environment pointers and NUL-terminated entries to guest storage.
 environ_get       :: (environ: & &u8, environ_buf: &u8) -> Errno #foreign WASI_VERSION "environ_get" ---
+/// Queries the environment entry count and required bytes.
 environ_sizes_get :: (environc: &Size, environ_buf_size: &Size) -> Errno #foreign WASI_VERSION "environ_sizes_get" ---
 
+/// Reports clock resolution in nanoseconds.
 clock_res_get  :: (id: ClockID, resolution: &Timestamp) -> Errno #foreign WASI_VERSION "clock_res_get" ---
+/// Reads a clock with the requested precision.
 clock_time_get :: (id: ClockID, precision: Timestamp, time: &Timestamp) -> Errno #foreign WASI_VERSION "clock_time_get" ---
 
+/// Hints how the caller expects to access a byte range.
 fd_advise             :: (fd: FileDescriptor, offset: Filesize, len: Filesize, advice: Advice) -> Errno #foreign WASI_VERSION "fd_advise" ---
+/// Reserves storage covering a file range.
 fd_allocate           :: (fd: FileDescriptor, offset: Filesize, len: Filesize) -> Errno #foreign WASI_VERSION "fd_allocate" ---
+/// Releases a descriptor.
 fd_close              :: (fd: FileDescriptor) -> Errno #foreign WASI_VERSION "fd_close" ---
+/// Flushes pending file data to storage.
 fd_datasync           :: (fd: FileDescriptor) -> Errno #foreign WASI_VERSION "fd_datasync" ---
+/// Queries descriptor flags and capabilities.
 fd_fdstat_get         :: (fd: FileDescriptor, stat: &FDStat) -> Errno #foreign WASI_VERSION "fd_fdstat_get" ---
+/// Changes descriptor transfer options.
 fd_fdstat_set_flags   :: (fd: FileDescriptor, flags: FDFlags) -> Errno #foreign WASI_VERSION "fd_fdstat_set_flags" ---
+/// Reduces the descriptor's base and inheritable capabilities.
 fd_fdstat_set_rights  :: (fd: FileDescriptor, rights_base: Rights, rights_inheriting: Rights) -> Errno #foreign WASI_VERSION "fd_fdstat_set_rights" ---
+/// Reads file metadata through a descriptor.
 fd_filestat_get       :: (fd: FileDescriptor, buf: &FileStat) -> Errno #foreign WASI_VERSION "fd_filestat_get" ---
+/// Truncates or extends the file to a byte length.
 fd_filestat_set_size  :: (fd: FileDescriptor, size: Filesize) -> Errno #foreign WASI_VERSION "fd_filestat_set_size" ---
+/// Changes selected timestamps on an open file.
 fd_filestat_set_times :: (fd: FileDescriptor, atim: Timestamp, mtim: Timestamp, fst_flags: FSTFlags) -> Errno #foreign WASI_VERSION "fd_filestat_set_times" ---
+/// Reads into buffers at an explicit offset without moving the file position.
 fd_pread              :: (fd: FileDescriptor, iovs: &IOVec, iovs_len: Size, offset: Filesize, nread: &Size) -> Errno #foreign WASI_VERSION "fd_pread" ---
+/// Queries the kind and name size of a preopened resource.
 fd_prestat_get        :: (fd: FileDescriptor, buf: &PrestatTagged) -> Errno #foreign WASI_VERSION "fd_prestat_get" ---
+/// Copies the guest path of a preopened directory.
 fd_prestat_dir_name   :: (fd: FileDescriptor, path: str) -> Errno #foreign WASI_VERSION "fd_prestat_dir_name" ---
+/// Writes from buffers at an explicit offset without moving the file position.
 fd_pwrite             :: (fd: FileDescriptor, iovs: &IOVec, iovs_len: Size, offset: Filesize, nwritten: &Size) -> Errno #foreign WASI_VERSION "fd_pwrite" ---
+/// Scatters a read across buffers and reports the actual bytes transferred.
 fd_read               :: (fd: FileDescriptor, iovs: &IOVec, iovs_len: Size, nread: &Size) -> Errno #foreign WASI_VERSION "fd_read" ---
+/// Packs directory records and names into a byte buffer starting at a resume cookie.
 fd_readdir            :: (fd: FileDescriptor, buf: &u8, buf_len: Size, cookie: DirCookie, bufused: &Size) -> Errno #foreign WASI_VERSION "fd_readdir" ---
+/// Atomically moves a descriptor to a new number.
 fd_renumber           :: (fd: FileDescriptor, to: FileDescriptor) -> Errno #foreign WASI_VERSION "fd_renumber" ---
+/// Applies a signed displacement and reports the new byte position.
 fd_seek               :: (fd: FileDescriptor, offset: FileDelta, whence: Whence, newoffset: &Filesize) -> Errno #foreign WASI_VERSION "fd_seek" ---
+/// Flushes pending file data and metadata.
 fd_sync               :: (fd: FileDescriptor) -> Errno #foreign WASI_VERSION "fd_sync" ---
+/// Reports the current byte position.
 fd_tell               :: (fd: FileDescriptor, offset: &Filesize) -> Errno #foreign WASI_VERSION "fd_tell" ---
+/// Gathers buffers into a write and reports the actual bytes transferred.
 fd_write              :: (fd: FileDescriptor, iovs: &IOVec, iovs_len: Size, nwritten: &Size) -> Errno #foreign WASI_VERSION "fd_write" ---
 
+/// Creates one directory relative to an open parent.
 path_create_directory   :: (fd: FileDescriptor, path: str) -> Errno #foreign WASI_VERSION "path_create_directory" ---
+/// Queries metadata relative to a directory descriptor.
 path_filestat_get       :: (fd: FileDescriptor, flags: LookupFlags, path: str, buf: &FileStat) -> Errno #foreign WASI_VERSION "path_filestat_get" ---
+/// Changes selected timestamps by relative path.
 path_filestat_set_times :: (fd: FileDescriptor, flags: LookupFlags, path: str, atim: Timestamp, mtim: Timestamp, fst_flags: FSTFlags) -> Errno #foreign WASI_VERSION "path_filestat_set_times" ---
 
+/// Creates a hard link between directory-relative paths.
 path_link :: (fd: FileDescriptor, old_flags: LookupFlags, old_path: str, new_fd: FileDescriptor, new_path: str) -> Errno #foreign WASI_VERSION "path_link" ---
+/// Opens a relative path with explicit rights for the new descriptor.
 path_open :: (fd: FileDescriptor,
     dirflags: LookupFlags,
     path: str,
@@ -415,26 +714,40 @@ path_open :: (fd: FileDescriptor,
     opened_fd: &FileDescriptor,
     ) -> Errno #foreign WASI_VERSION "path_open" ---
 
+/// Copies the target of a symbolic link into a buffer.
 path_readlink :: (fd: FileDescriptor, path: str, buf: &u8, buf_len: Size, bufused: &Size) -> Errno #foreign WASI_VERSION "path_readlink" ---
+/// Deletes an empty directory by relative path.
 path_remove_directory :: (fd: FileDescriptor, path: str) -> Errno #foreign WASI_VERSION "path_remove_directory" ---
+/// Moves an entry between directory-relative paths.
 path_rename  :: (fd: FileDescriptor, old_path: str, new_fd: FileDescriptor, new_path: str) -> Errno #foreign WASI_VERSION "path_rename" ---
+/// Stores a target path in a new symbolic link.
 path_symlink :: (old_path: &u8, old_path_len: Size, fd: FileDescriptor, new_path: str) -> Errno #foreign WASI_VERSION "path_symlink" ---
+/// Removes one directory entry for a file.
 path_unlink_file :: (fd: FileDescriptor, path: str) -> Errno #foreign WASI_VERSION "path_unlink_file" ---
 
+/// Waits for subscriptions and reports the number of events written.
 poll_oneoff :: (input: &Subscription, out: &Event, nsubscriptions: Size, nevents: &Size) -> Errno #foreign WASI_VERSION "poll_oneoff" ---
 
+/// Terminates the process with the supplied status.
 proc_exit  :: (rval: ExitCode) -> void #foreign WASI_VERSION "proc_exit" ---
+/// Sends a signal to the current process.
 proc_raise :: (sig: Signal) -> Errno #foreign WASI_VERSION "proc_raise" ---
 
+/// Gives other runnable threads an opportunity to execute.
 sched_yield :: () -> Errno #foreign WASI_VERSION "sched_yield" ---
 
+/// Requests random bytes from the host.
 random_get :: (buf: &u8, buf_len: Size) -> Errno #foreign WASI_VERSION "random_get" ---
 
+/// Receives into buffers and reports the byte count and truncation status.
 sock_recv     :: (fd: FileDescriptor, ri_data: &IOVec, ri_data_len: Size, ri_flags: RIFlags, ro_datalen: &Size, ro_flags: &ROFlags) -> Errno #foreign WASI_VERSION "sock_recv" ---
+/// Sends from buffers and reports the transferred byte count.
 sock_send     :: (fd: FileDescriptor, si_data: &IOVec, ri_data_len: Size, si_flags: SIFlags, so_datalen: &Size) -> Errno #foreign WASI_VERSION "sock_send" ---
+/// Disables sending or receiving on a socket.
 sock_shutdown :: (fd: FileDescriptor, how: SDFlags) -> Errno #foreign WASI_VERSION "sock_shutdown" ---
 
 // Whoever decided that THIS ONE IMPORT should use '-' instead of '_' should be fired.
 // Spent way too long trying to figure out why I could not import this function...
+/// Requests a new WASI worker with the supplied thread data.
 thread_spawn :: (td: rawptr) -> u32 #foreign WASI_VERSION "thread-spawn" ---
 

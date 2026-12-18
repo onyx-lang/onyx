@@ -11,7 +11,7 @@ void onyx_docs_submit(OnyxDocInfo *docs, AstBinding *binding) {
     if (!binding->entity || !binding->entity->package) return;
 
     AstNode *node = binding->node;
-    if (!(binding->flags & Ast_Flag_Binding_Isnt_Captured)) {
+    if (!binding->doc_name && !(binding->flags & Ast_Flag_Binding_Isnt_Captured)) {
         if (node->kind == Ast_Kind_Function) {
             ((AstFunction *) node)->original_binding_to_node = binding;
         }
@@ -77,6 +77,20 @@ void onyx_docs_submit(OnyxDocInfo *docs, AstBinding *binding) {
     if (node->kind == Ast_Kind_Poly_Union_Type) {
         bh_arr_push(docs->unions, binding);
     }
+
+    switch (node->kind) {
+        case Ast_Kind_Interface:
+        case Ast_Kind_Type_Alias:
+        case Ast_Kind_Type_Raw_Alias:
+        case Ast_Kind_Alias:
+        case Ast_Kind_NumLit:
+        case Ast_Kind_StrLit:
+        case Ast_Kind_Global:
+        case Ast_Kind_Memres:
+            bh_arr_push(docs->declarations, binding);
+            break;
+        default: break;
+    }
 }
 
 #define Doc_Magic_Bytes "ODOC"
@@ -86,6 +100,7 @@ void onyx_docs_submit(OnyxDocInfo *docs, AstBinding *binding) {
 #define Doc_Procedure_Flag_Overloaded 4
 
 static void write_cstring(bh_buffer *buffer, const char *data) {
+    if (!data) data = "";
     i32 len = strlen(data);
     bh_buffer_write_u32(buffer, len);
     bh_buffer_append(buffer, data, len);
@@ -286,7 +301,8 @@ static void write_entity_header(Context *context, bh_buffer *buffer, AstBinding 
 
     } else {
         // Name
-        write_string(buffer, binding->token->length, binding->token->text);
+        if (binding->doc_name) write_cstring(buffer, binding->doc_name);
+        else write_string(buffer, binding->token->length, binding->token->text);
         
         // Visibility
         u32 visibility = 1;
@@ -390,19 +406,17 @@ static void write_doc_methods(Context *context, bh_buffer *buffer, Scope *method
             default: break;
         }
 
-        OnyxToken tmp_name_token;
+        if (!binding) continue;
+        OnyxToken tmp_name_token = { 0 };
         tmp_name_token.pos = binding->token->pos;
         tmp_name_token.text = (char *) atom_name(context, scope_symbol_atom_at(method_scope, i));
         tmp_name_token.length = strlen(tmp_name_token.text);
         tmp_name_token.atom = scope_symbol_atom_at(method_scope, i);
 
-        OnyxToken *old_token = binding->token;
-        binding->token = &tmp_name_token;
-
-        method_count++;
-        write_doc_procedure(context, buffer, binding, (AstNode *) node);
-
-        binding->token = old_token;
+        AstBinding exposed = *binding;
+        exposed.doc_name = NULL;
+        exposed.token = &tmp_name_token;
+        if (write_doc_procedure(context, buffer, &exposed, (AstNode *) node)) method_count++;
     }
 
     *((u32 *) bh_pointer_add(buffer->data, count_patch)) = method_count;
@@ -417,18 +431,20 @@ static b32 write_doc_function(Context *context, bh_buffer *buffer, AstBinding *b
     write_entity_header(context, buffer, binding, func->token->pos);
 
     // Flags
-    bh_buffer_write_u32(buffer, proc->kind == Ast_Kind_Macro ? Doc_Procedure_Flag_Macro : 0);
+    bh_buffer_write_u32(buffer, (proc->kind == Ast_Kind_Macro ? Doc_Procedure_Flag_Macro : 0) | (func->is_foreign ? Doc_Procedure_Flag_Foreign : 0));
 
     // Parameter types
     bh_buffer_write_u32(buffer, bh_arr_length(func->params));
     bh_arr_each(AstParam, param, func->params) {
         write_string(buffer, param->local->token->length, param->local->token->text);
-        write_cstring(buffer, type_get_name(context, param->local->type));
-        write_cstring(buffer, "");
+        write_cstring(buffer, param->type_text && *param->type_text
+            ? param->type_text : type_get_name(context, param->local->type));
+        write_cstring(buffer, param->default_text);
     }
 
     // Return type
-    write_cstring(buffer, type_get_name(context, func->type->Function.return_type));
+    write_cstring(buffer, func->return_text && *func->return_text
+        ? func->return_text : type_get_name(context, func->type->Function.return_type));
 
     // Overload procs
     bh_buffer_write_u32(buffer, 0);
@@ -462,7 +478,12 @@ static b32 write_doc_overloaded_function(Context *context, bh_buffer *buffer, As
     bh_arr_each(bh__imap_entry, entry, all_overloads.entries) {
         AstNode* node = strip_aliases((AstNode *) entry->key);
 
-        if (write_doc_procedure(context, buffer, NULL, node)) {
+        AstBinding *original = NULL;
+        if (node->kind == Ast_Kind_Macro) original = ((AstMacro *) node)->original_binding_to_node;
+        else if (node->kind == Ast_Kind_Function || node->kind == Ast_Kind_Polymorphic_Proc)
+            original = ((AstFunction *) node)->original_binding_to_node;
+        // Anonymous alternatives inherit their group's package and visibility.
+        if (write_doc_procedure(context, buffer, original ? original : binding, node)) {
             proc_count += 1;
         }
     }
@@ -485,7 +506,7 @@ static b32 write_doc_polymorphic_proc(Context *context, bh_buffer *buffer, AstBi
     write_entity_header(context, buffer, binding, func->token->pos);
 
     // Flags
-    bh_buffer_write_u32(buffer, proc->kind == Ast_Kind_Macro ? Doc_Procedure_Flag_Macro : 0);
+    bh_buffer_write_u32(buffer, (proc->kind == Ast_Kind_Macro ? Doc_Procedure_Flag_Macro : 0) | (func->is_foreign ? Doc_Procedure_Flag_Foreign : 0));
 
     // Parameter types
 
@@ -501,15 +522,17 @@ static b32 write_doc_polymorphic_proc(Context *context, bh_buffer *buffer, AstBi
         else 
             write_string(buffer, param->local->token->length, param->local->token->text);
 
-        type_node_write(context, &param_type_buf, param->local->type_node);
+        if (param->type_text && *param->type_text) bh_buffer_write_string(&param_type_buf, (char *) param->type_text);
+        else type_node_write(context, &param_type_buf, param->local->type_node);
         write_string(buffer, param_type_buf.length, (char *) param_type_buf.data);
-        write_cstring(buffer, "");
+        write_cstring(buffer, param->default_text);
     }
 
 
     // Return type
     bh_buffer_clear(&param_type_buf);
-    type_node_write(context, &param_type_buf, func->return_type);
+    if (func->return_text && *func->return_text) bh_buffer_write_string(&param_type_buf, (char *) func->return_text);
+    else type_node_write(context, &param_type_buf, func->return_type);
     write_string(buffer, param_type_buf.length, (char *) param_type_buf.data);
     bh_buffer_free(&param_type_buf);
 
@@ -546,7 +569,7 @@ static b32 write_doc_procedure(Context *context, bh_buffer *buffer, AstBinding *
 static b32 write_doc_structure(Context *context, bh_buffer *buffer, AstBinding *binding, AstNode *node) {
     Scope *method_scope = NULL;
 
-    if (node->kind == Ast_Kind_Struct_Type) {
+    if (node->kind == Ast_Kind_Struct_Type && ((AstStructType *) node)->stcache) {
         AstStructType *struct_node = (void *) node;
         method_scope = get_scope_from_node(context, (AstNode *) struct_node);
 
@@ -561,9 +584,10 @@ static b32 write_doc_structure(Context *context, bh_buffer *buffer, AstBinding *
 
             write_cstring(buffer, mem->name);
             write_cstring(buffer, type_get_name(context, mem->type));
-            write_cstring(buffer, "");
-
-            bh_buffer_write_u32(buffer, 0);
+            AstStructMember *member = mem->member_node;
+            write_cstring(buffer, member ? member->default_text : NULL);
+            bh_buffer_write_u32(buffer, member && member->is_used);
+            write_cstring(buffer, member ? member->notes : NULL);
         }
 
         // Polymorph parameters
@@ -572,11 +596,13 @@ static b32 write_doc_structure(Context *context, bh_buffer *buffer, AstBinding *
         // Constraints
         write_doc_constraints(context, buffer, &struct_node->constraints, NULL);
     }
-    else if (node->kind == Ast_Kind_Poly_Struct_Type) {
-        AstPolyStructType *poly_struct_node = (void *) node;
-        method_scope = get_scope_from_node(context, (AstNode *) poly_struct_node);
-
-        AstStructType *struct_node = poly_struct_node->base_struct;
+    else {
+        // Generic layouts and their deferred nested types have no concrete
+        // field table until specialization. Keep the declared field types.
+        AstPolyStructType *poly = node->kind == Ast_Kind_Poly_Struct_Type ? (void *) node : NULL;
+        AstStructType *struct_node = poly ? poly->base_struct : (AstStructType *) node;
+        AstPolyStructParam *params = poly ? poly->poly_params : NULL;
+        method_scope = get_scope_from_node(context, node);
 
         write_entity_header(context, buffer, binding, node->token->pos);
 
@@ -590,14 +616,14 @@ static b32 write_doc_structure(Context *context, bh_buffer *buffer, AstBinding *
 
             write_string(buffer, smem->token->length, smem->token->text);
             write_string(buffer, type_buf.length, (char *) type_buf.data);
-            write_cstring(buffer, "");
-
+            write_cstring(buffer, smem->default_text);
             bh_buffer_write_u32(buffer, smem->is_used ? 1 : 0);
+            write_cstring(buffer, smem->notes);
         }
 
         // Polymorph parameters
-        bh_buffer_write_u32(buffer, bh_arr_length(poly_struct_node->poly_params));
-        bh_arr_each(AstPolyStructParam, param, poly_struct_node->poly_params) {
+        bh_buffer_write_u32(buffer, bh_arr_length(params));
+        bh_arr_each(AstPolyStructParam, param, params) {
             bh_buffer_clear(&type_buf);
             type_node_write(context, &type_buf, param->type_node);
 
@@ -635,6 +661,7 @@ static b32 write_doc_union_type(Context *context, bh_buffer *buffer, AstBinding 
 
             write_cstring(buffer, uv->name);
             write_cstring(buffer, type_get_name(context, uv->type));
+            write_cstring(buffer, uv->variant_node ? uv->variant_node->notes : NULL);
         }
 
         // Polymorph parameters
@@ -661,6 +688,7 @@ static b32 write_doc_union_type(Context *context, bh_buffer *buffer, AstBinding 
 
             write_string(buffer, uv->token->length, uv->token->text);
             write_string(buffer, type_buf.length, (char *) type_buf.data);
+            write_cstring(buffer, uv->notes);
         }
 
         // Polymorph parameters
@@ -699,6 +727,7 @@ static b32 write_doc_enum(Context *context, bh_buffer *buffer, AstBinding *bindi
         assert(value->value->kind == Ast_Kind_NumLit);
         AstNumLit *num = (AstNumLit *) value->value;
         bh_buffer_write_u64(buffer, num->value.l);
+        write_cstring(buffer, value->notes);
     }
 
     bh_buffer_write_u32(buffer, enum_node->is_flags ? 1 : 0);
@@ -720,6 +749,40 @@ static b32 write_doc_distinct_type(Context *context, bh_buffer *buffer, AstBindi
     write_doc_methods(context, buffer, distinct_node->scope);
 
     return 1;
+}
+
+static b32 write_doc_declaration(Context *context, bh_buffer *buffer, AstBinding *binding, AstNode *node) {
+    const char *kind = "constant";
+    switch (node->kind) {
+        case Ast_Kind_Interface: kind = "interface"; break;
+        case Ast_Kind_Type_Alias:
+        case Ast_Kind_Type_Raw_Alias: kind = "alias"; break;
+        case Ast_Kind_Alias:
+            if (node_is_type(strip_aliases(node)) || get_function_from_node(strip_aliases(node))
+                || strip_aliases(node)->kind == Ast_Kind_Overloaded_Function) kind = "alias";
+            break;
+        case Ast_Kind_Global:
+        case Ast_Kind_Memres: kind = "variable"; break;
+        default: break;
+    }
+    write_entity_header(context, buffer, binding, binding->token->pos);
+    write_cstring(buffer, kind);
+    write_cstring(buffer, binding->doc_source);
+    return 1;
+}
+
+// Compiler-defined names have no Onyx binding. Record them with their
+// registration site so they can participate in the same package index.
+static void write_doc_builtin(Context *context, bh_buffer *buffer, DocBuiltin entry) {
+    write_cstring(buffer, entry.name);
+    bh_buffer_write_u32(buffer, 1);
+    bh_buffer_write_u32(buffer, entry.package->id - 1);
+    write_location(context, buffer, (OnyxFilePos) {
+        .filename = "compiler/src/builtins.c", .line = entry.line, .column = 1,
+    });
+    write_cstring(buffer, entry.notes);
+    write_cstring(buffer, "builtin");
+    write_cstring(buffer, entry.type);
 }
 
 static void write_doc_entity_array(Context *context, bh_buffer *buffer, bh_arr(AstBinding *) arr,
@@ -751,7 +814,7 @@ void onyx_docs_generate_odoc(Context *context, bh_buffer *out_buffer) {
     bh_buffer_init(&doc_buffer, context->gp_alloc, 16 * 1024);
 
     bh_buffer_append(&doc_buffer, Doc_Magic_Bytes, 4);
-    bh_buffer_write_u32(&doc_buffer, 1);
+    bh_buffer_write_u32(&doc_buffer, 2);
 
     const char *program_name = "out.wasm";
     write_cstring(&doc_buffer, program_name);
@@ -766,6 +829,9 @@ void onyx_docs_generate_odoc(Context *context, bh_buffer *out_buffer) {
     bh_buffer_write_u32(&doc_buffer, 0);
     bh_buffer_write_u32(&doc_buffer, 0);
     bh_buffer_write_u32(&doc_buffer, 0);
+
+    bh_buffer_write_u32(&doc_buffer, 0); // declarations
+    bh_buffer_write_u32(&doc_buffer, 0); // operators
 
     //
     // Package Info
@@ -783,7 +849,7 @@ void onyx_docs_generate_odoc(Context *context, bh_buffer *out_buffer) {
         write_cstring(&doc_buffer, p->unqualified_name);
         write_cstring(&doc_buffer, p->display_name);
 
-        bh_buffer_write_u32(&doc_buffer, p->parent_id);
+        bh_buffer_write_u32(&doc_buffer, p->parent_id < 0 ? -1 : p->parent_id - 1);
 
         bh_buffer_write_u32(&doc_buffer, bh_arr_length(p->sub_packages));
         fori (j, 0, bh_arr_length(p->sub_packages)) {
@@ -809,7 +875,26 @@ void onyx_docs_generate_odoc(Context *context, bh_buffer *out_buffer) {
     //
     // Structure Info
     //
-    write_doc_entity_array(context, &doc_buffer, context->doc_info->structures, write_doc_structure, offset_table_index + 8);
+    // A nested type in a generic declaration is normally queued for cloning
+    // at each use. Document its template once even when no use was compiled.
+    bh_arr(AstBinding *) structures = NULL;
+    bh_arr_new(context->gp_alloc, structures, bh_arr_length(context->doc_info->structures) + 8);
+    bh_arr_each(AstBinding *, outer, context->doc_info->structures) {
+        bh_arr_push(structures, *outer);
+        if ((*outer)->node->kind != Ast_Kind_Poly_Struct_Type) continue;
+        AstPolyStructType *poly = (void *) (*outer)->node;
+        bh_arr_each(AstNode *, slot, poly->deferred_bindings) {
+            AstBinding *member = (AstBinding *) *slot;
+            if (!member->doc_name || member->node->kind != Ast_Kind_Struct_Type) continue;
+            AstBinding *copy = bh_alloc_item(context->ast_alloc, AstBinding);
+            *copy = *member;
+            copy->entity = (*outer)->entity;
+            copy->flags |= (*outer)->flags & (Ast_Flag_Private_File | Ast_Flag_Private_Package);
+            bh_arr_push(structures, copy);
+        }
+    }
+    write_doc_entity_array(context, &doc_buffer, structures, write_doc_structure, offset_table_index + 8);
+    bh_arr_free(structures);
 
 
     //
@@ -830,10 +915,42 @@ void onyx_docs_generate_odoc(Context *context, bh_buffer *out_buffer) {
     write_doc_entity_array(context, &doc_buffer, context->doc_info->unions, write_doc_union_type, offset_table_index + 20);
 
 
+    u32 declarations_offset = doc_buffer.length;
+    write_doc_entity_array(context, &doc_buffer, context->doc_info->declarations, write_doc_declaration, offset_table_index + 24);
+    u32 builtin_count = 0;
+    for (const BuiltinSymbol *sym = builtin_symbols; sym->sym; sym++) {
+        Package *package = package_lookup(context, sym->package ? sym->package : "builtin");
+        if (!package) continue;
+        DocBuiltin entry = { package, sym->sym, sym->sym[0] == '_' ? "runtime global" : "type_expr", sym->notes, sym->line };
+        write_doc_builtin(context, &doc_buffer, entry);
+        builtin_count++;
+    }
+    bh_arr_each(DocBuiltin, entry, context->doc_info->builtins) {
+        write_doc_builtin(context, &doc_buffer, *entry);
+        builtin_count++;
+    }
+    *((u32 *) bh_pointer_add(doc_buffer.data, declarations_offset)) += builtin_count;
+
+
+    *((u32 *) bh_pointer_add(doc_buffer.data, offset_table_index + 28)) = doc_buffer.length;
+    bh_buffer_write_u32(&doc_buffer, bh_arr_length(context->doc_info->operators));
+    bh_arr_each(AstDirectiveOperator *, slot, context->doc_info->operators) {
+        AstDirectiveOperator *op = *slot;
+        AstFunction *fn = get_function_from_node((AstNode *) op->overload);
+        AstBinding binding = { 0 };
+        binding.entity = op->entity;
+        binding.token = op->operator_token;
+        binding.documentation_string = op->notes;
+        write_cstring(&doc_buffer, op->spelling);
+        write_cstring(&doc_buffer, fn->original_binding_to_node
+            ? bh_bprintf("%b", fn->original_binding_to_node->token->text, fn->original_binding_to_node->token->length) : "");
+        write_doc_procedure(context, &doc_buffer, &binding, strip_aliases((AstNode *) op->overload));
+    }
+
     //
     // File Info
     //
-    *((u32 *) bh_pointer_add(doc_buffer.data, offset_table_index + 24)) = doc_buffer.length;
+    *((u32 *) bh_pointer_add(doc_buffer.data, offset_table_index + 32)) = doc_buffer.length;
 
     bh_buffer_write_u32(&doc_buffer, shlenu(context->doc_info->file_ids));
     fori (i, 0, shlen(context->doc_info->file_ids)) {

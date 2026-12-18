@@ -40,6 +40,7 @@ __output_uint :: (n: u64) {
 
 // The default assert handler. This assumes that __output_string
 // and __exit are defined in the 'runtime' package.
+/// Reports an assertion failure with its source location.
 __assert_handler :: (msg: str, site: CallSite) {
     __output_string("Assert failed: ");
     __output_string(msg);
@@ -77,17 +78,20 @@ __assert_handler :: (msg: str, site: CallSite) {
     #library "ovm"
 
     #foreign "ovm" {
+        /// Signals completion of runtime startup to the virtual machine.
         __ovm_mark_ready :: () ---
     }
 }
 
 #if runtime == .Onyx && target_type == .Executable {
+    /// Reserves aligned storage for a dynamically loaded module.
     __ovm_dl_alloc :: (size: u32, align: u32) -> rawptr {
         if align < 16 do align = 16;
         return raw_alloc(alloc.heap_allocator, size, align);
     }
     #export "__ovm_dl_alloc" __ovm_dl_alloc
 
+    /// Releases storage allocated for a dynamically loaded module.
     __ovm_dl_free :: (base: rawptr) {
         raw_free(alloc.heap_allocator, base);
     }
@@ -99,6 +103,7 @@ __assert_handler :: (msg: str, site: CallSite) {
 // allocator, as well as thread-local storage, the context, and stdio
 // on the main thread. Finally it runs initialization procedures, which
 // should only happen once.
+/// Sets up memory and the initial thread context before application startup.
 __runtime_initialize :: () {
     __initialize_data_segments();
 
@@ -119,6 +124,7 @@ __runtime_initialize :: () {
 // standard library when you are dropped directly into a function.
 // Linked C thread-locals live after Onyx's own. __tls_image, when present,
 // is a u32 offset, a u32 size, and then the initial bytes for that range.
+/// Copies initial thread-local values into the current thread's storage.
 __tls_copy_image :: () {
     if __tls_image == null do return;
 
@@ -133,6 +139,7 @@ __tls_copy_image :: () {
         cast(i32) size);
 }
 
+/// Initializes the current thread's context and temporary storage.
 __thread_initialize :: () {
     use core.intrinsics.onyx { __initialize }
 
@@ -165,6 +172,7 @@ __thread_initialize :: () {
 }
 
 #if Multi_Threading_Enabled {
+    /// Installs the worker's stack and thread-local storage before calling its entry point.
     _thread_start :: (id: i32, tls_base: rawptr, stack_base: rawptr, func: (data: rawptr) -> void, data: rawptr) {
         __tls_base = tls_base;
         __stack_top = stack_base;
@@ -178,6 +186,7 @@ __thread_initialize :: () {
         __flush_stdio();
     }
 
+    /// Finalizes a worker thread by its runtime identifier.
     _thread_exit :: (id: i32) {
         core.thread.__exited(id);
     }

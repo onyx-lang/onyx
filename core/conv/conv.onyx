@@ -1,6 +1,10 @@
+/// Convert between text and typed values. Use [[format]] to write into a buffer and
+/// parsing operations to interpret input. Custom formatters let user-defined values
+/// participate in formatted output.
 package core.conv
 
 #if !#defined(Enable_Custom_Formatters) {
+    /// Register tagged formatting callbacks during initialization when enabled.
     Enable_Custom_Formatters :: true
 }
 

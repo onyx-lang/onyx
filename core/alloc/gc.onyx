@@ -1,3 +1,6 @@
+/// Group allocations for explicit bulk cleanup. Use `gc.auto` to give a block a temporary
+/// allocator. Copy results that must outlive the block into longer-lived storage before
+/// leaving it.
 package core.alloc.gc
 #shared_for_dylib
 /// "Garbage collection" is not somthing Onyx has. Even things
@@ -22,22 +25,30 @@ use runtime
 use core {package, *}
 
 GCState :: struct {
+    /// Supplies storage for allocations and link metadata.
     backing_allocator: Allocator;
+    /// First allocation still tracked by the group.
     first: &GCLink;
 }
 
+/// Links an allocation into a group for bulk release.
 GCLink :: struct {
+    /// Previous allocation header in the group.
     prev: &GCLink;
+    /// Next allocation header in the group.
     next: &GCLink;
+    /// Identifies manually released blocks when debugging.
     magic_number: u32;
 }
 
+/// Creates an empty group backed by the requested allocator.
 GCState.make :: (backing := context.allocator) -> GCState {
     hs: GCState;
     GCState.init(&hs, backing);
     return hs;
 }
 
+/// Starts tracking allocations in a fresh group.
 GCState.init :: (hs: &GCState, backing := context.allocator) {
     hs.backing_allocator = backing;
     hs.first = null;
@@ -75,6 +86,7 @@ GCState.clear :: (hs: &GCState) {
 GCState.delete :: GCState.clear
 
 #match core.alloc.as_allocator GCState.as_allocator
+/// Returns the borrowing interface used to allocate into this group.
 GCState.as_allocator :: (hs: &GCState) -> Allocator {
     return Allocator.{
         func = gc_alloc_proc,
@@ -86,6 +98,7 @@ GCState.as_allocator :: (hs: &GCState) -> Allocator {
 builtin.delete :: GCState.delete
 
 
+/// Groups allocations for cleanup when the enclosing scope or supplied block exits.
 auto :: #match {
     macro () {
         use core.alloc {package, gc}
@@ -111,6 +124,7 @@ auto :: #match {
 
 
 
+/// Marker used to identify a manually freed allocation.
 GC_Manually_Free_Magic_Number :: 0xface1337
 
 #local GC_Link_Magic_Number :: 0x1337face

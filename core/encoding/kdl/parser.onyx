@@ -241,9 +241,13 @@ Parser_State :: enum #flags {
     Whitespace_Banned :: Annotation_Start | Annotation_End | Annotation_Ended | In_Property;
 }
 
+/// Outcome of reading KDL syntax.
 Parse_Error :: union {
+    /// No parse error was reported.
     None: void;
+    /// Whitespace occurred between tokens that must be adjacent.
     Whitespace_Banned: void;
+    /// Diagnostic text for the syntax error.
     Parser_Error: str;
 }
 

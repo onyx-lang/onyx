@@ -13,6 +13,7 @@ Func.from :: (f: (this: Value, args: [] Value) -> Value) -> Func {
     return func;
 }
 
+/// Removes the function from the active pool and releases its host reference.
 Func.release :: (f: Func) {
     if __current_pool {
         __current_pool->remove(cast(Value) f);
@@ -21,6 +22,7 @@ Func.release :: (f: Func) {
     cast(Value, f)->release();
 }
 
+/// Removes the function from automatic pool cleanup. The caller must release the returned handle.
 Func.leak :: (f: Func) -> Func {
     if __current_pool {
         __current_pool->remove(cast(Value) f);

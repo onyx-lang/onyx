@@ -11,9 +11,13 @@ package core.alloc.ring
 
 use core
 
+/// Cyclic allocation cursor. Wrapping can overwrite earlier results.
 RingState :: struct {
+    /// Start of the ring's storage.
     base_ptr : rawptr;
+    /// Capacity in bytes before wrapping.
     size     : u32;
+    /// Position of the next allocation.
     curr     : u32;
 }
 
@@ -38,12 +42,14 @@ ring_alloc_proc :: (data: rawptr, aa: AllocationAction, size: u32, align: u32, o
     return null;
 }
 
+/// Creates a cyclic allocator with the requested byte capacity.
 RingState.make :: (buffer: [] u8) -> RingState {
     rs: RingState;
     RingState.init(&rs, buffer);
     return rs;
 }
 
+/// Prepares a ring and resets its cursor to the start.
 RingState.init :: (rs: &RingState, buffer: [] u8) {
     rs.base_ptr = buffer.data;
     rs.size     = buffer.count;
@@ -51,6 +57,7 @@ RingState.init :: (rs: &RingState, buffer: [] u8) {
 }
 
 #match core.alloc.as_allocator RingState.as_allocator
+/// Returns a borrowing interface for short-lived allocations.
 RingState.as_allocator :: (rs: &RingState) -> Allocator {
     return .{
         func = ring_alloc_proc,

@@ -15,6 +15,7 @@ use core.memory
 /// until the pool is cleared or freed.
 ///
 StringPool :: struct {
+    /// Owns the bytes of strings stored in the pool.
     arena: Arena;
 }
 

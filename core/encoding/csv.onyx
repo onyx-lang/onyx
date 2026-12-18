@@ -1,3 +1,25 @@
+/// Read and write typed rows. Map record fields to column names using [[CSV_Column]].
+/// Quoted fields may contain commas, doubled quotes and line breaks.
+///
+/// Match a header containing spaces and keep a quoted comma inside the city name.
+///
+/// ```onyx
+/// use core {*}
+/// use core.encoding.csv { CSV, CSV_Column }
+///
+/// Station :: struct {
+///     @CSV_Column.{"City Name"}
+///     city: str;
+/// }
+///
+/// main :: () {
+///     stations := CSV.make(Station);
+///     defer stations->delete();
+///     data := "City Name\r\n\"Portland, OR\"\r\n";
+///     assert(stations->ingress_string(data)->is_ok(), "read stations");
+///     assert(stations.entries[0].city == "Portland, OR", "one field");
+/// }
+/// ```
 package core.encoding.csv
 #allow_stale_code
 
@@ -22,12 +44,17 @@ use runtime.info {
 
 /// Represents data from a CSV file of a particular type.
 CSV :: struct (Output_Type: type_expr) {
+    /// Parsed rows in file order.
     entries: [..] Output_Type;
 }
 
+/// Reason a row could not be decoded.
 Error :: enum {
+    /// Input ended inside a quoted field.
     Unclosed_Quote
+    /// The next byte cannot follow the preceding field.
     Unexpected_Character
+    /// A column value could not be represented by the destination type.
     Type_Mismatch
 }
 
@@ -39,6 +66,7 @@ Error :: enum {
 ///         variable_name: str;
 ///     }
 CSV_Column :: struct {
+    /// Header text to match for this field.
     name: str;
 }
 
@@ -84,6 +112,7 @@ CSV.ingress :: (csv: &CSV, reader: &io.Reader, headers_present := true) -> Resul
     return csv->ingress_bytes(contents, headers_present)
 }
 
+/// Parses CSV bytes into typed rows using the column mapping on the output record.
 CSV.ingress_bytes :: (csv: &CSV, contents: str, headers_present := true) -> Result(void, Error) {
     Header :: struct {
         type: type_expr;
@@ -243,6 +272,7 @@ CSV.egress :: (csv: &CSV, writer: &io.Writer, include_headers := true) {
     }
 }
 
+/// Serializes the current rows to CSV text, quoting fields that contain delimiters or line endings.
 CSV.egress_string :: (csv: &CSV, include_headers := true, allocator := context.allocator) -> str {
     stream := io.BufferStream.make(256)
     writer := io.Writer.make(&stream, 0)

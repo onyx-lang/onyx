@@ -1,10 +1,14 @@
 package core.os
 
+/// Callback and context invoked during fault cleanup.
 Fault_Handler :: struct {
+    /// Receives the saved context when a fault occurs.
     handle: (rawptr) -> void;
+    /// Caller-managed data passed to the handler.
     ctx: rawptr;
 }
 
+/// Registers a cleanup callback. Keep its context valid for the remaining runtime lifetime.
 register_fault_handler :: (ctx: rawptr, handle: (rawptr) -> void) {
     fault_handlers << .{ handle, ctx };
 

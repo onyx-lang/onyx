@@ -7,10 +7,13 @@ package core.sync
 
 /// Represents something will only happen once.
 Once :: struct {
+    /// Whether initialization completed.
     done: bool;
+    /// Serializes the first call.
     mutex: Mutex;
 }
 
+/// Runs the callback once across callers sharing this state.
 Once.exec :: #match #local {}
 
 /// Run a function with no arguments once.

@@ -18,46 +18,72 @@ use protobuf.onyx.toolchain.events {*}
 /// instead of building a new index. Each `Builder.compilation_events` read
 /// and each extension CompilationEvents message is already a delta.
 CompilationInfo :: struct {
+    /// Storage used by the event indexes.
     allocator: Allocator
+    /// Version reported by the event producer.
     compiler_version: str
+    /// Count of updates processed so far.
     events_applied:   u32
 
     /// Owned protobuf blobs that `str` fields may alias.
     payloads: [..] [] u8
 
+    /// Files indexed by compiler identifier.
     files:    [..] EventFile
+    /// Packages indexed by compiler identifier.
     packages: [..] EventPackage
+    /// Scopes indexed by compiler identifier.
     scopes:   [..] ScopeInfo
+    /// Symbols indexed by compiler identifier.
     symbols:  [..] SymbolInfo
+    /// Types indexed by compiler identifier.
     types:    [..] TypeInfo
 
+    /// Files indexed by path.
     files_by_path:    Map(str, u32)
+    /// Packages indexed by name.
     packages_by_name: Map(str, u32)
+    /// Symbols indexed by name.
     symbols_by_name:  Map(str, [..] u32)
+    /// Types indexed by name.
     types_by_name:    Map(str, [..] u32)
 
+    /// Symbols indexed by file.
     symbols_by_file: [..] [..] u32
+    /// Symbols indexed by type.
     symbols_by_type: [..] [..] u32
+    /// Resolutions indexed by file.
     resolutions_by_file: [..] [..] u32
 
+    /// Recorded associations between uses and declarations.
     resolutions: [..] EventSymbolResolved
+    /// Annotations received from the compiler.
     tags: [..] TagInfo
 }
 
+/// Scope declaration and the symbols it contains.
 ScopeInfo :: struct {
+    /// Original scope event.
     use ev: EventScope
+    /// Identifiers of declarations in this scope.
     symbol_ids: [..] u32
 }
 
+/// Information collected for a declaration as checking progresses.
 SymbolInfo :: struct {
+    /// Original symbol declaration event.
     use decl: EventSymbol
+    /// Source documentation associated with this symbol.
     documentation: str
+    /// Type assigned during checking.
     type_id: u32
+    /// Parameter declarations in argument order.
     param_symbol_ids: [..] u32
     /// Written parameter types, aligned with `param_symbol_ids`.
     param_type_texts: [..] str
     /// Written return type of a procedure. Empty when it was not recorded.
     return_type_text: str
+    /// Positions resolved to this declaration.
     use_sites: [..] EventSymbolResolved
     /// Options of this `#match` group, in search order.
     overload_ids: [..] u32
@@ -67,24 +93,33 @@ SymbolInfo :: struct {
     poly_instance_ids: [..] u32
     /// Template this instance was generated from.
     poly_template_id: u32
+    /// Names of solved polymorphic parameters.
     poly_solution_names: [..] str
+    /// Types corresponding to the solved parameter names.
     poly_solution_type_ids: [..] u32
     /// `#tag` values, in source order.
     tags: [..] TagValue
 }
 
+/// Declaration and optional definition of a reflected type.
 TypeInfo :: struct {
+    /// Type declaration event.
     use decl: EventType
+    /// Definition received during type checking.
     use type_body: EventTypeBody
+    /// Whether the definition has been received.
     has_body: bool
     /// `#tag` values, in source order.
     tags: [..] TagValue
 }
 
+/// Annotation and its declaration target.
 TagInfo :: struct {
+    /// Declaration to which this tag applies.
     target: typeof EventTag.{}.target
 }
 
+/// Creates empty indexes for incremental event ingestion.
 CompilationInfo.make :: (allocator := context.allocator) -> (res: CompilationInfo) {
     res.allocator = allocator
     res.payloads = make(typeof res.payloads, allocator=allocator)
@@ -108,6 +143,7 @@ CompilationInfo.make :: (allocator := context.allocator) -> (res: CompilationInf
     return
 }
 
+/// Builds indexes by replaying a complete compiler event stream.
 CompilationInfo.from :: (data: CompilerEvents, allocator := context.allocator) -> CompilationInfo {
     info := CompilationInfo.make(allocator)
     info->update(data.events)
@@ -148,6 +184,7 @@ CompilationInfo.ingest_protobuf :: (self: &#Self, bytes: [] u8, copy_payload := 
     return .{ Ok = .{} }
 }
 
+/// Applies one update to the existing indexes.
 CompilationInfo.ingest_event :: (self: &#Self, event: &CompilerEvent) {
     switch event.data {
         case .Start as s do self.compiler_version = s.compiler_version
@@ -308,26 +345,32 @@ CompilationInfo.ingest_event :: (self: &#Self, event: &CompilerEvent) {
     }
 }
 
+/// Finds an optional file record by compiler identifier.
 CompilationInfo.get_file :: (self: &#Self, id: u32) -> ? &EventFile {
     return by_id(&self.files, id)
 }
 
+/// Finds an optional package record by compiler identifier.
 CompilationInfo.get_package :: (self: &#Self, id: u32) -> ? &EventPackage {
     return by_id(&self.packages, id)
 }
 
+/// Finds an optional scope record by compiler identifier.
 CompilationInfo.get_scope :: (self: &#Self, id: u32) -> ? &ScopeInfo {
     return by_id(&self.scopes, id)
 }
 
+/// Finds an optional symbol record by compiler identifier.
 CompilationInfo.get_symbol :: (self: &#Self, id: u32) -> ? &SymbolInfo {
     return by_id(&self.symbols, id)
 }
 
+/// Finds an optional type record by compiler identifier.
 CompilationInfo.get_type :: (self: &#Self, id: u32) -> ? &TypeInfo {
     return by_id(&self.types, id)
 }
 
+/// Finds a source record by path.
 CompilationInfo.file_with_path :: (self: &#Self, path: str) -> ? &EventFile {
     switch self.files_by_path->get(path) {
         case .Some as id do return self->get_file(id)
@@ -335,6 +378,7 @@ CompilationInfo.file_with_path :: (self: &#Self, path: str) -> ? &EventFile {
     }
 }
 
+/// Finds a package by its fully qualified name.
 CompilationInfo.package_named :: (self: &#Self, fully_qualified_name: str) -> ? &EventPackage {
     switch self.packages_by_name->get(fully_qualified_name) {
         case .Some as id do return self->get_package(id)
@@ -342,18 +386,21 @@ CompilationInfo.package_named :: (self: &#Self, fully_qualified_name: str) -> ? 
     }
 }
 
+/// Finds all symbol identifiers with the given name.
 CompilationInfo.symbols_named :: (self: &#Self, name: str) -> [] u32 {
     ptr := self.symbols_by_name->get_ptr(name)
     if ptr == null do return .{}
     return *ptr
 }
 
+/// Finds type identifiers matching the given name.
 CompilationInfo.types_named :: (self: &#Self, name: str) -> [] u32 {
     ptr := self.types_by_name->get_ptr(name)
     if ptr == null do return .{}
     return *ptr
 }
 
+/// Returns the identifiers of symbols declared in a file.
 CompilationInfo.symbols_in_file :: (self: &#Self, file_id: u32) -> [] u32 {
     i := cast(i32) file_id
     if file_id == 0 || i >= self.symbols_by_file.count do return .{}
@@ -385,6 +432,7 @@ CompilationInfo.binding_of :: (self: &#Self, type_id: u32) -> ? &SymbolInfo {
     return .None
 }
 
+/// Lists symbols belonging to a lexical scope.
 CompilationInfo.symbols_in_scope :: (self: &#Self, scope_id: u32) -> [] u32 {
     switch self->get_scope(scope_id) {
         case .Some as sc do return sc.symbol_ids
@@ -392,6 +440,7 @@ CompilationInfo.symbols_in_scope :: (self: &#Self, scope_id: u32) -> [] u32 {
     }
 }
 
+/// Tests whether a source position lies in a scope's range.
 scope_contains_pos :: (sc: &EventScope, line: u32, column: u32) -> bool {
     if sc.line > line do return false
     if sc.line == line && sc.column > column do return false
@@ -466,6 +515,7 @@ CompilationInfo.package_of :: (self: &#Self, sym: &SymbolInfo) -> ? &EventPackag
     return self->get_package(sym.package_id)
 }
 
+/// Looks up a direct child of a package by its short name.
 CompilationInfo.child_package_named :: (self: &#Self, parent_id: u32, name: str) -> ? &EventPackage {
     if parent_id == 0 || name.count == 0 do return .None
     i := 0
@@ -504,12 +554,17 @@ CompilationInfo.unwrap_access_type :: (self: &#Self, t: &TypeInfo) -> &TypeInfo 
 /// Receiver after walking a dotted identifier chain (`alloc.arena`, `p.x`).
 /// `Type` is a type name (methods and enum values). `Value` is a value (fields and methods).
 ResolvedPath :: union {
+    /// No declaration could be resolved.
     None: void
+    /// A package whose members can be searched.
     Pkg: &EventPackage
+    /// A path naming a type.
     Type: &TypeInfo
+    /// A path naming a value.
     Value: &TypeInfo
 }
 
+/// Checks whether a declaration names a type.
 CompilationInfo.is_type_name :: (self: &#Self, sym: &SymbolInfo) -> bool {
     switch sym.kind {
         case .Struct, .Union, .Enum, .Distinct, .Interface do return true
@@ -523,6 +578,7 @@ CompilationInfo.is_type_name :: (self: &#Self, sym: &SymbolInfo) -> bool {
     return false
 }
 
+/// Resolves the symbol behind a path for further member lookup.
 CompilationInfo.peel_path_symbol :: (self: &#Self, sym: &SymbolInfo) -> ResolvedPath {
     // package_id is set on every symbol that lives in a package. Only a
     // package symbol is a step in a package path.
@@ -687,6 +743,7 @@ CompilationInfo.param_symbols_of :: (self: &#Self, symbol_id: u32) -> [] u32 {
     }
 }
 
+/// Looks up the type associated with a symbol.
 CompilationInfo.type_of :: (self: &#Self, symbol_id: u32) -> ? &TypeInfo {
     switch self->get_symbol(symbol_id) {
         case .Some as sym {
@@ -710,6 +767,7 @@ CompilationInfo.type_of :: (self: &#Self, symbol_id: u32) -> ? &TypeInfo {
     }
 }
 
+/// Finds a field on a reflected type.
 CompilationInfo.member :: (self: &#Self, type_id: u32, name: str) -> ? &TypeStructMember {
     if self->get_type(type_id) as t {
         if t.details.Struct as &sb {
@@ -721,6 +779,7 @@ CompilationInfo.member :: (self: &#Self, type_id: u32, name: str) -> ? &TypeStru
     return .None
 }
 
+/// Looks up a name on a resolved path.
 CompilationInfo.lookup_member :: (self: &#Self, type_id: u32, name: str) -> ? &SymbolInfo {
     switch self->member(type_id, name) {
         case .Some as m do return self->get_symbol(m.symbol_id)
@@ -728,6 +787,7 @@ CompilationInfo.lookup_member :: (self: &#Self, type_id: u32, name: str) -> ? &S
     }
 }
 
+/// Finds a named union alternative.
 CompilationInfo.variant :: (self: &#Self, type_id: u32, name: str) -> ? &TypeUnionVariant {
     if self->get_type(type_id) as t {
         if t.details.Union as &ub {
@@ -852,6 +912,7 @@ CompilationInfo.symbol_at_resolution :: (self: &#Self, r: &EventSymbolResolved) 
     return self->get_symbol(r.symbol_id)
 }
 
+/// Lists recorded uses of a symbol.
 CompilationInfo.references :: (self: &#Self, symbol_id: u32) -> [] EventSymbolResolved {
     switch self->get_symbol(symbol_id) {
         case .Some as sym do return sym.use_sites
@@ -859,6 +920,7 @@ CompilationInfo.references :: (self: &#Self, symbol_id: u32) -> [] EventSymbolRe
     }
 }
 
+/// Releases the indexes allocated for this compilation.
 CompilationInfo.destroy :: (use self: &#Self) {
     for i in 0 .. payloads.count {
         if payloads[i].data != null do str.free(payloads[i], allocator)
