@@ -110,6 +110,7 @@ CHECK_FUNC(for, AstFor** pfornode);
 CHECK_FUNC(case, AstSwitchCase *casenode);
 CHECK_FUNC(switch, AstSwitch* switchnode);
 CHECK_FUNC(call, AstCall** pcall);
+CHECK_FUNC(interface_call, AstCall **pcall, AstInterface *interface);
 CHECK_FUNC(binaryop, AstBinaryOp** pbinop);
 CHECK_FUNC(unaryop, AstUnaryOp** punop);
 CHECK_FUNC(struct_literal, AstStructLiteral* sl);
@@ -1360,6 +1361,9 @@ CHECK_FUNC(call, AstCall** pcall) {
         context->checker.current_checking_level = current_checking_level_store;
 
         AstNode* callee = strip_aliases((AstNode *) call->callee);
+        if (callee->kind == Ast_Kind_Interface) {
+            return check_interface_call(context, pcall, (AstInterface *) callee);
+        }
         if (callee->kind == Ast_Kind_Poly_Struct_Type ||
             callee->kind == Ast_Kind_Poly_Union_Type) {
             *pcall = (AstCall *) convert_call_to_polycall(context, call);
@@ -6216,222 +6220,245 @@ CHECK_FUNC(interface, AstInterface *interface) {
     return Check_Success;
 }
 
-CHECK_FUNC(interface_constraint, AstConstraint *constraint) {
-    if (constraint->interface->kind != Ast_Kind_Interface) {
-        // CLEANUP: This error message might not look totally right in some cases.
-        ERROR_(constraint->token->pos, "'%b' is not an interface. It is a '%s'.",
-            constraint->token->text, constraint->token->length,
-            onyx_ast_node_kind_string(constraint->interface->kind));
-    }
+// Recursive requirements create fresh entities, so a call cycle would keep
+// growing the queue without ever stalling the normal dependency checker.
+CHECK_FUNC(interface_recursion, AstInterfaceCheck *check) {
+    i32 depth = 0;
+    for (AstInterfaceCheck *outer = check->parent; outer; outer = outer->parent) {
+        if (++depth > 256) {
+            onyx_errors_enable(context);
+            ERROR(check->token->pos, "Interface recursion limit exceeded.");
+        }
 
-    // #intrinsic interfaces
-    if (constraint->interface->is_intrinsic) {
-        TypeMatch result = resolve_intrinsic_interface_constraint(context, constraint);
-        switch (result) {
-            case TYPE_MATCH_SUCCESS:
-                *constraint->report_status = Constraint_Check_Status_Success;
-                return Check_Complete;
+        if (outer->interface != check->interface) continue;
+        b32 same = 1;
+        fori (i, 0, bh_arr_length(check->args)) {
+            AstTyped *a = (AstTyped *) strip_aliases((AstNode *) check->args[i]);
+            AstTyped *b = (AstTyped *) strip_aliases((AstNode *) outer->args[i]);
+            if (a == b) continue;
 
-            case TYPE_MATCH_FAILED:
-                *constraint->report_status = Constraint_Check_Status_Failed;
-                return Check_Failed;
+            b32 va = 0, vb = 0;
+            i64 x = get_expression_integer_value(context, a, &va);
+            i64 y = get_expression_integer_value(context, b, &vb);
+            if (!va || !vb || x != y) {
+                same = 0;
+                break;
+            }
+        }
 
-            default:
-                return Check_Yield;
+        if (same) {
+            // A cycle is a definition error, even inside a validity probe.
+            onyx_errors_enable(context);
+            ERROR(check->token->pos, "Circular interface dependency.");
         }
     }
+    return Check_Success;
+}
 
-    bh_arr_new(context->gp_alloc, constraint->exprs, bh_arr_length(constraint->interface->exprs));
-    bh_arr_each(InterfaceConstraint, ic, constraint->interface->exprs) {
-        InterfaceConstraint new_ic = {0};
-        new_ic.expr = (AstTyped *) ast_clone(context, (AstNode *) ic->expr);
-        new_ic.expected_type_expr = (AstType *) ast_clone(context, (AstNode *) ic->expected_type_expr);
-        new_ic.invert_condition = ic->invert_condition;
-        bh_arr_push(constraint->exprs, new_ic);
+// An interface call is checked in the caller's scope. Its requirements run
+// in a separate entity rooted at the definition, just like a specialization.
+CHECK_FUNC(interface_call, AstCall **pcall, AstInterface *interface) {
+    AstCall *call = *pcall;
+    AstInterfaceCheck *check = call->interface_check;
+    if (check) {
+        if (check->entity->state == Entity_State_Failed) return Check_Error;
+        if (check->entity->state != Entity_State_Finalized)
+            YIELD(call->token->pos, "Waiting for interface requirements.");
+
+        AstNumLit *result = make_bool_literal(context, check->satisfied);
+        result->token = call->token;
+        result->next = call->next;
+        *pcall = (AstCall *) result;
+        return Check_Success;
     }
 
-    assert(constraint->interface->entity && constraint->interface->entity->scope);
-    assert(constraint->interface->scope);
-    assert(constraint->interface->scope->parent == constraint->interface->entity->scope);
+    if (bh_arr_length(call->args.named_values))
+        ERROR(call->token->pos, "Interface arguments must be positional.");
 
-    if (constraint->scope == NULL) {
-        constraint->scope = scope_create(context, constraint->interface->scope, constraint->token->pos);
-    }
+    i32 count = bh_arr_length(interface->params);
+    if (bh_arr_length(call->args.values) != count)
+        ERROR_(call->token->pos, "Wrong number of arguments given to interface. Expected %d, got %d.",
+               count, bh_arr_length(call->args.values));
 
-    if (bh_arr_length(constraint->args) != bh_arr_length(constraint->interface->params)) {
-        ERROR_(constraint->token->pos, "Wrong number of arguments given to interface. Expected %d, got %d.",
-            bh_arr_length(constraint->interface->params),
-            bh_arr_length(constraint->args));
-    }
-
-    fori (i, 0, bh_arr_length(constraint->interface->params)) {
-        InterfaceParam *ip = &constraint->interface->params[i];
-
-        AstTyped **arg = &constraint->args[i];
+    fori (i, 0, count) {
+        InterfaceParam *param = &interface->params[i];
+        if (!param->type) YIELD(call->token->pos, "Waiting for interface parameter types.");
+        AstTyped **arg = &call->args.values[i];
+        OnyxToken *token = (*arg)->token ? (*arg)->token : call->token;
+        if ((*arg)->kind == Ast_Kind_Argument) arg = &((AstArgument *) *arg)->value;
         CHECK(expression, arg);
-
-        TYPE_CHECK(arg, ip->type) {
-            ERROR_((*arg)->token->pos, "Mismatched type in interface construction. Expected something of type '%s', but got something of type '%s'.", type_get_name(context, ip->type), type_get_name(context, (*arg)->type));
+        TYPE_CHECK(arg, param->type) {
+            ERROR_(token->pos, "Mismatched type in interface construction. Expected '%s', got '%s'.",
+                   type_get_name(context, param->type), type_get_name(context, (*arg)->type));
         }
-
-        AstAlias *type_alias = onyx_ast_node_new(context->ast_alloc, sizeof(AstAlias), Ast_Kind_Alias);
-        type_alias->token = ip->value_token;
-        type_alias->alias = *arg;
-
-        symbol_introduce(context, constraint->scope, ip->value_token, (AstNode *) type_alias);
+        if (!node_is_type((AstNode *) *arg) && !((*arg)->flags & Ast_Flag_Comptime))
+            ERROR(token->pos, "Interface arguments must be known at compile time.");
     }
 
-    fori (i, 0, bh_arr_length(constraint->interface->sentinels)) {
-        InterfaceSentinel *is = &constraint->interface->sentinels[i];
-
-        AstTyped *sentinel = onyx_ast_node_new(context->ast_alloc, sizeof(AstTyped), Ast_Kind_Constraint_Sentinel);
-        sentinel->token = is->name;
-        sentinel->type_node = (AstType *) ast_clone(context, (AstNode *) is->type);
-
-        symbol_introduce(context, constraint->scope, is->name, (AstNode *) sentinel);
+    check = onyx_ast_node_new(context->ast_alloc, sizeof(AstInterfaceCheck), Ast_Kind_Interface_Check);
+    check->token = call->callee_name_token ? call->callee_name_token : call->token;
+    check->interface = interface;
+    Scope *parent = interface->scope ? interface->scope : interface->entity->scope;
+    Scope *scope = scope_create(context, parent, call->token->pos);
+    fori (i, 0, count) {
+        AstTyped *arg = call->args.values[i];
+        if (arg->kind == Ast_Kind_Argument) arg = ((AstArgument *) arg)->value;
+        bh_arr_push(check->args, arg);
+        AstAlias *alias = onyx_ast_node_new(context->ast_alloc, sizeof(AstAlias), Ast_Kind_Alias);
+        alias->token = interface->params[i].value_token;
+        alias->alias = arg;
+        symbol_introduce(context, scope, alias->token, (AstNode *) alias);
     }
 
-    assert(constraint->entity);
-    constraint->entity->scope = constraint->scope;
+    Entity *owner = context->checker.current_entity;
+    if (owner->type == Entity_Type_Interface_Check) check->parent = owner->interface_check;
+    CHECK(interface_recursion, check);
 
-    constraint->phase = Constraint_Phase_Checking_Expressions;
+    bh_arr_each(AstConstraint *, req, interface->constraints.constraints) {
+        bh_arr_push(check->prerequisites, (AstConstraint *) ast_clone(context, *req));
+    }
+    call->interface_check = check;
+    add_entities_for_node(&context->entities, NULL, (AstNode *) check, scope, owner->package);
     return Check_Yield;
 }
 
-CHECK_FUNC(expression_constraint, AstConstraint *constraint) {
-    onyx_errors_enable(context);
-
-    AstTyped* expr = constraint->const_expr;
-
+CHECK_FUNC(constraint, AstConstraint *constraint) {
+    AstTyped *original = constraint->const_expr;
+    b32 saved = context->checker.expression_types_must_be_known;
     context->checker.expression_types_must_be_known = 1;
-    CheckStatus result = check_expression(context, &expr);
-    context->checker.expression_types_must_be_known = 0;
+    CheckStatus result = check_expression(context, &constraint->const_expr);
+    context->checker.expression_types_must_be_known = saved;
+    if (result > Check_Errors_Start) return result;
 
-    if (result == Check_Yield) return Check_Yield;
+    AstTyped *expr = constraint->const_expr;
+    if (!(expr->flags & Ast_Flag_Comptime))
+        ERROR(constraint->token->pos, "Where clauses must be constant expressions.");
+    if (!type_is_bool(expr->type))
+        ERROR(constraint->token->pos, "Where clauses must result in a boolean.");
 
-    if (result > Check_Errors_Start || !(expr->flags & Ast_Flag_Comptime)) {
-        ERROR(expr->token->pos, "Where clauses must be a constant expressions.");
+    b32 valid = 0;
+    b32 value = get_expression_integer_value(context, expr, &valid);
+    if (!valid) ERROR(constraint->token->pos, "Could not evaluate where clause.");
+    if (!value && original->kind == Ast_Kind_Call)
+        constraint->failure = ((AstCall *) original)->interface_check;
+    if (constraint->report_status)
+        *constraint->report_status = value ? Constraint_Check_Status_Success : Constraint_Check_Status_Failed;
+    return value ? Check_Complete : Check_Failed;
+}
+
+CHECK_FUNC(interface_body, AstInterfaceCheck *check) {
+    while (check->expr_idx < bh_arr_length(check->exprs)) {
+        InterfaceConstraint *ic = &check->exprs[check->expr_idx];
+        CheckStatus cs = check_expression(context, &ic->expr);
+        if (cs == Check_Yield) return cs;
+
+        // Body expressions test validity, even if the expression is false.
+        if ((cs > Check_Errors_Start) != ic->invert_condition) return Check_Complete;
+        if (ic->expected_type_expr && !ic->invert_condition) {
+            cs = check_type(context, &ic->expected_type_expr);
+            if (cs == Check_Yield) return cs;
+            if (cs > Check_Errors_Start) return Check_Complete;
+            ic->expected_type = type_build_from_ast(context, ic->expected_type_expr);
+            // A bare polymorphic return type (e.g. Iterator) can match any specialization.
+            if (!ic->expected_type && ic->expected_type_expr->type_id)
+                ic->expected_type = type_lookup_by_id(context, ic->expected_type_expr->type_id);
+            if (!ic->expected_type)
+                YIELD_ERROR(ic->expected_type_expr->token->pos, "Waiting on expected type expression to be resolved.");
+
+            TYPE_CHECK(&ic->expr, ic->expected_type) {
+                ic->error_msg = bh_aprintf(context->gp_alloc, "Expected expression to be of type %s, got expression of type %s.",
+                    type_get_name(context, ic->expected_type), type_get_name(context, ic->expr->type));
+                return Check_Complete;
+            }
+        }
+        check->expr_idx++;
     }
 
-    if (!type_is_bool(expr->type)) {
-        ERROR(expr->token->pos, "Where clauses must result in a boolean.");
-    }
-
-    b32 value = (b32)get_expression_integer_value(context, expr, NULL);
-    if (!value) {
-        *constraint->report_status = Constraint_Check_Status_Failed;
-        return Check_Failed;
-    }
-
-    expr = (AstTyped *) make_bool_literal(context, 1);
-    *constraint->report_status = Constraint_Check_Status_Success;
-
+    check->satisfied = 1;
     return Check_Complete;
 }
 
-CHECK_FUNC(constraint, AstConstraint *constraint) {
-    switch (constraint->phase) {
-        // nocheckin
-        case Constraint_Phase_Waiting_To_Be_Queued: return Check_Success;
-
-        case Constraint_Phase_Cloning_Expressions: {
-            CHECK(expression, (AstTyped **) &constraint->interface);
-
-            bh_arr_each(AstTyped *, arg, constraint->args) {
-                CHECK(expression, arg);
-            }
-
-            if (constraint->flags & Ast_Flag_Constraint_Is_Expression) {
-                return check_expression_constraint(context, constraint);
-            }
-            else {
-                return check_interface_constraint(context, constraint);
-            }
-        }
-
-        case Constraint_Phase_Checking_Expressions: {
-            onyx_errors_disable(context);
-
-            fori (i, constraint->expr_idx, bh_arr_length(constraint->exprs)) {
-                InterfaceConstraint* ic = &constraint->exprs[i];
-
-                CheckStatus cs = check_expression(context, &ic->expr);
-                if (cs == Check_Yield) {
-                    onyx_errors_enable(context);
-                    return cs;
-                }
-
-                if (cs == Check_Error && !ic->invert_condition) {
-                    goto constraint_error;
-                }
-
-                if (cs == Check_Success && ic->invert_condition) {
-                    goto constraint_error;
-                }
-
-                if (ic->expected_type_expr) {
-                    cs = check_type(context, &ic->expected_type_expr);
-                    if (cs == Check_Yield) {
-                        onyx_errors_enable(context);
-                        return cs;
-                    }
-
-                    ic->expected_type = type_build_from_ast(context, ic->expected_type_expr);
-                    if (ic->expected_type == NULL) {
-                        //
-                        // To make interfaces easier to use, I wanted to have
-                        // the ability to easily specify the return type as a
-                        // polymorphic structure, without needing to support
-                        // some crazy syntax like "-> Iterator($V)". For this
-                        // reason, I allow you to say "-> Iterator" in the
-                        // expected return type. Normally type_build_from_ast
-                        // does not return an instance of a polymorphic structure.
-                        // This prevents needing to handle that case across
-                        // the entire compiler. HOWEVER, in this case I actually
-                        // do want to get the polymorphic structure type if
-                        // it was one. So, I check here to see if the expected_type_expr
-                        // node has a type_id assigned. If it does, then there
-                        // is a chance it is a polymorphic struct. This bypasses
-                        // the usual code and looks up the type directly, from
-                        // then it will be used in the TYPE_CHECK below.
-                        if (ic->expected_type_expr->type_id) {
-                            ic->expected_type = type_lookup_by_id(context, ic->expected_type_expr->type_id);
-
-                        } else {
-                            onyx_errors_enable(context);
-                            YIELD_ERROR(ic->expected_type_expr->token->pos, "Waiting on expected type expression to be resolved.");
-                        }
-                    }
-
-                    TYPE_CHECK(&ic->expr, ic->expected_type) {
-                        if (!ic->invert_condition) {
-                            ic->error_msg = bh_aprintf(context->gp_alloc, "Expected expression to be of type %s, got expression of type %s.",
-                                    type_get_name(context, ic->expected_type), type_get_name(context, ic->expr->type));
-                            goto constraint_error;
-                        }
-                    }
-                }
-
-                constraint->expr_idx++;
-                continue;
-
-              constraint_error:
-                onyx_errors_enable(context);
-                *constraint->report_status = Constraint_Check_Status_Failed;
-                return Check_Failed;
-            }
-
-            // HACK HACK HACK
-            onyx_errors_enable(context);
-            *constraint->report_status = Constraint_Check_Status_Success;
-            return Check_Complete;
-        }
-
-        default: break;
+CHECK_FUNC(interface_requirements, AstInterfaceCheck *check) {
+    AstInterface *interface = check->interface;
+    while (check->prerequisite_idx < bh_arr_length(check->prerequisites)) {
+        CheckStatus status = check_constraint(context, check->prerequisites[check->prerequisite_idx]);
+        if (status == Check_Failed) return Check_Complete;
+        if (status != Check_Complete) return status;
+        check->prerequisite_idx++;
     }
 
-    onyx_errors_enable(context);
-    return Check_Success;
+    if (interface->is_intrinsic) {
+        if (bh_arr_length(check->args) != 1 || !node_is_type((AstNode *) check->args[0]))
+            ERROR(check->token->pos, "Intrinsic interfaces require one type argument.");
+        Type *type = type_build_from_ast(context, (AstType *) check->args[0]);
+        if (!type) YIELD(check->token->pos, "Waiting for intrinsic interface argument.");
+        check->satisfied = resolve_intrinsic_interface(context, interface, type);
+        return Check_Complete;
+    }
+
+    if (!bh_arr_length(interface->exprs)) {
+        check->satisfied = 1;
+        return Check_Complete;
+    }
+
+    if (!check->exprs) {
+        bh_arr_each(InterfaceSentinel, is, interface->sentinels) {
+            AstTyped *sentinel = onyx_ast_node_new(context->ast_alloc, sizeof(AstTyped), Ast_Kind_Constraint_Sentinel);
+            sentinel->token = is->name;
+            sentinel->type_node = (AstType *) ast_clone(context, (AstNode *) is->type);
+            symbol_introduce(context, check->entity->scope, is->name, (AstNode *) sentinel);
+        }
+
+        bh_arr_each(InterfaceConstraint, ic, interface->exprs) {
+            InterfaceConstraint copy = {0};
+            copy.expr = (AstTyped *) ast_clone(context, ic->expr);
+            copy.expected_type_expr = (AstType *) ast_clone(context, ic->expected_type_expr);
+            copy.invert_condition = ic->invert_condition;
+            bh_arr_push(check->exprs, copy);
+        }
+        // Let outstanding injections bind before resolving member requirements.
+        return Check_Yield;
+    }
+
+    b32 enabled = onyx_errors_are_enabled(context);
+    onyx_errors_disable(context);
+    CheckStatus status = check_interface_body(context, check);
+    context->errors_enabled = enabled;
+    return status;
+}
+
+static void report_constraint_failure(Context *context, AstConstraint *constraint) {
+    AstInterfaceCheck *check = constraint->failure;
+    if (!check) {
+        ONYX_ERROR(constraint->token->pos, Error_Critical, "Where clause did not evaluate to true.");
+        return;
+    }
+
+    if (check->prerequisite_idx < bh_arr_length(check->prerequisites)) {
+        report_constraint_failure(context, check->prerequisites[check->prerequisite_idx]);
+    } else {
+        OnyxFilePos pos = check->interface->token->pos;
+        InterfaceConstraint *ic = NULL;
+        if (check->expr_idx < bh_arr_length(check->exprs)) {
+            ic = &check->exprs[check->expr_idx];
+            pos = ic->expr->token->pos;
+        }
+        char *args = "";
+        fori (i, 0, bh_arr_length(check->args)) {
+            if (!node_is_type((AstNode *) check->args[i])) continue;
+            OnyxToken *name = check->interface->params[i].value_token;
+            Type *type = type_build_from_ast(context, (AstType *) check->args[i]);
+            args = bh_aprintf(context->gp_alloc, "%s%s%b is of type '%s'", args, *args ? ", " : "",
+                              name->text, name->length, type_get_name(context, type));
+        }
+        if (*args) {
+            ONYX_ERROR(pos, Error_Critical, "Failed to satisfy constraint where %s.", args);
+        } else {
+            ONYX_ERROR(pos, Error_Critical, "Failed to satisfy interface '%s'.", check->interface->name);
+        }
+        if (ic && ic->error_msg) ONYX_ERROR(pos, Error_Critical, "%s", ic->error_msg);
+    }
+    ONYX_ERROR(check->token->pos, Error_Critical, "Here is where the interface was used.");
 }
 
 CHECK_FUNC(constraint_context, ConstraintContext *cc, Scope *scope, OnyxFilePos pos) {
@@ -6441,49 +6468,7 @@ CHECK_FUNC(constraint_context, ConstraintContext *cc, Scope *scope, OnyxFilePos 
         fori (i, 0, bh_arr_length(cc->constraints)) {
             if (cc->constraint_checks[i] == Constraint_Check_Status_Failed) {
                 if (cc->produce_errors) {
-                    AstConstraint *constraint = cc->constraints[i];
-                    char constraint_map[512] = {0};
-                    fori (i, 0, bh_arr_length(constraint->args)) {
-                        if (!node_is_type((AstNode *) constraint->args[i])) {
-                            continue;
-                        }
-
-                        if (i != 0) strncat(constraint_map, ", ", 511);
-
-                        OnyxToken* symbol = constraint->interface->params[i].value_token;
-                        token_toggle_end(symbol);
-                        strncat(constraint_map, symbol->text, 511);
-                        token_toggle_end(symbol);
-
-                        strncat(constraint_map, " is of type '", 511);
-                        strncat(constraint_map, type_get_name(context, type_build_from_ast(context, (AstType *) constraint->args[i])), 511);
-                        strncat(constraint_map, "'", 511);
-                    }
-
-                    OnyxFilePos error_pos;
-                    char *error_msg = NULL;
-                    if (constraint->exprs) {
-                        error_pos = constraint->exprs[constraint->expr_idx].expr->token->pos;
-                        error_msg = constraint->exprs[constraint->expr_idx].error_msg;
-                    } else {
-                        error_pos = constraint->interface->token->pos;
-                    }
-
-                    if (constraint->flags & Ast_Flag_Constraint_Is_Expression) {
-                        ONYX_ERROR(error_pos, Error_Critical, "Where clause did not evaluate to true.");
-                    }
-                    else {
-                        ONYX_ERROR(error_pos, Error_Critical, "Failed to satisfy constraint where %s.", constraint_map);
-                    }
-
-                    if (error_msg) {
-                        ONYX_ERROR(error_pos, Error_Critical, error_msg);
-                    }
-
-                    if (!(constraint->flags & Ast_Flag_Constraint_Is_Expression)) {
-                        ONYX_ERROR(constraint->token->pos, Error_Critical, "Here is where the interface was used.");
-                    }
-
+                    report_constraint_failure(context, cc->constraints[i]);
                     ONYX_ERROR(pos, Error_Critical, "Here is the code that caused this constraint to be checked.");
 
                     return Check_Error;
@@ -6512,7 +6497,6 @@ CHECK_FUNC(constraint_context, ConstraintContext *cc, Scope *scope, OnyxFilePos 
         fori (i, 0, count) {
             ccs[i] = Constraint_Check_Status_Queued;
             cc->constraints[i]->report_status = &ccs[i];
-            cc->constraints[i]->phase = Constraint_Phase_Cloning_Expressions;
 
             add_entities_for_node(&context->entities, NULL, (AstNode *) cc->constraints[i], scope, NULL);
         }
@@ -7400,6 +7384,7 @@ void check_entity(Context *context, Entity* ent) {
         case Entity_Type_Memory_Reservation:       cs = check_memres(context, ent->mem_res); break;
         case Entity_Type_Static_If:                cs = check_static_if(context, ent->static_if); break;
         case Entity_Type_Macro:                    cs = check_macro(context, ent->macro); break;
+        case Entity_Type_Interface_Check:          cs = check_interface_requirements(context, ent->interface_check); break;
         case Entity_Type_Constraint_Check:         cs = check_constraint(context, ent->constraint); break;
         case Entity_Type_Polymorphic_Proc:         cs = check_polyproc(context, ent->poly_proc); break;
         case Entity_Type_Polymorph_Query:          cs = check_polyquery(context, ent->poly_query); break;

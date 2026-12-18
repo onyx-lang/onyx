@@ -1801,6 +1801,7 @@ static b32 compilation_log_kind_has_type_pointer(AstKind kind) {
         case Ast_Kind_Static_If:
         case Ast_Kind_Switch:
         case Ast_Kind_Switch_Case:
+        case Ast_Kind_Interface_Check:
         case Ast_Kind_Constraint:
         case Ast_Kind_Capture_Block:
         case Ast_Kind_Polymorph_Query:
