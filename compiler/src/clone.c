@@ -223,6 +223,7 @@ AstNode* ast_clone(Context *context, void* n) {
 
         case Ast_Kind_Call:
             C(AstCall, callee);
+            ((AstCall *) nn)->interface_check = NULL;
             arguments_deep_clone(context, &((AstCall *) nn)->args, &((AstCall *) node)->args);
             break;
 
@@ -676,23 +677,11 @@ AstNode* ast_clone(Context *context, void* n) {
         }
 
         case Ast_Kind_Constraint: {
-            C(AstConstraint, interface);
-
-            AstConstraint* dc = (AstConstraint *) nn;
-            AstConstraint* sc = (AstConstraint *) node;
-
-            if (sc->flags & Ast_Flag_Constraint_Is_Expression) {
-                C(AstConstraint, const_expr);
-            } else {
-                dc->args = NULL;
-                bh_arr_new(context->gp_alloc, dc->args, bh_arr_length(sc->args));
-
-                bh_arr_each(AstTyped *, arg, sc->args) {
-                    bh_arr_push(dc->args, (AstTyped *) ast_clone(context, (AstNode *) *arg));
-                }
-            }
-
-            dc->phase = Constraint_Phase_Waiting_To_Be_Queued;
+            C(AstConstraint, const_expr);
+            AstConstraint *dc = (AstConstraint *) nn;
+            dc->entity = NULL;
+            dc->report_status = NULL;
+            dc->failure = NULL;
             break;
         }
 

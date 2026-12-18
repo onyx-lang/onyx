@@ -334,22 +334,9 @@ static void write_doc_constraints(Context *context, bh_buffer *buffer, Constrain
     bh_arr_each(AstConstraint *, pconstraint, constraints->constraints) {
         AstConstraint *constraint = *pconstraint;
 
-        bh_buffer_clear(&tmp_buffer);
-        type_node_write(context, &tmp_buffer, constraint->interface);
-        bh_buffer_write_string(&tmp_buffer, "(");
-
-        bh_arr_each(AstTyped *, ptype_arg, constraint->args) {
-            if (ptype_arg != constraint->args) {
-                bh_buffer_write_string(&tmp_buffer, ", ");
-            }
-
-            AstTyped *type_arg = *ptype_arg;
-            type_node_write(context, &tmp_buffer, type_arg);
-        }
-
-        bh_buffer_write_string(&tmp_buffer, ")");
-        write_string(buffer, tmp_buffer.length, (char *) tmp_buffer.data);
-
+        // Implicit constraints are documented from the polymorphic parameters below.
+        if (!constraint->source) continue;
+        write_cstring(buffer, constraint->source);
         constraint_count += 1;
     }
 

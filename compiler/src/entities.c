@@ -804,6 +804,13 @@ void add_entities_for_node(EntityHeap *entities, bh_arr(Entity *) *target_arr, A
             break;
         }
 
+        case Ast_Kind_Interface_Check: {
+            ent.type = Entity_Type_Interface_Check;
+            ent.interface_check = (AstInterfaceCheck *) node;
+            ENTITY_INSERT(ent);
+            break;
+        }
+
         case Ast_Kind_Constraint: {
             ent.type = Entity_Type_Constraint_Check;
             ent.constraint = (AstConstraint *) node;

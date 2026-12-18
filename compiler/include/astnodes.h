@@ -96,6 +96,7 @@
     NODE(Function)             \
     NODE(OverloadedFunction)   \
     NODE(Interface)            \
+    NODE(InterfaceCheck)       \
     NODE(Constraint)           \
                                \
     NODE(PolyParam)            \
@@ -180,6 +181,7 @@ typedef enum AstKind {
     Ast_Kind_Polymorphic_Proc,
     Ast_Kind_Polymorph_Query,
     Ast_Kind_Interface,
+    Ast_Kind_Interface_Check,
     Ast_Kind_Constraint,
     Ast_Kind_Constraint_Sentinel,
     Ast_Kind_Block,
@@ -341,8 +343,6 @@ typedef enum AstFlags {
 
     Ast_Flag_Function_Is_Lambda    = BH_BIT(26),
     Ast_Flag_Function_Is_Lambda_Inside_PolyProc = BH_BIT(27),
-
-    Ast_Flag_Constraint_Is_Expression = BH_BIT(28),
 
     Ast_Flag_Has_Been_Scheduled_For_Emit = BH_BIT(29),
 
@@ -827,6 +827,7 @@ struct AstCall {
     i32 placeholder_argument_position;
 
     AstTyped *callee;
+    AstInterfaceCheck *interface_check;
     OnyxToken *callee_name_token;
     OnyxIntrinsic intrinsic;
 
@@ -1362,6 +1363,7 @@ struct AstInterface {
     AstTyped_base;
     char *name;
 
+    ConstraintContext constraints;
     bh_arr(InterfaceParam)      params;
     bh_arr(InterfaceSentinel)   sentinels;
     bh_arr(InterfaceConstraint) exprs;
@@ -1371,31 +1373,26 @@ struct AstInterface {
     b32 is_intrinsic: 1;
 };
 
-typedef enum ConstraintPhase {
-    Constraint_Phase_Waiting_To_Be_Queued = 0,
-    Constraint_Phase_Cloning_Expressions  = 1,
-    Constraint_Phase_Checking_Expressions = 2,
-    Constraint_Phase_Finished             = 3,
-} ConstraintPhase;
-
 struct AstConstraint {
     AstNode_base;
-
-    ConstraintPhase        phase;
-    ConstraintCheckStatus* report_status;
-
-    union {
-        struct {
-            AstInterface *              interface;
-            bh_arr(AstTyped *)          args;
-            Scope*                      scope;
-            bh_arr(InterfaceConstraint) exprs;
-            u32                         expr_idx;
-        };
-        AstTyped *const_expr; // only used when flags & Ast_Flag_Constraint_Is_Expression
-    };
+    AstTyped *const_expr;
+    const char *source;
+    ConstraintCheckStatus *report_status;
+    AstInterfaceCheck *failure;
 };
 
+// Owned by one call, never shared between specializations.
+struct AstInterfaceCheck {
+    AstNode_base;
+    AstInterface *interface;
+    AstInterfaceCheck *parent;
+    bh_arr(AstTyped *) args;
+    bh_arr(AstConstraint *) prerequisites;
+    bh_arr(InterfaceConstraint) exprs;
+    i32 prerequisite_idx;
+    i32 expr_idx;
+    b32 satisfied;
+};
 
 struct AstPackage {
     AstTyped_base;
@@ -1971,6 +1968,7 @@ typedef enum EntityType {
     Entity_Type_Memory_Reservation_Type,
     Entity_Type_Use,
     Entity_Type_Interface,
+    Entity_Type_Interface_Check,
     Entity_Type_Constraint_Check,
     Entity_Type_Polymorphic_Proc,
     Entity_Type_Polymorph_Query,
@@ -2037,6 +2035,7 @@ typedef struct Entity {
         AstForeignBlock       *foreign_block;
         AstMacro              *macro;
         AstInterface          *interface;
+        AstInterfaceCheck     *interface_check;
         AstConstraint         *constraint;
         AstDirectiveLibrary   *library;
         EntityJobData         *job_data;
@@ -2886,7 +2885,7 @@ AstFunction* macro_resolve_header(Context *context, AstMacro* macro, Arguments* 
 Type* polymorphic_struct_lookup(Context *context, AstPolyStructType* ps_type, bh_arr(AstPolySolution) slns, OnyxFilePos pos, b32 error_if_failed);
 Type* polymorphic_union_lookup(Context *context, AstPolyUnionType* pu_type, bh_arr(AstPolySolution) slns, OnyxFilePos pos, b32 error_if_failed);
 
-TypeMatch resolve_intrinsic_interface_constraint(Context *context, AstConstraint *constraint);
+b32 resolve_intrinsic_interface(Context *context, AstInterface *interface, Type *type);
 
 void track_documentation_for_symbol_info(Context *context, AstNode *, AstBinding *);
 void track_resolution_for_symbol_info(Context *context, AstNode *original, AstNode *resolved);

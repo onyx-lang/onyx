@@ -1,6 +1,23 @@
 /// Use these compiler-provided interfaces to constrain generic arguments. For example,
 /// `$T/type_is_int` restricts T to integer types and allows the implementation to use
 /// integer operations.
+///
+/// Calling an interface produces a compile-time `bool`. Use `where` to require a
+/// true result. An expression in the interface body only has to compile, so
+/// writing `type_is_int(T);` there would also accept a result of `false`.
+///
+/// ```onyx
+/// use core {*}
+/// use core.intrinsics.types { type_is_int, type_is_float }
+///
+/// Numeric :: interface (T: type_expr) where type_is_int(T) || type_is_float(T) {}
+///
+/// main :: () {
+///     #if Numeric(i32) {
+///         assert(!Numeric(bool), "bool is not numeric");
+///     }
+/// }
+/// ```
 package core.intrinsics.types
 
 //

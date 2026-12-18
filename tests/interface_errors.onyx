@@ -1,0 +1,46 @@
+#load "core:onyx/toolchain/module"
+
+use core {*}
+use onyx.toolchain { Builder }
+
+expect_error :: (source, expected: str) {
+    b := Builder.make();
+    defer b->destroy();
+    root := os.env("ONYX_PATH")->unwrap();
+    defer str.free(root);
+    b->map_dir("core", tprintf("{}/core", root));
+    b->set_platform(.ONYX);
+    b->inject_source(source);
+    b->compile();
+    for err in b->get_errors() {
+        if str.contains(err.message, expected) do return;
+    }
+    assert(false, tprintf("Expected diagnostic '{}' for {}", expected, source));
+}
+
+main :: () {
+    expect_error("A :: interface (T: type_expr) {}\nmain :: () { x := A(); }",
+                 "Wrong number of arguments given to interface");
+    expect_error("A :: interface (T: type_expr) {}\nmain :: () { x := A(42); }",
+                 "Mismatched type in interface construction");
+    expect_error("A :: interface (T: type_expr) {}\nmain :: () { x := A(T=i32); }",
+                 "Interface arguments must be positional");
+    expect_error("A :: interface (n: i32) {}\nmain :: () { n := 3; x := A(n); }",
+                 "Interface arguments must be known at compile time");
+    expect_error("A :: interface (T: type_expr) where 1 {}\nmain :: () { x := A(i32); }",
+                 "Where clauses must result in a boolean");
+    expect_error("""
+A :: interface (T: type_expr) where B(T) {}
+B :: interface (T: type_expr) where A(T) {}
+main :: () { x := A(i32); }
+""", "Circular interface dependency");
+    expect_error("A :: interface (T: type_expr) { A(T); }\nmain :: () { x := A(i32); }",
+                 "Circular interface dependency");
+    expect_error("""
+A :: interface (T: type_expr) { x as T; { x } -> bool; }
+B :: interface (T: type_expr) where A(T) {}
+f :: (x: $T) where B(T) {}
+main :: () { f(3); }
+""", "Expected expression to be of type bool");
+    println("Interface diagnostics passed");
+}

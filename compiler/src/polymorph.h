@@ -183,22 +183,18 @@ static AstSolidifiedFunction generate_solidified_function(
                 AstConstraint *constraint = onyx_ast_node_new(context->ast_alloc, 
                                                               sizeof(AstConstraint), 
                                                               Ast_Kind_Constraint);
-                constraint->interface = (AstInterface *) iic->interface;
-                constraint->token = constraint->interface->token;
-
-                // Build args: [polyvar, extra_arg1, extra_arg2, ...]
-                bh_arr_new(context->gp_alloc, constraint->args, 
-                           1 + (iic->extra_args ? bh_arr_length(iic->extra_args) : 0));
-                
-                // First argument is always the polymorphic variable
-                bh_arr_push(constraint->args, (AstTyped *) ast_clone(context, param->poly_sym));
-                
-                // Add any extra arguments
-                if (iic->extra_args) {
-                    bh_arr_each(AstTyped *, extra_arg, iic->extra_args) {
-                        bh_arr_push(constraint->args, (AstTyped *) ast_clone(context, *extra_arg));
-                    }
+                AstCall *call = onyx_ast_node_new(context->ast_alloc, sizeof(AstCall), Ast_Kind_Call);
+                call->callee = (AstTyped *) ast_clone(context, iic->interface);
+                call->token = call->callee->token;
+                arguments_initialize(context, &call->args);
+                AstTyped *arg = (AstTyped *) ast_clone(context, param->poly_sym);
+                bh_arr_push(call->args.values, (AstTyped *) make_argument(context, arg));
+                bh_arr_each(AstTyped *, extra, iic->extra_args) {
+                    arg = (AstTyped *) ast_clone(context, *extra);
+                    bh_arr_push(call->args.values, (AstTyped *) make_argument(context, arg));
                 }
+                constraint->token = call->token;
+                constraint->const_expr = (AstTyped *) call;
 
                 if (!solidified_func.func->constraints.constraints) {
                     bh_arr_new(context->gp_alloc, solidified_func.func->constraints.constraints, 1);
