@@ -134,6 +134,7 @@ AST_NODES
 #undef NODE
 
 typedef struct Package Package;
+typedef struct Module Module;
 
 typedef struct Scope {
     u64 id;
@@ -1244,7 +1245,7 @@ struct AstDistinctType {
 
 // Top level nodes
 struct AstAlias         { AstTyped_base; AstTyped* alias; };
-struct AstInclude       { AstNode_base;  AstTyped* name_node; char* name; b32 recursive: 1; };
+struct AstInclude       { AstNode_base;  AstTyped* name_node; char* name; Module *import; b32 recursive: 1; };
 struct AstBinding       {
     AstTyped_base;
     AstNode* node;
@@ -1393,6 +1394,7 @@ struct AstConstraint {
 
 struct AstPackage {
     AstTyped_base;
+    Module *module;
 
     // Allocated in the ast arena
     char * package_name;
@@ -1864,6 +1866,7 @@ typedef struct PackageParam {
 // single provider (`#package_parameters pkg(...)`).
 struct AstPackageParameters {
     AstNode_base;
+    Module *module;
 
     char *package_name;
     bh_arr(PackageParam) params;
@@ -2103,8 +2106,22 @@ void add_entities_for_node(EntityHeap *entities, bh_arr(Entity *)* target_arr, A
 void check_entity(Context *context, Entity* ent);
 void emit_entity(Context *context, Entity* ent);
 
-struct Package {
+// One namespace per active #import. The ordinary compilation uses global_module.
+struct Module {
+    Module *parent;
+    Table(Package *) packages;
+    Table(AstPackageParameters *) providers;
+    bh_imap files;
     char *name;
+    u32 root_file_id;
+    AstPackage *result;
+    AstPackageParameters *provider;
+};
+
+struct Package {
+    Module *module;
+    char *name;
+    char *display_name;
     char *unqualified_name;
 
     Scope *scope;
@@ -2598,10 +2615,16 @@ typedef struct CompilationLog {
     bh_arr(CompilationLogAliasSymbol) alias_symbols;
 } CompilationLog;
 
+typedef struct SourceFile {
+    u32 index; // Index into loaded_files, stable across array growth.
+    u32 file_id;
+} SourceFile;
+
 struct Context {
     EntityHeap entities;
 
-    Table(Package *)               packages;
+    Module global_module;
+    bh_arr(Package *) all_packages;
     bh_arr(AstPackageParameters *) package_parameter_defs;
     bh_arr(AstPackageParameters *) package_parameter_providers;
 
@@ -2628,6 +2651,7 @@ struct Context {
     u32 atom_cache_id;
 
     bh_arr(bh_file_contents) loaded_files;
+    Table(SourceFile) source_files;
     bh_arr(DefinedVariable) defined_variables;
     bh_arr(DefinedVariable) supplied_package_parameters;
 

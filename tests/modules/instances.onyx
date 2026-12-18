@@ -1,0 +1,17 @@
+package main
+use core {*}
+
+small :: #import "./counter.src" (T=i32)
+large :: #import "./counter.src" (T=i64, Debug=true)
+other :: #import "./counter.src" (T=i32)
+shared :: small
+
+main :: () {
+    println(small.step(1));
+    println(large.step(1));
+    println(other.step(1));
+    println(shared.step(1));
+    println(sizeof large.Cell);
+    println(small.Cell == other.Cell);
+    println(small.Cell == shared.Cell);
+}

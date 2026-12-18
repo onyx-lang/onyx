@@ -1,0 +1,11 @@
+package example.tree
+#package_parameters(T: type_expr, Amount: i32 = 1)
+#load "./part.src"
+#load "./part.src"
+#load "./child.src"
+
+use example.tree.child
+nested :: #import "./counter.src" (T=T)
+run :: () -> i32 {
+    return nested.step(Amount) + part() + child.extra();
+}

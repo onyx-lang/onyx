@@ -138,7 +138,9 @@ onyx_context_t *onyx_context_create() {
     internal_location.column   = 1;
     context->global_scope = scope_create(context, NULL, internal_location);
 
-    sh_new_arena(context->packages);
+    sh_new_arena(context->global_module.packages);
+    bh_imap_init(&context->global_module.files, context->gp_alloc, 128);
+    bh_arr_new(context->gp_alloc, context->all_packages, 16);
 
     onyx_errors_init(context, &context->loaded_files);
 
@@ -171,7 +173,7 @@ void onyx_context_free(onyx_context_t *ctx) {
     stbds_heap_allocator = (void *) 0;
 }
 
-static void parse_source_file(Context *context, bh_file_contents* file_contents, u32 file_id) {
+static void parse_source_file(Context *context, Module *module, bh_file_contents* file_contents, u32 file_id) {
     // :Remove passing the allocators as parameters
     OnyxTokenizer tokenizer = onyx_tokenizer_create(context, file_contents);
     tokenizer.file_id = file_id;
@@ -180,6 +182,7 @@ static void parse_source_file(Context *context, bh_file_contents* file_contents,
     file_contents->line_count = tokenizer.line_number;
 
     OnyxParser parser = onyx_parser_create(context, &tokenizer);
+    parser.module = module;
     onyx_parse(&parser);
     onyx_parser_free(&parser);
 }
@@ -240,37 +243,73 @@ static bh_file_contents file_contents_from_overlay(Context *context, const char 
     return fc;
 }
 
-static b32 process_source_file(Context *context, char* filename) {
-    bh_arr_each(bh_file_contents, fc, context->loaded_files) {
-        // Duplicates are detected here and since these filenames will be the full path,
-        // string comparing them should be all that is necessary.
-        if (!strcmp(fc->filename, filename)) return 1;
-    }
+// A file has one source buffer and compilation-log ID. Each module parses
+// it once, with fresh tokens, scopes and entities for its own declarations.
+static SourceFile register_source_file(Context *context, bh_file_contents fc) {
+    SourceFile source = {
+        .index = bh_arr_length(context->loaded_files),
+        .file_id = compilation_log_emit_file(context, fc.filename),
+    };
+    bh_arr_push(context->loaded_files, fc);
+    shput(context->source_files, fc.filename, source);
+    return source;
+}
+
+static SourceFile source_file(Context *context, char *filename) {
+    i32 index = shgeti(context->source_files, filename);
+    if (index >= 0) return context->source_files[index].value;
 
     CompilationFileOverlay *ov = find_file_overlay(context, filename);
+    bh_file_contents fc;
     if (ov) {
-        bh_arr_push(context->loaded_files, file_contents_from_overlay(context, filename, ov));
-        u32 file_id = compilation_log_emit_file(context, bh_arr_last(context->loaded_files).filename);
-        parse_source_file(context, &bh_arr_last(context->loaded_files), file_id);
-        return 1;
+        fc = file_contents_from_overlay(context, filename, ov);
+    } else {
+        bh_file file;
+        if (bh_file_open(&file, filename) != BH_FILE_ERROR_NONE) return (SourceFile) {0};
+        fc = bh_file_read_contents(context->token_alloc, &file);
+        bh_file_close(&file);
     }
 
-    bh_file file;
-    bh_file_error err = bh_file_open(&file, filename);
-    if (err != BH_FILE_ERROR_NONE) {
+    return register_source_file(context, fc);
+}
+
+static b32 process_source_file(Context *context, Entity *ent, char *filename) {
+    SourceFile source = source_file(context, filename);
+    if (!source.file_id) {
+        ONYX_ERROR(ent->include->token->pos, Error_Critical, "Failed to open file '%s'.", filename);
         return 0;
     }
 
-    bh_file_contents fc = bh_file_read_contents(context->token_alloc, &file);
-    bh_file_close(&file);
+    Module *module = ent->include->import;
+    if (module) {
+        for (Module *ancestor = module->parent; ancestor; ancestor = ancestor->parent) {
+            if (ancestor->root_file_id == source.file_id) {
+                ONYX_ERROR(ent->include->token->pos, Error_Critical, "Recursive #import of '%s'.", filename);
+                ONYX_ERROR(ancestor->result->token->pos, Error_Critical, "First imported here.");
+                return 0;
+            }
+        }
+        module->root_file_id = source.file_id;
+        sh_new_arena(module->packages);
+        bh_imap_init(&module->files, context->gp_alloc, 4);
+    } else {
+        module = ent->package ? ent->package->module : &context->global_module;
+    }
 
-    bh_arr_push(context->loaded_files, fc);
-    u32 file_id = compilation_log_emit_file(context, bh_arr_last(context->loaded_files).filename);
+    if (!bh_imap_put_if_absent(&module->files, source.file_id, 1)) return 1;
+    parse_source_file(context, module, &context->loaded_files[source.index], source.file_id);
 
-    // if (context->options.verbose_output == 2)
-    //     bh_printf("Processing source file:    %s (%d bytes)\n", file.filename, fc.length);
-
-    parse_source_file(context, &bh_arr_last(context->loaded_files), file_id);
+    if (ent->include->import) {
+        // The imported file determines the package. Its arguments still
+        // belong to the caller, including references to outer parameters.
+        Package *package = module->result->package;
+        if (!package) return 0;
+        AstPackageParameters *provider = module->provider;
+        if (package->parameter_def || bh_arr_length(provider->params)) {
+            provider->package_name = package->name;
+            add_entities_for_node(&context->entities, NULL, (AstNode *) provider, ent->scope, ent->package);
+        }
+    }
     return 1;
 }
 
@@ -340,7 +379,7 @@ static b32 process_load_entity(Context *context, Entity* ent) {
         );
 
         if (filename && include != context->options.platform_file) {
-            return process_source_file(context, filename);
+            return process_source_file(context, ent, filename);
         }
 
         if (!filename) {
@@ -360,15 +399,19 @@ static b32 process_load_entity(Context *context, Entity* ent) {
                     ONYX_ERROR(include->token->pos, Error_Command_Line_Arg, "--platform-file expects a file, got directory '%s'.", filename);
                     return 0;
                 }
+                if (include->import) {
+                    ONYX_ERROR(include->token->pos, Error_Critical, "#import requires a root file, got directory '%s'.", filename);
+                    return 0;
+                }
                 return process_load_directory(context, include, filename);
             }
-            return process_source_file(context, filename);
+            return process_source_file(context, ent, filename);
         }
 
         {
             CompilationFileOverlay *ov = find_file_overlay(context, include->name);
             if (ov) {
-                return process_source_file(context, ov->filename);
+                return process_source_file(context, ent, ov->filename);
             }
         }
 
@@ -1032,9 +1075,10 @@ void onyx_inject_code_as(onyx_context_t *ctx, char *filename, int32_t filename_l
         file_contents.filename = "(injected)";
     }
 
-    bh_arr_push(ctx->context.loaded_files, file_contents);
-    u32 file_id = compilation_log_emit_file(&ctx->context, bh_arr_last(ctx->context.loaded_files).filename);
-    parse_source_file(&ctx->context, &bh_arr_last(ctx->context.loaded_files), file_id);
+    SourceFile source = register_source_file(&ctx->context, file_contents);
+    Module *module = &ctx->context.global_module;
+    bh_imap_put(&module->files, source.file_id, 1);
+    parse_source_file(&ctx->context, module, &ctx->context.loaded_files[source.index], source.file_id);
     compiler_extensions_flush_compilation_events_now(&ctx->context);
 }
 
@@ -1467,6 +1511,7 @@ static void introduce_package_parameters(Context *context) {
         AstPackageParameters *node = onyx_ast_node_new(context->ast_alloc, sizeof(AstPackageParameters), Ast_Kind_Package_Parameters);
         node->token = package_token;
         node->is_provider = 1;
+        node->module = &context->global_module;
         node->package_name = bh_strdup(context->ast_alloc,pp->key);
         node->params = pp->value;
 

@@ -1,0 +1,2 @@
+package directory
+base :: () -> i32 { return N; }

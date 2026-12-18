@@ -1,0 +1,12 @@
+package main
+use core {*}
+#load "./counter.src"
+#package_parameters counter(T=i16)
+use counter
+local :: #import "./counter.src" (T=i32)
+main :: () {
+    println(counter.step(1));
+    println(local.step(1));
+    println(sizeof counter.Cell);
+    println(sizeof local.Cell);
+}

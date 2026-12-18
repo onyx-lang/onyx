@@ -1,0 +1,14 @@
+package main
+use core {*}
+a :: #import "./tree.src" (T=i32)
+b :: #import "./tree.src" (T=i64, Amount=3)
+#if false {
+    unused :: #import "./absent.onyx" ()
+}
+
+main :: () {
+    println(a.run());
+    println(b.run());
+    println(a.run());
+    println(b.child.extra());
+}

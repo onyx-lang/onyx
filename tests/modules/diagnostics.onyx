@@ -1,0 +1,51 @@
+package main
+#load "core:onyx/toolchain/module"
+use core {*}
+use onyx.toolchain { Builder }
+
+reject :: (source, expected: str, overlay := "") {
+    b := Builder.make();
+    defer b->destroy();
+    root := os.env("ONYX_PATH") ?? "";
+    defer str.free(root);
+    b->map_dir("core", tprintf("{}/core", root));
+    b->map_dir("fixtures", "tests/modules");
+    b->set_platform(.WASI);
+    if overlay != "" do b->overlay_file("tests/modules/counter.src", overlay);
+    b->inject_source_as("tests/modules/client.src", source);
+    b->compile();
+    for err in b->get_errors() {
+        if err.message->contains(expected) do return;
+    }
+    printf("Missing diagnostic {} for {}\n", expected, source);
+    for err in b->get_errors() do println(err.message);
+}
+
+main :: () {
+    reject("a :: #import \"fixtures:counter.src\" ()", "Missing required package parameter");
+    reject("a :: #import \"fixtures:counter.src\" (T=1)", "expects 'type_expr'");
+    reject("a :: #import \"fixtures:counter.src\" (T=i32, T=i64)", "Duplicate package parameter");
+    reject("a :: #import \"fixtures:counter.src\" (T=i32, Unknown=1)", "no parameter named");
+    reject("a :: #import \"fixtures:cycle.src\" ()", "Recursive #import");
+    reject("a :: #import \"fixtures:absent.src\" ()", "Failed to open");
+    reject("a :: #import \"fixtures:config.src\" ()\nx :: a.internal", "internal");
+    reject("a :: #import \"fixtures:config.src\" ()\nuse configured", "Package 'configured' not found");
+    reject("""
+a :: #import "fixtures:counter.src" (T=i32)
+b :: #import "fixtures:counter.src" (T=i32)
+f :: () { x: a.Cell; y: b.Cell = x; }
+""", "Cannot assign value of type 'a.Cell' to a 'b.Cell'");
+    reject("""
+#load "fixtures:counter.src"
+#package_parameters counter(T=i32)
+#package_parameters counter(T=i64)
+""", "already specified");
+    import_site :: "a :: #import \"fixtures:counter.src\" ()"
+    reject(import_site, "#operator", "package example\n#operator + (x, y: i32) -> i32 { return x; }");
+    reject(import_site, "#shared_for_dylib", "package example\n#shared_for_dylib");
+    reject(import_site, "#shared", "package example\n#shared state: i32");
+    reject(import_site, "#export", "package example\n#export \"x\" () {}");
+    reject(import_site, "outside its instance", "package example\nuse core\ncore.leaked :: 1");
+    reject("f :: () { a :: #import \"fixtures:counter.src\" (T=i32) }", "file-level");
+    println("ok");
+}
