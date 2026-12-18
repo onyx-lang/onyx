@@ -935,14 +935,16 @@ static void x64_emit_one(ovm_emit_buf_t *b, ovm_program_t *program, i32 idx, ovm
 
         case OVMI_CLZ:
             x64_slot_ld(b, RAX, ins->a, wide);
-            x64_mov_imm32(b, RCX, wide ? 64 : 32);
+            x64_mov_imm32(b, RCX, 0xFFFFFFFFu);
             x64_rex(b, wide, 0, 0, 0);
             x64_u8(b, 0x0F);
             x64_u8(b, 0xBD);
-            x64_modrm(b, 3, RAX, RAX); // bsr; ZF=1 if src was 0
+            x64_modrm(b, 3, RAX, RAX); // bsr
+            // Consume BSR's ZF before SUB changes it. For zero, use index -1
+            // so (width - 1) - index returns the full width. Both counts fit in EDX.
+            x64_cmovz(b, RAX, RCX, 0);
             x64_mov_imm32(b, RDX, wide ? 63 : 31);
-            x64_alu_rr(b, 0x29, RDX, RAX, wide);
-            x64_cmovz(b, RDX, RCX, wide);
+            x64_alu_rr(b, 0x29, RDX, RAX, 0);
             x64_slot_st(b, ins->r, RDX, wide);
             break;
         case OVMI_CTZ:

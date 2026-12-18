@@ -96,5 +96,15 @@ integer :: () {
     assert(pow(0, 0) == 1 && pow(3, 5) == 243, "integer power");
     assert(pow(2, cast(i64) 1 << 32) == 0, "full exponent width");
     assert(power_mod(5, 0, 1) == 0 && power_mod(5, 3, 7) == 6, "power_mod");
-    assert(ilog2(cast(u32) 0) == u32.MAX && ilog2(cast(u64) 8) == 3, "ilog2");
+    assert(wasm.clz_i32(0) == 32 && wasm.ctz_i32(0) == 32, "i32 zero bit counts");
+    assert(wasm.clz_i64(0) == 64 && wasm.ctz_i64(0) == 64, "i64 zero bit counts");
+    assert(ilog2(cast(u32) 0) == u32.MAX && ilog2(cast(u64) 0) == u64.MAX, "ilog2 zero");
+    for bit in 0 .. 32 {
+        x := cast(u32) 1 << bit;
+        assert(wasm.clz_i32(x) == 31 - bit && ilog2(x) == bit, "i32 leading zeros");
+    }
+    for bit in 0 .. cast(i64) 64 {
+        x := cast(u64) 1 << bit;
+        assert(wasm.clz_i64(x) == 63 - bit && ilog2(x) == bit, "i64 leading zeros");
+    }
 }

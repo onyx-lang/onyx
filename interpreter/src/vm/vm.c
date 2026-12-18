@@ -45,10 +45,11 @@ static inline int __ovm_ctzll(unsigned long long v) {
 static inline int __ovm_popcount(unsigned int v) { return (int)__popcnt(v); }
 static inline int __ovm_popcountll(unsigned long long v) { return (int)__popcnt64(v); }
 #else
-#define __ovm_clz(v)        __builtin_clz(v)
-#define __ovm_clzll(v)      __builtin_clzll(v)
-#define __ovm_ctz(v)        __builtin_ctz(v)
-#define __ovm_ctzll(v)      __builtin_ctzll(v)
+// Wasm defines both counts at zero, where the compiler builtins are undefined.
+static inline int __ovm_clz(unsigned int v) { return v ? __builtin_clz(v) : 32; }
+static inline int __ovm_clzll(unsigned long long v) { return v ? __builtin_clzll(v) : 64; }
+static inline int __ovm_ctz(unsigned int v) { return v ? __builtin_ctz(v) : 32; }
+static inline int __ovm_ctzll(unsigned long long v) { return v ? __builtin_ctzll(v) : 64; }
 #define __ovm_popcount(v)   __builtin_popcount(v)
 #define __ovm_popcountll(v) __builtin_popcountll(v)
 #endif
