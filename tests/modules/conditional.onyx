@@ -1,0 +1,12 @@
+package main
+use core {*}
+
+small :: #import "./counter.src" (T=i64)
+left :: #import "./conditional.src" (T=small.Cell, Enabled=true)
+right :: #import "./conditional.src" (T=i8, Enabled=false)
+
+main :: () {
+    println(left.value());
+    println(right.value());
+    println(left.selected.T == small.Cell);
+}

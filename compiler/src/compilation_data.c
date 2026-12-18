@@ -1122,7 +1122,7 @@ static void encode_event(Context *context, CompilationEvent *ev) {
             Package *package = (Package *) ev->ptr;
             pb_write_uint32(inner, PB_EVENT_PACKAGE_ID, package ? package->id : 0);
             pb_write_string(inner, PB_EVENT_PACKAGE_NAME, package && package->unqualified_name ? package->unqualified_name : "");
-            pb_write_string(inner, PB_EVENT_PACKAGE_FULLY_QUALIFIED_NAME, package && package->name ? package->name : "");
+            pb_write_string(inner, PB_EVENT_PACKAGE_FULLY_QUALIFIED_NAME, package && package->display_name ? package->display_name : "");
             pb_write_uint32(inner, PB_EVENT_PACKAGE_PARENT_ID, package && package->parent_id >= 0 ? (u32) package->parent_id : 0);
             pb_write_uint32(inner, PB_EVENT_PACKAGE_SCOPE_ID, package && package->scope ? (u32) package->scope->id : 0);
             pb_write_bytes(out, PB_COMPILER_EVENT_PACK, inner->data, inner->length);

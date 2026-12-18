@@ -391,7 +391,7 @@ void initialize_builtins(Context *context) {
             symbol_builtin_introduce(context, context->global_scope, bsym->sym, node);
 
         } else {
-            Package* p = package_lookup_or_create(context, bsym->package, context->global_scope, context->global_scope->created_at);
+            Package* p = package_lookup_or_create(context, &context->global_module, bsym->package, context->global_scope, context->global_scope->created_at);
             assert(p);
 
             symbol_builtin_introduce(context, p->scope, bsym->sym, node);
@@ -400,7 +400,7 @@ void initialize_builtins(Context *context) {
         bsym++;
     }
 
-    Package* p = package_lookup_or_create(context, "builtin", context->global_scope, context->global_scope->created_at);
+    Package* p = package_lookup_or_create(context, &context->global_module, "builtin", context->global_scope, context->global_scope->created_at);
 
     context->builtins.string_type = (AstType *) symbol_raw_resolve(context, p->scope, "str");
     if (context->builtins.string_type == NULL) {
@@ -569,10 +569,10 @@ void introduce_build_options(Context *context) {
     type_expr_set_is_info_pointer(context, context->options.generate_type_info);
     bh_allocator a = context->ast_alloc;
 
-    Package* p = package_lookup_or_create(context, "runtime", context->global_scope, context->global_scope->created_at);
+    Package* p = package_lookup_or_create(context, &context->global_module, "runtime", context->global_scope, context->global_scope->created_at);
 
     // HACK creating this for later
-    package_lookup_or_create(context, "runtime.vars", p->scope, context->global_scope->created_at);
+    package_lookup_or_create(context, &context->global_module, "runtime.vars", p->scope, context->global_scope->created_at);
 
     AstType* Runtime_Type = (AstType *) symbol_raw_resolve(context, p->scope, "Runtime");
     if (Runtime_Type == NULL) {
@@ -611,7 +611,7 @@ void introduce_build_options(Context *context) {
     stack_trace->type_node = (AstType *) &context->basic_types.type_bool;
     symbol_builtin_introduce(context, p->scope, "Stack_Trace_Enabled", (AstNode *) stack_trace);
 
-    Package *info = package_lookup_or_create(context, "runtime.info", context->global_scope, context->global_scope->created_at);
+    Package *info = package_lookup_or_create(context, &context->global_module, "runtime.info", context->global_scope, context->global_scope->created_at);
     AstNumLit *type_info_enabled = make_int_literal(context, context->options.generate_type_info ? 1 : 0);
     type_info_enabled->type_node = (AstType *) &context->basic_types.type_bool;
     symbol_builtin_introduce(context, info->scope, "Type_Info_Enabled", (AstNode *) type_info_enabled);

@@ -585,6 +585,7 @@ static AstNode * parse_code(Context *context, ProceduralMacroExpansionKind kind,
 
     OnyxParser parser = onyx_parser_create(context, &tokenizer);
     parser.package = entity->package;
+    if (entity->package) parser.module = entity->package->module;
     parser.file_scope = entity->scope;
 
     AstNode *result = NULL;

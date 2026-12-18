@@ -1,0 +1,7 @@
+package directory
+#package_parameters(N: i32)
+#load_recursive "./pieces"
+#load "./pieces"
+#package_parameters directory.options(Value=N)
+use directory.options
+answer :: () -> i32 { return base() + options.delta(); }

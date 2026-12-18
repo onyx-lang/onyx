@@ -1,0 +1,3 @@
+package example.tree
+#load "./tree.src"
+part :: () -> i32 { return sizeof T; }

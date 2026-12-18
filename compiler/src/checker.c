@@ -3821,6 +3821,10 @@ CHECK_FUNC(expression, AstTyped** pexpr) {
 }
 
 CHECK_FUNC(global_header, AstGlobal *global) {
+    Package *owner = context->checker.current_entity->package;
+    if (global->shared && owner && owner->module->parent) {
+        ERROR(global->token->pos, "#shared is unavailable inside #import.");
+    }
     CHECK(type, &global->type_node);
     return Check_Success;
 }
@@ -4876,19 +4880,12 @@ CHECK_FUNC(overloaded_function, AstOverloadedFunction* ofunc) {
 }
 
 CHECK_FUNC(package, AstPackage* package) {
-    if (package->package == NULL) {
-        if (!package->package_name) {
-            ERROR(package->token->pos, "Internal compiler error: Expected package to have a name");
-        }
-
-        package->package = package_lookup(context, package->package_name);
-    }
-
-    if (package->package) {
+    if (package_resolve(context, package)) {
         package_mark_as_used(context, package->package);
         return Check_Success;
 
     } else {
+        if (!package->package_name) YIELD(package->token->pos, "Waiting for #import to load.");
         YIELD_ERROR_(package->token->pos, "Package '%s' not found in included source files.", package->package_name);
     }
 }
@@ -5532,6 +5529,10 @@ CHECK_FUNC(function_header, AstFunction* func) {
 }
 
 CHECK_FUNC(memres_type, AstMemRes* memres) {
+    Package *owner = context->checker.current_entity->package;
+    if (memres->shared && owner && owner->module->parent) {
+        ERROR(memres->token->pos, "#shared is unavailable inside #import.");
+    }
     CHECK(type, &memres->type_node);
     fill_in_type(context, (AstTyped *) memres);
     if (memres->type_node && !memres->type) YIELD(memres->token->pos, "Waiting for global type to be constructed.");
@@ -5867,6 +5868,10 @@ CHECK_FUNC(static_if, AstIf* static_if) {
 }
 
 CHECK_FUNC(process_directive, AstNode* directive) {
+    Package *owner = context->checker.current_entity->package;
+    Module *module = owner ? owner->module : NULL;
+    b32 in_module = module && module->parent;
+
     if (directive->kind == Ast_Kind_Directive_Add_Overload) {
         AstDirectiveAddOverload *add_overload = (AstDirectiveAddOverload *) directive;
 
@@ -5880,6 +5885,10 @@ CHECK_FUNC(process_directive, AstNode* directive) {
         if (ofunc->kind != Ast_Kind_Overloaded_Function) {
             YIELD_ERROR_(add_overload->token->pos, "#overload directive expects a matched procedure, got '%s'.",
                         onyx_ast_node_kind_string(ofunc->kind));
+        }
+
+        if (in_module && (!ofunc->entity || !ofunc->entity->package || ofunc->entity->package->module != module)) {
+            ERROR(directive->token->pos, "An imported module cannot extend a #match outside its instance.");
         }
 
         if (ofunc->locked) {
@@ -5910,6 +5919,7 @@ CHECK_FUNC(process_directive, AstNode* directive) {
     }
 
     if (directive->kind == Ast_Kind_Directive_Operator) {
+        if (in_module) ERROR(directive->token->pos, "#operator registers a global overload and is unavailable inside #import.");
         AstDirectiveOperator *operator = (AstDirectiveOperator *) directive;
         CHECK(expression, &operator->overload);
         if (!operator->overload) {
@@ -5956,6 +5966,7 @@ CHECK_FUNC(process_directive, AstNode* directive) {
     }
 
     if (directive->kind == Ast_Kind_Directive_Export) {
+        if (in_module) ERROR(directive->token->pos, "Export the instance member from the importing program instead of using #export inside #import.");
         AstDirectiveExport *export = (AstDirectiveExport *) directive;
         CHECK(expression, &export->export);
         CHECK(expression, &export->export_name_expr);
@@ -6087,6 +6098,16 @@ CHECK_FUNC(process_directive, AstNode* directive) {
         //
         CheckStatus dest_status = check_expression(context, &inject->dest);
         if (dest_status == Check_Error || dest_status == Check_Failed) return dest_status;
+
+        if (in_module) {
+            AstNode *dest = strip_aliases((AstNode *) inject->dest);
+            if (!dest || dest->kind == Ast_Kind_Symbol || dest->kind == Ast_Kind_Field_Access)
+                YIELD(inject->token->pos, "Waiting for the injection destination.");
+            Package *target = dest->kind == Ast_Kind_Package ? ((AstPackage *) dest)->package
+                            : dest->entity ? dest->entity->package : NULL;
+            if (!target || target->module != module)
+                ERROR(inject->token->pos, "An imported module cannot inject declarations outside its instance.");
+        }
 
         Scope *scope = get_scope_from_node_or_create(context, (AstNode *) inject->dest);
         if (scope == NULL) {
@@ -6989,8 +7010,36 @@ CHECK_FUNC(include, AstInclude* include) {
     return Check_Goto_Parse;
 }
 
+// A file-level #import binding can be used just like a named package.
+// Keep "use package ..." as an explicit lookup by declared package name.
+static CheckStatus check_resolve_import_path(Context *context, AstPackage *path) {
+    if (path->package || !bh_arr_length(path->path) || path->token->type == Token_Type_Keyword_Package) return Check_Success;
+
+    AstNode *node = symbol_resolve(context, context->checker.current_scope, path->path[0]);
+    if (!node) return Check_Success;
+    node = strip_aliases(node);
+    if (!node || node->kind != Ast_Kind_Package) return Check_Success;
+
+    AstPackage *root = (AstPackage *) node;
+    Module *module = root->package ? root->package->module : root->module;
+    if (!module || !module->parent) return Check_Success;
+    CHECK(package, root);
+
+    fori (i, 1, bh_arr_length(path->path)) {
+        node = try_symbol_resolve_from_node(context, node, path->path[i]);
+        if (node) node = strip_aliases(node);
+        if (!node || node->kind != Ast_Kind_Package) {
+            YIELD_ERROR_(path->path[i]->pos, "No package '%s' in this module.", path->package_name);
+        }
+        CHECK(package, (AstPackage *) node);
+    }
+    path->package = ((AstPackage *) node)->package;
+    return Check_Success;
+}
+
 CHECK_FUNC(import, AstImport* import) {
     AstPackage* package = import->imported_package;
+    CHECK(resolve_import_path, package);
     CHECK(package, package);
 
     if (import->import_package_itself) {
@@ -7217,7 +7266,7 @@ static CheckStatus check_package_parameter_provider(Context *context, AstPackage
         ERROR_(node->token->pos, "Package parameters for '%s' were already specified.", node->package_name);
     }
 
-    Package *package = package_lookup(context, node->package_name);
+    Package *package = module_lookup_package(node->module, node->package_name);
     if (!package) {
         if (node->unresolved_is_error) {
             ERROR_(node->token->pos, "Package '%s' was never loaded, but #package_parameters was given for it.", node->package_name);
@@ -7279,7 +7328,7 @@ static CheckStatus check_package_parameter_definition(Context *context, AstPacka
     CheckStatus resolved = resolve_package_parameter_definition(context, node);
     if (resolved != Check_Success) return resolved;
 
-    AstPackageParameters *prov = find_package_parameter_provider(context, package->name);
+    AstPackageParameters *prov = find_package_parameter_provider(package->module, package->name);
     if (prov && prov->entity && prov->entity->state == Entity_State_Failed) return Check_Complete;
 
     if (node->unresolved_is_error && !node->applied) {

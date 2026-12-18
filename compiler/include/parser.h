@@ -16,6 +16,7 @@ typedef struct OnyxParser {
     bh_allocator allocator;
     Context *context;
 
+    Module *module;
     Package *package;
     Scope *file_scope;
 

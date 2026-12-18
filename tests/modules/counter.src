@@ -1,0 +1,10 @@
+package counter
+#package_parameters(T: type_expr, Debug: bool = false)
+Cell :: struct { value: T }
+state: i32
+#init () { state = 10; }
+step :: (x: i32) -> i32 {
+    state += x;
+    #if Debug do return -state;
+    return state + sizeof Cell;
+}

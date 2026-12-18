@@ -1,0 +1,10 @@
+#allow_stale_code
+here :: #this_package
+visits: i32
+#init () { visits += 1; }
+
+#thread_local local_value: i32
+global_value :: #wasm_global i32
+#if false {
+    #shared unreachable_value: i32
+}

@@ -1,0 +1,3 @@
+package cycle
+#package_parameters(N: i32 = 1)
+next :: #import "./cycle.src" (N=N+1)

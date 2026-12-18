@@ -1,0 +1,40 @@
+package main
+#load "core:onyx/toolchain/module"
+use core {*}
+use onyx.toolchain { Builder }
+
+main :: () {
+    b := Builder.make();
+    defer b->destroy();
+    root := os.env("ONYX_PATH") ?? "";
+    defer str.free(root);
+    b->map_dir("core", tprintf("{}/core", root));
+    b->map_dir("fixtures", "tests/modules");
+    b->set_platform(.WASI);
+    b->overlay_file("tests/modules/counter.src", """
+package overlay
+#package_parameters(N: i32)
+answer :: () -> i32 { return N; }
+""");
+    b->inject_source_as("tests/modules/client.src", """
+package main
+a :: #import "fixtures:counter.src" (N=5)
+b :: #import "./counter.src" (N=8)
+main :: () {
+    x := a.answer() + b.answer();
+}
+""");
+    b->compile();
+    for err in b->get_errors() do println(err.message);
+    info := b->compilation_info();
+    defer delete(&info);
+    files, packages := 0, 0;
+    for file in info.files {
+        if file.path->ends_with("counter.src") do files += 1;
+    }
+    for pkg in info.packages {
+        if pkg.package_name == "overlay" do packages += 1;
+    }
+    println(files);
+    println(packages);
+}

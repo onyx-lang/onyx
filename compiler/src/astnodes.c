@@ -1738,26 +1738,25 @@ char* get_function_assembly_name(Context *context, AstFunction* func) {
 }
 
 char* generate_name_within_scope(Context *context, Scope *scope, OnyxToken* symbol) {
-    char name[512];
-    memset(name, 0, 512);
-
-    bh_arr(char *) names=NULL;
-    bh_arr_new(context->gp_alloc, names, 4);
-
-    while (scope != NULL) {
-        bh_arr_push(names, scope->name);
-        scope = scope->parent;
+    // Nested module aliases can make a qualified name arbitrarily long.
+    // Fill from the end so we can walk scopes in their natural order.
+    isize length = symbol->length;
+    for (Scope *p = scope; p; p = p->parent) {
+        if (p->name) length += strlen(p->name) + 1;
     }
 
-    bh_arr_rev_each(char *, n, names) {
-        if (*n == NULL) continue;
-
-        strncat(name, *n, 511);
-        strncat(name, ".", 511);
+    char *name = bh_alloc(context->gp_alloc, length + 1);
+    name[length] = 0;
+    length -= symbol->length;
+    memcpy(name + length, symbol->text, symbol->length);
+    for (Scope *p = scope; p; p = p->parent) {
+        if (!p->name) continue;
+        isize n = strlen(p->name);
+        name[--length] = '.';
+        length -= n;
+        memcpy(name + length, p->name, n);
     }
-    bh_arr_free(names);
-
-    return bh_aprintf(context->gp_alloc, "%s%b", name, symbol->text, symbol->length);
+    return name;
 }
 
 // Follow AstAlias / Type_Alias chains. On a cycle, return the node we started
