@@ -19,7 +19,9 @@ use core
 /// network, it would call `semaphore_post` to release the resource,
 /// allowing another thread to use it.
 Semaphore :: struct {
+    /// Guards updates to the permit count.
     mutex   : Mutex;
+    /// Current permit counter.
     counter : i32;
 }
 

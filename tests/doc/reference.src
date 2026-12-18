@@ -1,0 +1,76 @@
+/// A small reference with [[Point]].
+package sample
+
+/// Scale for coordinates.
+Scale :: 2
+
+/// Name for an axis.
+Axis :: #type i32
+
+/// Requires a valid equality comparison.
+Comparable :: interface (T: type_expr) {
+    x as T;
+    { x == x } -> bool;
+}
+
+/// A position.
+Point :: struct {
+    /// Horizontal coordinate measured in pixels from the left edge of the screen.
+    /// Negative values lie outside the viewport.
+    x: Axis = 3;
+    /// Vertical coordinate.
+    y: Axis;
+
+    /// Returns the sum.
+    total :: (p: Point) -> Axis { return p.x + p.y; }
+}
+
+/// A direction.
+Direction :: enum {
+    /// Move forward.
+    Forward
+    /// Move back.
+    Backward
+}
+
+/// A result.
+Choice :: union {
+    /// The supplied point.
+    Found: Point;
+    /// No match.
+    Missing: void;
+}
+
+/// Computes an offset.
+offset :: (x: Axis, by := Scale + 1) -> Axis { return x + by; }
+
+/// Adds both coordinates.
+#operator + (l, r: Point) -> Point {
+    return .{ l.x + r.x, l.y + r.y };
+}
+
+#local
+hidden :: 3
+
+/// Default scale used for this type.
+Point.unit :: 1
+
+/// Keeps a value in an inner type without requiring specialization.
+Box :: struct (T: type_expr) {
+    /// A single named element.
+    Entry :: struct {
+        /// Stored payload.
+        value: T;
+    }
+    /// Element count.
+    count: i32;
+}
+
+/// Two ways to get the horizontal position.
+horizontal :: #match {
+    (p: Point) -> Axis { return p.x; },
+    (x: Axis) -> Axis { return x; }
+}
+
+/// Number of points observed.
+observed: i32 = 0

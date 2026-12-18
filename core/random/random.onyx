@@ -1,3 +1,5 @@
+/// Use [[Random.make]] with a fixed seed for reproducible sequences. Keep an independent
+/// generator for each sequence when other calls must not affect its state.
 package core.random
 
 use core
@@ -5,6 +7,7 @@ use runtime
 
 /// The state of a random number generator.
 Random :: struct {
+    /// Current generator state, advanced by successive samples.
     seed: i64;
 }
 
@@ -69,6 +72,7 @@ Random.string :: (self: &Random, bytes_long: u32, alpha_numeric := false, alloca
 
 //
 // The global random state.
+/// Shared generator state used by the package-level operations.
 global_random := Random.{ 8675309 };
 
 /// Sets the seed for the global random number generator.

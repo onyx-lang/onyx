@@ -1,3 +1,23 @@
+/// Grow a collection in separately allocated buckets to avoid relocating earlier elements.
+/// Choose a bucket size at initialization and use indexed access when a contiguous slice
+/// is unnecessary.
+///
+/// Keep a pointer to the first counter while a third counter starts a new bucket.
+///
+/// ```onyx
+/// use core {*}
+///
+/// main :: () {
+///     counts := make(Bucket_Array(i32), 2);
+///     defer delete(&counts);
+///     counts->push(0);
+///     first := counts->get_ptr(0);
+///     counts->push(0);
+///     counts->push(0);
+///     *first += 1;
+///     assert(counts->get(0) == 1, "first counter still accessible");
+/// }
+/// ```
 package core.bucket_array
 
 use core
@@ -6,17 +26,25 @@ use core.iter
 /// Growable array stored as fixed-size buckets. Pointers into a bucket stay
 /// valid until that bucket is freed (`clear` / `delete` / shrinking `pop`).
 Bucket_Array :: struct (T: type_expr) {
+    /// Owns the bucket list and each bucket's element storage.
     allocator: Allocator;
+    /// Number of values that fit in each bucket.
     elements_per_bucket: i32;
+    /// Number of elements across all buckets.
     count: i32;
+    /// Ordered storage blocks, with a partially filled final block.
     buckets: [..] Bucket;
 
+    /// One fixed allocation within the growing array.
     Bucket :: struct {
+        /// Number of initialized elements in this bucket.
         count: i32;
+        /// Storage for this bucket’s elements.
         data: [&] T;
     }
 }
 
+/// Convenient name for [[core.bucket_array.Bucket_Array]].
 builtin.Bucket_Array :: Bucket_Array
 
 /// Creates an empty bucket array. `elements` is the size of each bucket.
@@ -26,6 +54,7 @@ Bucket_Array.make :: ($T: type_expr, elements: i32, allocator := context.allocat
     return b;
 }
 
+/// Configures a fresh array with a positive element count per bucket and the specified allocator.
 Bucket_Array.init :: (b: &Bucket_Array($T), elements: i32, allocator := context.allocator) {
     n := elements;
     if n < 1 do n = 1;
@@ -89,20 +118,24 @@ Bucket_Array.copy :: (b: &Bucket_Array($T), allocator := context.allocator) -> B
     return out;
 }
 
+/// Tests whether the collection holds any elements.
 Bucket_Array.empty :: (b: &Bucket_Array) -> bool {
     return b.count == 0;
 }
 
+/// Copies the value at a valid zero-based index.
 Bucket_Array.get :: (b: &Bucket_Array($T), idx: i32) -> T {
     return *Bucket_Array.get_ptr(b, idx);
 }
 
+/// Locates the bucket and returns a pointer to the indexed value without copying it.
 Bucket_Array.get_ptr :: (b: &Bucket_Array($T), idx: i32) -> &T {
     bucket_index := idx / b.elements_per_bucket;
     elem_index   := idx % b.elements_per_bucket;
     return &b.buckets[bucket_index].data[elem_index];
 }
 
+/// Adds a value to the last bucket, allocating another when needed.
 Bucket_Array.push :: (b: &Bucket_Array($T), elem: T) {
     if b.buckets.count == 0 {
         b.buckets << alloc_bucket(b);
@@ -119,6 +152,7 @@ Bucket_Array.push :: (b: &Bucket_Array($T), elem: T) {
     b.count += 1;
 }
 
+/// Removes and returns the last value, or None if the array is empty.
 Bucket_Array.pop :: (b: &Bucket_Array($T)) -> ? T {
     if b.count == 0 do return .None;
 
@@ -136,18 +170,22 @@ Bucket_Array.pop :: (b: &Bucket_Array($T)) -> ? T {
     return v;
 }
 
+/// Reads the element at a valid zero-based index.
 #operator [] macro (b: Bucket_Array($T), idx: i32) -> T {
     return #this_package.Bucket_Array.get(&b, idx);
 }
 
+/// Replaces an existing element at a valid index without growing the collection.
 #operator []= macro (b: Bucket_Array($T), idx: i32, value: T) {
     *#this_package.Bucket_Array.get_ptr(&b, idx) = value;
 }
 
+/// Borrows a pointer to the indexed element. Keep the backing storage alive.
 #operator &[] macro (b: Bucket_Array($T), idx: i32) -> &T {
     return #this_package.Bucket_Array.get_ptr(&b, idx);
 }
 
+/// Appends one element, allocating another bucket if the last is full.
 #operator << macro (b: Bucket_Array($T), elem: T) {
     #this_package.Bucket_Array.push(&b, elem);
 }
@@ -163,6 +201,7 @@ for_each :: macro (b: Bucket_Array($T), body: Code) {
 }
 
 #match iter.as_iter as_iter
+/// Yields values in insertion order across successive buckets.
 as_iter :: (b: &Bucket_Array($T)) -> Iterator(T) {
     Context :: struct {
         ba         : &Bucket_Array(T);

@@ -1,3 +1,19 @@
+/// Decode JSON to a value tree for data with a variable shape, or unmarshal into a known
+/// record type. Check parse errors before accessing members and keep the document alive
+/// while borrowing its values.
+///
+/// Decode a typed value and check invalid input before unwrapping.
+///
+/// ```onyx
+/// use core {*}
+/// use core.encoding.json
+/// main :: () {
+///     Item :: struct { quantity: i32; }
+///     item := json.decode_as("{\"quantity\": 3}", Item)->unwrap();
+///     assert(item.quantity == 3, "decoded field");
+///     assert(!json.valid("{"), "incomplete object");
+/// }
+/// ```
 package core.encoding.json
 #allow_stale_code
 
@@ -6,10 +22,12 @@ use core {*}
 #package
 _null_value := _Value.{}
 
+/// Returns the shared representation of JSON null.
 null_value :: () -> Value {
     return Value.{&_null_value};
 }
 
+/// Allocates a new object with no properties.
 empty_object :: (allocator := context.allocator) -> Value {
     o := new(_Value_Object, allocator); 
     o.type = .Object;
@@ -18,41 +36,61 @@ empty_object :: (allocator := context.allocator) -> Value {
 }
 
 
+/// Owns a parsed value tree. Keep it alive while using references into the tree and free it once finished.
 Json :: struct {
     // This is the allocator for all of the values in the JSON tree.
     // It is not the allocator the arrays and objects however. Those
     // have their own allocator, which I'm assuming will always be
     // the general purpose heap allocator.
+    /// Allocator used for the tree's values.
     allocator: Allocator;
 
+    /// Top-level JSON value, which can be a scalar or container.
     root: Value;
 }
 
+/// Describes a syntax or conversion failure, including the offending input position or field path.
 Error :: struct {
+    /// Classifies a parsing or conversion failure.
     Kind :: enum {
+        /// No error was reported.
         None;
+        /// Input ended while a value was expected.
         EOF;
+        /// Input contains a character outside the grammar.
         Illegal_Character;
+        /// A string lacks its closing quote.
         String_Unterminated;
+        /// The next token does not fit the current production.
         Unexpected_Token;
+        /// The input value cannot populate the requested type.
         Type_Mismatch;
+        /// No decoder is available for the requested type.
         Unsupported_Type;
     }
 
+    /// Category of the failure.
     kind := Kind.None;
+    /// Location in the original input.
     use pos := Position.{ 0, 1, 1 };
+    /// Token or value type required here.
     expected: str = "";
+    /// Token or value type encountered.
     actual: str = "";
+    /// Field path involved in a typed decoding error.
     path: str = "";
 }
 
+/// Reference to one JSON node. Use [[Value.type]] before conversions that return a default on mismatch.
 Value :: #distinct &_Value
 
+/// Returns the discriminant used by the accessors.
 Value.type :: (v: Value) -> Value_Type {
     if cast(rawptr) v == null do return .Null;
     return (cast(&_Value) v).type;
 }
 
+/// Returns the boolean payload, defaulting to false for other kinds.
 Value.as_bool :: (v: Value) -> bool {
     if cast(rawptr) v == null do return false;
 
@@ -60,6 +98,7 @@ Value.as_bool :: (v: Value) -> bool {
     return false;
 }
 
+/// Borrows string contents. A non-string value yields an empty string.
 Value.as_str :: (v: Value) -> str {
     if cast(rawptr) v == null do return null_str;
 
@@ -67,6 +106,7 @@ Value.as_str :: (v: Value) -> str {
     return "";
 }
 
+/// Converts a number to i64, discarding a fractional part. Other kinds return zero.
 Value.as_int :: (v: Value) -> i64 {
     if cast(rawptr) v == null do return 0;
 
@@ -75,6 +115,7 @@ Value.as_int :: (v: Value) -> i64 {
     return 0;
 }
 
+/// Converts either numeric kind to f64. Other kinds return zero.
 Value.as_float :: (v: Value) -> f64 {
     if cast(rawptr) v == null do return 0;
 
@@ -83,6 +124,7 @@ Value.as_float :: (v: Value) -> f64 {
     return 0;
 }
 
+/// Returns the array storage by reference or an empty array for other kinds. Do not independently free borrowed storage.
 Value.as_array :: (v: Value) -> [..] Value {
     if cast(rawptr) v == null do return .{};
     if (cast(&_Value) v).type != .Array do return .{};
@@ -90,6 +132,7 @@ Value.as_array :: (v: Value) -> [..] Value {
     return (cast(&_Value_Array) cast(&_Value) v).array_;
 }
 
+/// Builds a new lookup table over the existing keys and values. Entries still refer to the document.
 Value.as_map :: (v: Value, allocator := context.allocator) -> Map(str, Value) {
     if cast(rawptr) v == null do return .{};
     if (cast(&_Value) v).type != .Object do return .{};
@@ -102,6 +145,7 @@ Value.as_map :: (v: Value, allocator := context.allocator) -> Map(str, Value) {
     return m;
 }
 
+/// Borrows the object's ordered entries without building a map.
 Value.as_entry_array :: (v: Value) -> [] _Value_Object_Entry {
     if cast(rawptr) v == null do return .{};
     if (cast(&_Value) v).type != .Object do return .{};
@@ -109,6 +153,7 @@ Value.as_entry_array :: (v: Value) -> [] _Value_Object_Entry {
     return cast(&_Value_Object, cast(&_Value, v)).object_
 }
 
+/// Iterates over array elements in input order.
 Value.as_array_iter :: (v: Value) -> Iterator(Value) {
     if cast(rawptr) v == null           do return iter.empty(Value);
     if (cast(&_Value) v).type != .Array do return iter.empty(Value);
@@ -125,6 +170,7 @@ Value.as_array_iter :: (v: Value) -> Iterator(Value) {
     );
 }
 
+/// Iterates over an object's key and value pairs.
 Value.as_map_iter :: (v: Value) -> Iterator(Pair(str, Value)) {
     if cast(rawptr) v == null            do return iter.empty(Pair(str, Value));
     if (cast(&_Value) v).type != .Object do return iter.empty(Pair(str, Value));
@@ -142,18 +188,27 @@ Value.as_map_iter :: (v: Value) -> Iterator(Pair(str, Value)) {
     );
 }
 
+/// Tests for the JSON null value.
 Value.is_null :: (v: Value) -> bool {
     if cast(rawptr) v == null do return true;
     return cast(&_Value) v == &_null_value || (cast(&_Value) v).type == .Null;
 }
 
+/// Runtime kind of a JSON node.
 Value_Type :: enum {
+    /// Explicit null or missing lookup result.
     Null :: 0x00;
+    /// A true or false literal.
     Bool;
+    /// Number stored as an integer.
     Integer;
+    /// Number stored in floating-point form.
     Float;
+    /// Decoded text.
     String;
+    /// Ordered sequence of values.
     Array;
+    /// Collection of named values.
     Object;
 }
 
@@ -211,6 +266,7 @@ _Value_Object :: struct {
 }
 
 #operator [] get
+/// Looks up an object key. A missing key or non-object yields JSON null.
 get :: (v: Value, key: str) -> Value {
     v_ := cast(&_Value) v;
     if v_.type != .Object do return Value.{&_null_value};
@@ -230,6 +286,7 @@ get :: (v: Value, key: str) -> Value {
 // The above was remedied when I added distinct pointer types, which allows
 // this to not conflict with the subscript operator on a &_Value.
 #operator [] get_idx
+/// Looks up a zero-based array element. Invalid indices and non-arrays yield JSON null.
 get_idx :: (v: Value, idx: i32) -> Value {
     v_ := cast(&_Value) v;
     if v_.type != .Array do return Value.{&_null_value};
@@ -240,6 +297,7 @@ get_idx :: (v: Value, idx: i32) -> Value {
     return v_arr.array_[idx];
 }
 
+/// Associates an object key with a value. When borrowing a key, keep the original bytes alive with the object.
 set :: #match {
     macro (v: Value, key: str, value: Value, dont_copy_key := false) {
         use core {string}
@@ -282,6 +340,7 @@ set :: #match {
 #overload
 delete :: free
 
+/// Releases a parsed document or an individual value tree. Never free the same node through both paths.
 free :: #match #local {}
 
 #overload
@@ -348,6 +407,7 @@ free_value :: (v: Value, allocator: Allocator) {
     raw_free(allocator, cast(&_Value) v)
 }
 
+/// Wraps borrowed text in a string node that skips deallocation of the bytes.
 static_string :: (s: str) -> _Value_String {
     return .{ str_ = s, dont_free = true };
 }

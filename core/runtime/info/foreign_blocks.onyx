@@ -8,21 +8,31 @@ package runtime.info
 // to have these arrays filled out.
 //
 
+/// Identifies an imported module in the compiler's foreign block table.
 foreign_block :: #distinct u32
 
+/// Compiler-generated table of foreign import metadata.
 foreign_blocks: [] &Foreign_Block;
 
+/// Describes imports grouped under a foreign module.
 Foreign_Block :: struct {
+    /// Name supplied to the foreign block.
     module_name: str;
+    /// Procedure metadata for this module's imports.
     funcs: [] Foreign_Function;
 
+    /// Metadata for one imported procedure.
     Foreign_Function :: struct {
+        /// Name of the imported symbol.
         name: str;
+        /// Procedure type of the import.
         type: type_expr;
+        /// Annotations on the import declaration.
         tags: [] any;
     }
 }
 
+/// Looks up import metadata for a foreign block.
 get_foreign_block :: (f: foreign_block) -> &Foreign_Block {
     if ~~f < cast(i32) 0 || ~~f >= cast(i32) foreign_blocks.count do return null;
 

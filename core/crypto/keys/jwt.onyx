@@ -14,17 +14,22 @@ use core.encoding {json, base64}
 /// required algorithms per RFC-7518. When the standard library of Onyx
 /// has support for RSA and ECDSA, more algorithms could be implemented.
 JWT_Signing_Method :: enum {
+    /// Algorithm name was not recognized.
     UNKNOWN
 
+    /// No signature verification is performed.
     NONE
+    /// HMAC with SHA-256 and a shared key.
     HS256
 }
 
+/// Returns the algorithm identifier used in a JWT header.
 JWT_Signing_Method.as_alg :: (m: #Self) => switch m {
     case .NONE  => "none"
     case .HS256 => "HS256"
 }
 
+/// Maps a JWT algorithm identifier to its signing method.
 JWT_Signing_Method.from_alg :: (s: str) -> #Self {
     if s->equal_insensitive("hs256") {
         return .HS256
@@ -34,14 +39,20 @@ JWT_Signing_Method.from_alg :: (s: str) -> #Self {
 }
 
 
+/// Token header, signing method and JSON claims. Release the token with [[JWT.destroy]] after use.
 JWT :: struct {
+    /// Algorithm selected for signing or decoded from the header.
     method: JWT_Signing_Method
+    /// String-valued header fields, including alg and typ.
     headers: Map(str, str)
+    /// Payload values keyed by claim name.
     claims: Map(str, json.Value)
     
+    /// Retained decoded bytes backing parsed values.
     _body: dyn_str
 }
 
+/// Creates a header with the requested algorithm and a JWT type, plus an empty claim map.
 JWT.make :: (method: JWT_Signing_Method) -> JWT {
     return .{
         method
@@ -53,6 +64,7 @@ JWT.make :: (method: JWT_Signing_Method) -> JWT {
     }
 }
 
+/// Creates a token with a copy of the supplied claim map. The map copy shares nested JSON values.
 JWT.make_with_claims :: (
     method: JWT_Signing_Method
     claims: Map(str, json.Value)
@@ -67,6 +79,7 @@ JWT.make_with_claims :: (
     }
 }
 
+/// Releases header and claim entries, their maps and the retained body. Borrowed values become invalid.
 JWT.destroy :: (self: &#Self) {
     for& self.headers.entries {
         delete(&it.key, self.headers.allocator)
@@ -83,6 +96,7 @@ JWT.destroy :: (self: &#Self) {
     delete(&self._body)
 }
 
+/// Encodes the header and claims and applies the configured method with the supplied key.
 JWT.signed_string :: (self: #Self, key: str) -> Result(str, i32) {
     a := context.temp_allocator
 
@@ -101,13 +115,19 @@ JWT.signed_string :: (self: #Self, key: str) -> Result(str, i32) {
 
 
 
+/// Identifies which stage of token decoding failed.
 JWT_Parse_Error :: enum {
+    /// The token lacks the expected components.
     Bad_Format
+    /// The header could not be decoded or parsed.
     Invalid_Header
+    /// The claims payload could not be decoded or parsed.
     Invalid_Body
+    /// Signature processing failed.
     Invalid_Signature
 }
 
+/// Decodes the token and applies its declared signing method. The NONE method skips verification. Check the expected method and application claims separately.
 JWT.parse :: (token: str, signing_key: str, allocator := context.allocator) -> Result(JWT, JWT_Parse_Error) {
     header_enc, tmp := str.bisect(token, '.')
     body_enc, signature_enc := str.bisect(tmp, '.')

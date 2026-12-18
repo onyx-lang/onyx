@@ -32,15 +32,23 @@ use core.alloc.gc
 }
 
 CLASS_COUNT :: 36
+/// Largest payload considered for a small-object size class.
 MAX_SMALL   :: 16384
 // One WASM page. Small objects for a size class share a page of this size.
+/// Byte size of one heap page.
 PAGE_SIZE   :: 1 << 16
+/// Page prefix reserved for allocator metadata.
 PREFIX      :: 1024
+/// Byte offset of the allocation bitmap in a small-object page.
 BITMAP_AT   :: 64
+/// Number of lookup slots mapping aligned request sizes to classes.
 SLOT_TABLE  :: (MAX_SMALL >> 4) + 1
 
+/// Header signature identifying small-object pages.
 SMALL_MAGIC :: 0x51A11B01
+/// Header signature identifying large allocations.
 LARGE_MAGIC :: 0x1A64EB10
+/// Bytes reserved for the metadata of a large allocation.
 LARGE_HEADER_SIZE :: 16
 
 // 16-byte steps through 128, then groups of four classes whose step doubles.
@@ -79,16 +87,25 @@ LARGE_HEADER_SIZE :: 16
 
 /// A size-class heap over `backing`. Pages and large spans both come from that allocator.
 #if runtime.Multi_Threading_Enabled {
+    /// Page allocator grouping small allocations by size class and handling large blocks separately.
     Heap :: struct {
+        /// Source of memory for pages and large allocations.
         backing: Allocator;
+        /// Per-class lists of pages with available slots.
         partial: [CLASS_COUNT] &Page;
+        /// Per-class lists of cached empty pages.
         empty: [CLASS_COUNT] &Page;
+        /// Serializes changes to page lists on threaded targets.
         mutex: sync.Mutex;
     }
 } else {
+    /// Page allocator grouping small allocations by size class and handling large blocks separately.
     Heap :: struct {
+        /// Source of memory for pages and large allocations.
         backing: Allocator;
+        /// Per-class lists of pages with available slots.
         partial: [CLASS_COUNT] &Page;
+        /// Per-class lists of cached empty pages.
         empty: [CLASS_COUNT] &Page;
     }
 }
@@ -576,6 +593,7 @@ Heap.init :: (h: &Heap, backing: Allocator) {
 }
 
 #match core.alloc.as_allocator Heap.as_allocator
+/// Returns a general-purpose allocation interface backed by this heap. Keep the heap alive until the last allocation is released.
 Heap.as_allocator :: (h: &Heap) -> Allocator {
     return .{ data = h, func = heap_alloc_proc };
 }

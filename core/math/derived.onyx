@@ -23,7 +23,9 @@ hyperbolic :: (x: f64, cosine: bool) -> f64 {
     return v if cosine else copysign(v, x);
 }
 
+/// Returns the hyperbolic sine.
 sinh :: (t: $T/type_is_number) => real_result(T, hyperbolic(~~t, false));
+/// Returns the hyperbolic cosine.
 cosh :: (t: $T/type_is_number) => real_result(T, hyperbolic(~~t, true));
 
 #local
@@ -58,9 +60,13 @@ atanh_kernel :: (x: f64) -> f64 {
     return copysign(0.5 * log1p_kernel(2 * a / (1 - a)), x);
 }
 
+/// Returns the hyperbolic tangent, approaching ±1 for large magnitudes.
 tanh  :: (t: $T/type_is_number) => real_result(T, tanh_kernel(~~t));
+/// Returns the inverse hyperbolic sine of a real number.
 asinh :: (t: $T/type_is_number) => real_result(T, asinh_kernel(~~t));
+/// Returns the inverse hyperbolic cosine. Inputs below one give NaN.
 acosh :: (t: $T/type_is_number) => real_result(T, acosh_kernel(~~t));
+/// Returns the inverse hyperbolic tangent. Inputs of ±1 yield signed infinity.
 atanh :: (t: $T/type_is_number) => real_result(T, atanh_kernel(~~t));
 
 #local
@@ -75,6 +81,7 @@ hypot_kernel :: (x, y: f64) -> f64 {
     return ldexp(sqrt(u * u + v * v), k);
 }
 
+/// Computes the Euclidean length of (x, y) using scaling to limit intermediate overflow.
 hypot :: (x: $T/type_is_number, y: $R/type_is_number) => {
     h := hypot_kernel(~~x, ~~y);
     #if R == f64 { return h; } else { return real_result(T, h); }
@@ -95,6 +102,7 @@ cbrt_kernel :: (x: f64) -> f64 {
     return copysign(ldexp(r + error / (3 * rr), k), x);
 }
 
+/// Returns the real cube root, including for negative inputs.
 cbrt :: (x: $T/type_is_number) => real_result(T, cbrt_kernel(~~x));
 
 /// Interpolates from a to b. Preserve exact endpoints and avoid overflow

@@ -1,3 +1,5 @@
+/// Supply the guest implementations required by a component world in this package. Check
+/// the generated binding signatures for the exact parameter and result types.
 package wit_user
 
 // Just a stub to make sure this package is declared

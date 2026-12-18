@@ -1,3 +1,16 @@
+/// Work with byte strings, C strings and string buffers. A `str` carries a byte count and
+/// may contain NUL. Use [[core.encoding.utf8]] to iterate over Unicode code points.
+///
+/// Parse a key and value without allocating new strings.
+///
+/// ```onyx
+/// use core {*}
+/// main :: () {
+///     key, value := str.bisect("mode = fast", '=');
+///     assert(str.strip_whitespace(key) == "mode", "key");
+///     assert(str.strip_whitespace(value) == "fast", "value");
+/// }
+/// ```
 package core.string
 
 use core {package, *}
@@ -19,11 +32,13 @@ str.as_str :: macro (t: $T/HasAsStrMethod) -> str {
 
 
 
+/// Releases allocated string storage. Only pass a string owned by the selected allocator.
 str.free :: #match #locked {
     (s: str, allocator := context.allocator) { raw_free(allocator, s.data); },
     (s: &dyn_str) { s->free(); },
 }
 
+/// Allocates an independent copy of the string bytes.
 str.copy :: (original: str, allocator := context.allocator) -> str {
     if original.count == 0 do return .{};
 
@@ -34,6 +49,7 @@ str.copy :: (original: str, allocator := context.allocator) -> str {
     return new_str;
 }
 
+/// Copies bytes into temporary storage. Copy again before resetting the temporary allocator if needed later.
 str.temp_copy :: (original: str) -> str {
     if original.count == 0 do return .{};
 
@@ -42,6 +58,7 @@ str.temp_copy :: (original: str) -> str {
     return new_str;
 }
 
+/// Copies bytes into caller-supplied writable storage.
 str.copy_into :: (orig: str, dest: str) {
     len := orig.count;
     if dest.count < len do len = dest.count;
@@ -49,6 +66,7 @@ str.copy_into :: (orig: str, dest: str) {
     memory.copy(dest.data, orig.data, len);
 }
 
+/// Creates a view up to the first NUL byte. Keep the C storage alive for the lifetime of the view.
 #overload str.as_str :: from_cstr
 from_cstr :: (s: cstr) -> str {
     return .{ data = s, count = length(s) };
@@ -73,6 +91,7 @@ str.to_cstr_on_stack :: macro (s_: str) -> cstr {
 
 
 // Does this still need to exist?
+/// Returns a byte count. C strings require a scan for the terminating NUL.
 length :: #match #local {}
 
 #overload
@@ -91,6 +110,7 @@ length :: (s: cstr) -> u32 {
 }
 
 
+/// Joins strings in order. Choose an allocator or an existing output buffer to control storage.
 str.concat :: #match #local {}
 
 #overload
@@ -161,6 +181,7 @@ str.concat :: (into: &dyn_str, chars: ..u8) -> str {
 }
 
 
+/// Tests for a byte or substring within the supplied string.
 str.contains :: #match #local {}
 
 #overload
@@ -214,6 +235,7 @@ str.join :: (strs: [] str, sep: str, allocator := context.allocator) -> str {
 // @TODO
 // Check this for edge cases and other bugs. I'm not confident
 // it will work perfectly yet.                   - brendanfh 2020/12/21
+/// Orders strings lexicographically by byte value.
 str.compare :: (str1: str, str2: str) -> i32 {
     i := 0;
     while i < str1.count && i < str2.count {
@@ -225,6 +247,7 @@ str.compare :: (str1: str, str2: str) -> i32 {
     return ~~(str1[i] - str2[i]);
 }
 
+/// Compares byte lengths and contents.
 str.equal :: (str1: str, str2: str) -> bool {
     if str1.count != str2.count do return false;
     while i := 0; i < str1.count {
@@ -234,6 +257,7 @@ str.equal :: (str1: str, str2: str) -> bool {
     return true;
 }
 
+/// Compares text ignoring ASCII letter case.
 str.equal_insensitive :: (s1, s2: str) -> bool {
     if s1.count != s2.count do return false;
     while i := 0; i < s1.count {
@@ -249,9 +273,12 @@ str.equal_insensitive :: (s1, s2: str) -> bool {
     return true;
 }
 
+/// Tests byte-for-byte equality.
 #operator == str.equal
+/// Returns true if the strings differ in length or content.
 #operator != macro (s1: str, s2: str) => !(s1 == s2);
 
+/// Checks for an exact leading byte sequence.
 str.starts_with :: (s: str, prefix: str) -> bool {
     if s.count < prefix.count do return false;
     while i := 0; i < prefix.count {
@@ -261,6 +288,7 @@ str.starts_with :: (s: str, prefix: str) -> bool {
     return true;
 }
 
+/// Checks for an exact trailing byte sequence.
 str.ends_with :: (s: str, suffix: str) -> bool {
     if s.count < suffix.count do return false;
     while i := 0; i < suffix.count {
@@ -270,8 +298,10 @@ str.ends_with :: (s: str, suffix: str) -> bool {
     return true;
 }
 
+/// Tests whether a string has zero bytes.
 str.empty    :: (s: str) => s.count == 0 || s.data == null;
 
+/// Finds the first matching byte or substring.
 str.index_of :: #match #local {}
 
 #overload
@@ -318,6 +348,7 @@ str.find :: (s: str, substr: str) -> ? i32 {
     return .None;
 }
 
+/// Searches backward for the final occurrence.
 str.last_index_of :: (s: str, c: u8) -> i32 {
     return str.find_last(s, c) ?? -1;
 }
@@ -331,6 +362,7 @@ str.find_last :: (s: str, c: u8) -> ? i32 {
 }
 
 
+/// Excludes whitespace from both ends without copying the remaining bytes.
 str.strip_whitespace :: #match #local {}
 
 #overload
@@ -344,6 +376,7 @@ str.strip_whitespace :: (s:  str) =>
     s |> str.strip_leading_whitespace() |> str.strip_trailing_whitespace()
 
 
+/// Skips whitespace at the start of a slice.
 str.strip_leading_whitespace :: #match #local {}
 
 #overload
@@ -366,6 +399,7 @@ str.strip_leading_whitespace :: (s: str) -> str {
 }
 
 
+/// Shortens a slice to exclude trailing whitespace.
 str.strip_trailing_whitespace :: #match #local {}
 
 #overload
@@ -386,6 +420,7 @@ str.strip_trailing_whitespace :: (s: str) -> str {
     return out;
 }
 
+/// Converts ASCII letters to uppercase.
 str.to_uppercase :: (s: str) -> str {
     for& ch in s {
         if *ch >= 'a' && *ch <= 'z' {
@@ -396,6 +431,7 @@ str.to_uppercase :: (s: str) -> str {
     return s;
 }
 
+/// Converts ASCII letters to lowercase.
 str.to_lowercase :: (s: str) -> str {
     for& ch in s {
         if *ch >= 'A' && *ch <= 'Z' {
@@ -407,6 +443,7 @@ str.to_lowercase :: (s: str) -> str {
 }
 
 
+/// Removes repeated occurrences of one leading byte from a slice.
 str.trim_start :: #match #local {}
 
 #overload
@@ -425,6 +462,7 @@ str.trim_start :: (s: str, char: u8) -> str {
 }
 
 
+/// Removes repeated occurrences of one trailing byte from a slice.
 str.trim_end :: #match #local {}
 
 #overload
@@ -442,6 +480,7 @@ str.trim_end :: (s: str, char: u8) -> str {
 }
 
 
+/// Skips a byte count. Passing a pointer updates the slice in place.
 str.advance :: #match #local {}
 
 #overload
@@ -463,6 +502,7 @@ str.advance :: (s: str, chars := 1) -> str {
     return out;
 }
 
+/// Replaces matching bytes in place or returns the result of substring replacement.
 str.replace :: #match #local {}
 
 #overload
@@ -499,6 +539,7 @@ str.replace :: (s: str, to_replace: str, replace_with: str) -> str {
     return result
 }
 
+/// Takes bytes up to a delimiter and advances the input slice.
 str.read_until :: #match #local {}
 
 #overload
@@ -567,6 +608,7 @@ str.read_until :: (s: &str, upto: str, skip := 0) -> str {
     return out;
 }
 
+/// Consumes a leading run of letters and digits.
 str.read_alphanum :: (s: &str) -> str {
     if s.count == 0 do return "";
 
@@ -594,6 +636,7 @@ str.read_alphanum :: (s: &str) -> str {
     return out;
 }
 
+/// Takes bytes up to any supplied delimiter and advances the input slice.
 str.read_until_any :: (s: &str, skip: u32, uptos: ..u8) -> str {
     if s.count == 0 do return "";
 
@@ -619,6 +662,7 @@ str.read_until_any :: (s: &str, skip: u32, uptos: ..u8) -> str {
     return out;
 }
 
+/// Advances the slice past the next line boundary.
 str.advance_line :: (s: &str) {
     if s.count == 0 do return;
 
@@ -629,6 +673,7 @@ str.advance_line :: (s: &str) {
     s.count -= adv + 1;
 }
 
+/// Allocates a list of slices separated by the given byte. Keep the input alive while using the slices.
 str.split :: (s: str, delim: u8, allocator := context.allocator) -> []str {
     delim_count := 0;
     for i in 0 .. s.count do if s[i] == delim do delim_count += 1;
@@ -651,6 +696,7 @@ str.split :: (s: str, delim: u8, allocator := context.allocator) -> []str {
     return strarr[0 .. delim_count + 1];
 }
 
+/// Iterates over delimited slices without building a list of all pieces.
 str.split_iter :: #match #local {}
 
 #overload
@@ -694,6 +740,7 @@ str.split_iter :: (s: str, delim: str) -> Iterator(str) {
 // character occurs at the very beginning or end of
 // the string, or if it does not occur at all.
 //
+/// Splits at the first delimiter and returns two views of the original bytes.
 str.bisect :: #match #local {}
 
 #overload
@@ -717,6 +764,7 @@ str.bisect :: (s: str, substr: str) -> (str, str) {
 }
 
 
+/// Iterates over tokens separated by bytes from the supplied set.
 str.tokenize :: (s: str, charset: [] u8) => {
     Token :: struct {
         text: str
@@ -750,6 +798,7 @@ str.tokenize :: (s: str, charset: [] u8) => {
 // Used by dyn_str
 //
 
+/// Converts a string slice into a growable byte array.
 str.to_dyn_str :: (x: str, allocator := context.allocator) -> dyn_str {
     return Array.make(x, allocator);
 }
@@ -775,6 +824,7 @@ dyn_str.append_format :: (s: &dyn_str, format: str, va: ..any) {
     conv.format_va(s, format, ~~va);
 }
 
+/// Appends bytes to a growable string. Expansion can invalidate borrowed slices.
 dyn_str.append :: #match {
     macro (x: &dyn_str, other: str) {
         Array.concat(x, other);
@@ -785,6 +835,7 @@ dyn_str.append :: #match {
     }, 
 }
 
+/// Moves the end of a growable string back by the requested byte count.
 dyn_str.retreat :: macro (x: &dyn_str, chars := 1) {
     Array.pop(x, chars);
 }

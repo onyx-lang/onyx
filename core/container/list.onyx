@@ -1,20 +1,49 @@
+/// Use a doubly linked list when elements need stable addresses during insertion. Traverse
+/// from either endpoint and remove nodes through the list so both neighboring links stay
+/// consistent.
+///
+/// Queue ordinary work at the back and urgent work at the front. Use the optional
+/// pop operation to detect an empty queue.
+///
+/// ```onyx
+/// use core {*}
+///
+/// main :: () {
+///     tasks := List.make(str);
+///     defer delete(&tasks);
+///     tasks->push_end("archive");
+///     tasks->push_begin("retry");
+///     assert(tasks->pop_begin_opt()->unwrap() == "retry", "urgent task");
+///     assert(tasks->pop_begin_opt()->unwrap() == "archive", "ordinary task");
+///     assert(!tasks->pop_begin_opt(), "queue drained");
+/// }
+/// ```
 package core.list
 
 use core
 
+/// Doubly linked nodes allocated individually. Use [[List.free]] after the last traversal.
 List :: struct (Elem_Type: type_expr) {
+    /// Allocates and releases nodes.
     allocator: Allocator;
 
+    /// One linked node. Its links are maintained by the owning list.
     Elem :: struct {
+        /// Following node or null at the tail.
         next: &Elem = null
+        /// Preceding node or null at the head.
         prev: &Elem = null
+        /// Value stored in this node.
         data: Elem_Type
     }
 
+    /// Head node or null when empty.
     first: &Elem = null;
+    /// Tail node or null when empty.
     last:  &Elem = null;
 }
 
+/// Convenient name for [[core.list.List]].
 builtin.List :: List
 
 /// Creates an empty list.
@@ -33,6 +62,7 @@ List.init :: (list: &List($T), allocator := context.allocator) {
     list.last = null;
 }
 
+/// Walks the chain and frees each node with the list allocator.
 List.free :: (list: &List) {
     elem := list.first;
     while elem != null {
@@ -66,6 +96,7 @@ List.copy :: (list: &List($T), allocator := context.allocator) -> List(T) {
     return out;
 }
 
+/// Copies values into new nodes in the order of the input array.
 List.from_array :: (arr: [] $T, allocator := context.allocator) -> List(T) {
     l := List.make(T, allocator);
     for& arr {
@@ -82,6 +113,7 @@ __make_overload :: (_: &List($T), allocator := context.allocator) -> List(T) {
 #overload
 builtin.delete :: List.delete
 
+/// Adds a new node after the current tail in constant time.
 List.push_end :: (list: &List, x: list.Elem_Type) {
     new_elem := allocate_elem(list);
     new_elem.data = x;
@@ -93,6 +125,7 @@ List.push_end :: (list: &List, x: list.Elem_Type) {
     if !list.first do list.first = new_elem;
 }
 
+/// Adds a new node before the current head in constant time.
 List.push_begin :: (list: &List, x: list.Elem_Type) {
     new_elem := allocate_elem(list);
     new_elem.data = x;
@@ -104,6 +137,7 @@ List.push_begin :: (list: &List, x: list.Elem_Type) {
     if !list.last do list.last = new_elem;
 }
 
+/// Removes the tail and returns its value, or the supplied default if empty.
 List.pop_end :: (list: &List($T), default: T = .{}) -> T {
     if list.last == null do return default;
 
@@ -119,6 +153,7 @@ List.pop_end :: (list: &List($T), default: T = .{}) -> T {
     return end.data;
 }
 
+/// Removes the head and returns its value, or the supplied default if empty.
 List.pop_begin :: (list: &List($T), default: T = .{}) -> T {
     if list.last == null do return default;
 
@@ -134,6 +169,7 @@ List.pop_begin :: (list: &List($T), default: T = .{}) -> T {
     return begin.data;
 }
 
+/// Removes the last value or returns None when empty.
 List.pop_end_opt :: (list: &List($T)) -> ? T {
     if list.last == null do return .None;
 
@@ -149,6 +185,7 @@ List.pop_end_opt :: (list: &List($T)) -> ? T {
     return end.data;
 }
 
+/// Removes the first value or returns None when empty.
 List.pop_begin_opt :: (list: &List($T)) -> ? T {
     if list.last == null do return .None;
 
@@ -164,10 +201,12 @@ List.pop_begin_opt :: (list: &List($T)) -> ? T {
     return begin.data;
 }
 
+/// Tests whether the list has a first node.
 List.empty :: (list: &List) -> bool {
     return list.first == null;
 }
 
+/// Counts nodes by traversing the list in linear time.
 List.count :: (list: &List) -> i32 {
     c := 0;
     elem := list.first;
@@ -179,6 +218,7 @@ List.count :: (list: &List) -> i32 {
     return c;
 }
 
+/// Walks from the head to the zero-based index and borrows its value. Returns null beyond the end.
 List.at :: (list: &List($T), index: i32) -> &T {
     elem := list.first;
     while elem != null {
@@ -190,6 +230,7 @@ List.at :: (list: &List($T), index: i32) -> &T {
     return null;
 }
 
+/// Scans for a value equal to the argument.
 List.contains :: (list: &List, x: list.Elem_Type) -> bool {
     elem := list.first;
     while elem != null {
@@ -200,6 +241,7 @@ List.contains :: (list: &List, x: list.Elem_Type) -> bool {
     return false;
 }
 
+/// Combines each value and the running accumulator in traversal order, starting at init.
 List.fold :: (list: &List($T), init: $R, f: (T, R) -> R) -> R {
     val := init;
 
@@ -212,6 +254,7 @@ List.fold :: (list: &List($T), init: $R, f: (T, R) -> R) -> R {
     return val;
 }
 
+/// Builds a new list of transformed values with the original list's allocator.
 List.map :: (list: &List($T), f: (T) -> $R) -> List(R) {
     new_list := List.make(R, allocator=list.allocator);
     elem := list.first;
@@ -223,6 +266,7 @@ List.map :: (list: &List($T), f: (T) -> $R) -> List(R) {
     return new_list;
 }
 
+/// Iterates from head to tail. Keep the nodes alive during traversal.
 List.as_iter :: (list: &List) =>
     core.iter.generator(&.{current = list.first}, (ctx) => {
         if ctx.current != null {

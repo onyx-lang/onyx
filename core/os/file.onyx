@@ -1,3 +1,6 @@
+/// Access host files, directories, environment variables and processes. Availability
+/// depends on the selected platform. Check result values and arrange cleanup immediately
+/// after acquiring a handle.
 package core.os
 
 #if !runtime.platform.Supports_Files {
@@ -11,67 +14,105 @@ use runtime
 #local fs :: runtime.platform
 
 
+/// Status of a filesystem operation.
 FileError :: enum {
+    /// Operation completed successfully.
     None       :: 0x00;
+    /// No entry was found at the requested path.
     NotFound   :: 0x01;
+    /// Creation encountered an existing entry.
     Exists     :: 0x02;
+    /// Access was denied.
     Permission :: 0x03;
+    /// Invalid or unusable file handle.
     BadFile    :: 0x04;
+    /// Unsupported combination of access flags.
     BadMode    :: 0x05;
 }
 
 /// Shorthand open modes. `.Write` creates and truncates; `.Append` creates.
 /// `.ReadWrite` opens an existing file for both (add `OpenFlags.Create` to create it).
 OpenMode :: enum {
+    /// No usable access mode selected.
     Invalid   :: 0x00;
+    /// Open an existing file for input.
     Read      :: 0x01;
+    /// Create a file or truncate its existing contents.
     Write     :: 0x02;
+    /// Write at the end, creating a missing file.
     Append    :: 0x03;
+    /// Request both input and output. Add the create flag for missing files.
     ReadWrite :: 0x04;
 }
 
 /// Extra bits for `File.open`. `Exclusive` is `O_EXCL` / WASI `FailIfExists` (only with create).
 OpenFlags :: enum #flags (u32) {
+    /// Fail if creation encounters an existing file.
     Exclusive :: 0x01;
+    /// Allow creation of a missing file.
     Create    :: 0x02;
 }
 
+/// Representation used by the active platform for an open file.
 FileData :: fs.FileData;
 
+/// Stream backed by an open file handle. Copies share the same handle and cursor.
 File :: struct {
+    /// Stream operations and state associated with the file.
     use stream : io.Stream;
+    /// Platform-specific file handle.
     data   : fs.FileData;
 }
 
 // Most of these types were stollen directly from
 // man readdir(3), and the most reasonable types
 // were used for Windows.
+/// Kind of filesystem entry reported by stat or a directory listing.
 FileType :: enum {
+    /// Platform did not supply the entry kind.
     Unknown     :: 0x00;
+    /// Block-oriented device.
     Block       :: 0x01;
+    /// Character-oriented device.
     Char        :: 0x02;
+    /// Directory containing other entries.
     Directory   :: 0x03;
+    /// Ordinary data file.
     RegularFile :: 0x04;
+    /// Symbolic link to another path.
     SymLink     :: 0x05;
+    /// Platform-specific entry outside the listed kinds.
     Other       :: 0x06;
 }
 
 //
 // This is fairly minimal for right now.
+/// Metadata snapshot. Time fields use milliseconds.
 FileStat :: struct {
+    /// File length in bytes.
     size: i64;
+    /// Filesystem entry kind.
     type: FileType;
+    /// Last metadata change, in milliseconds.
     change_time: u64;   // in milliseconds
+    /// Last access, in milliseconds.
     accessed_time: u64; // in milliseconds
+    /// Last content modification, in milliseconds.
     modified_time: u64; // in milliseconds
 }
 
+/// Checks for an entry at the supplied path.
 file_exists :: fs.__file_exists
+/// Retrieves metadata for the object addressed by the path.
 file_stat   :: fs.__file_stat
+/// Retrieves metadata for the link itself when the path names a symbolic link.
 file_lstat  :: fs.__file_lstat
+/// Removes the named file through the platform.
 remove_file :: fs.__file_remove
+/// Moves or renames the source entry to the destination path.
 rename_file :: fs.__file_rename
 
+/// Allocates a buffer for the entire file, reads from the beginning and attempts to restore the previous position.
 File.get_contents :: (file: &File) -> str {
     size := cast(u32) io.Stream.size(file);
 
@@ -87,6 +128,7 @@ File.get_contents :: (file: &File) -> str {
     return data[0 .. size];
 }
 
+/// Wraps an existing platform descriptor without duplicating it.
 File.from_fd :: (fd: FileData) -> File {
     file: File;
     file.data = fd;
@@ -94,6 +136,7 @@ File.from_fd :: (fd: FileData) -> File {
     return file;
 }
 
+/// Opens a path with the requested access mode and flags. Check the returned result and close successful handles.
 File.open :: (path: str, mode := OpenMode.Read, flags := OpenFlags.{}) -> Result(File, os.FileError) {
     file := File.{
         stream = .{ vtable = null },
@@ -136,6 +179,7 @@ File.lstat :: (path: str, stat: &FileStat) -> bool {
     return fs.__file_lstat(path, stat);
 }
 
+/// Releases the handle. Do not use other copies of the file after closing.
 File.close :: (file: &File) {
     fs.__file_close(file.data);
     file.stream.vtable = null;
@@ -147,6 +191,7 @@ __dispose_used_local :: macro (file: &File) {
     #this_package.File.close(file);
 }
 
+/// Reads the whole file into allocated memory. The path overload returns an empty string if opening fails.
 get_contents :: #match {
     File.get_contents,
 
@@ -170,12 +215,14 @@ File.write_contents :: (path: str, contents: [] u8) -> bool {
     }
 }
 
+/// Tests whether a path identifies a regular file.
 is_file :: (path: str) -> bool {
     s: FileStat;
     if !file_stat(path, &s) do return false;
     return s.type == .RegularFile;
 }
 
+/// Tests whether a path identifies a directory.
 is_directory :: (path: str) -> bool {
     s: FileStat;
     if !file_stat(path, &s) do return false;
@@ -188,14 +235,20 @@ is_directory :: (path: str) -> bool {
 // File Logging
 //
 
+/// Redirects log output to a file while retaining the previous logger.
 File_Logger :: struct {
+    /// Open destination for messages.
     file: &File;
+    /// Path of the log file.
     filename: str;
+    /// Owns file logger storage.
     allocator: Allocator;
 
+    /// Logger to restore when redirection ends.
     old_logger: Logger;
 }
 
+/// Opens a file for logging with the selected allocator.
 file_logger_open :: (filename: str, allocator := context.allocator) -> Result(&File_Logger, str) {
     file_logger := new(File_Logger, allocator);
     file_logger.allocator = allocator;
@@ -213,11 +266,13 @@ file_logger_open :: (filename: str, allocator := context.allocator) -> Result(&F
     return .{ Ok = file_logger };
 }
 
+/// Installs the file logger in the current context.
 file_logger_use :: (logger: &File_Logger) {
     logger.old_logger = context.logger;
     context.logger = .{ file_logger_proc, logger };
 }
 
+/// Closes a file logger and releases its associated resources.
 file_logger_close :: (logger: &File_Logger) {
     if logger.old_logger.data {
         context.logger = logger.old_logger;
@@ -245,6 +300,9 @@ File.stat   :: file_stat
 File.remove :: remove_file
 File.rename :: rename_file
 
+/// Standard input stream.
 stdin  := &fs.__stdin
+/// Standard output stream.
 stdout := &fs.__stdout
+/// Standard error output for diagnostics.
 stderr := &fs.__stderr

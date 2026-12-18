@@ -15,6 +15,7 @@ use runtime
 
 //
 // Every thread contains its own copy of standard input and output options.
+/// Thread-local buffers and stream used for standard output.
 #thread_local stdio : struct {
     // Two-way stream of standard input and output.
     stream       : io.Stream;
@@ -32,6 +33,7 @@ use runtime
 // Internal procedure called at thread initialization to setup the
 // `stdio` object. This should not be called more than once per thread,
 // so you will likely never need to call it.
+/// Initializes the current thread’s stream and print buffer.
 __stdio_init :: () {
     stdio.print_stream = io.BufferStream.make(2048, context.allocator);
     stdio.print_writer = io.Writer.make(&stdio.print_stream, 0);
@@ -45,6 +47,7 @@ __stdio_init :: () {
 //
 // Internal procedure to flush data from the print_stream to standard
 // output. Can be used directly, or through io.Stream.flush(&stdio.stream);
+/// Submits buffered standard output to the platform.
 __flush_stdio :: () {
     if stdio.print_stream.data.count == 0 do return;
 
@@ -59,6 +62,7 @@ __flush_stdio :: () {
 // Generic procedure to print something. This is normally not used
 // directly, but does support passing a different number of arguments
 // that are sent directly to io.Writer.write.
+/// Writes a value to standard output without adding a line ending.
 print :: #match #locked {
     (x: str) {
         if !x do return;
@@ -73,6 +77,7 @@ print :: #match #locked {
 
 //
 // Helper procedure that prints something, then prints a newline.
+/// Writes a value followed by a newline.
 println :: (x) => {
     use core
     core.print(x);
@@ -81,6 +86,7 @@ println :: (x) => {
 
 //
 // Standard formatted print to standard output.
+/// Interpolates arguments into a format string and writes the result to standard output.
 printf :: (format: str, va: ..any) {
     buffer: [1024] u8;
     print(conv.format_va(buffer, format, va, .{ null,
@@ -95,6 +101,7 @@ printf :: (format: str, va: ..any) {
 #if #defined(runtime.platform.__output_error) {
     //
     // Prints to standard error, if available.
+    /// Formats a message to standard error.
     eprintf :: (format: str, va: ..any) {
         buffer: [1024] u8;
         runtime.platform.__output_error(
@@ -112,6 +119,7 @@ printf :: (format: str, va: ..any) {
 //
 // Prints to a dynamically allocated string, and returns the string.
 // It is the callers responsibility to free the string.
+/// Formats arguments into newly allocated text. Release it with the current allocator.
 aprintf :: (format: str, va: ..any) -> str {
     buffer: [8196] u8;
     out := conv.format_va(buffer, format, va);
@@ -121,6 +129,7 @@ aprintf :: (format: str, va: ..any) -> str {
 //
 // Prints to a dynamically allocated string in the temporary allocator,
 // and returns the string. 
+/// Formats into temporary storage. Copy the text before clearing the temporary allocator.
 tprintf :: (format: str, va: ..any) -> str {
     buffer: [8196] u8;
     out := conv.format_va(buffer, format, va);
@@ -133,6 +142,7 @@ tprintf :: (format: str, va: ..any) -> str {
 // useful in debugging. The implementation does not use printf or
 // stdio.stream, because if those are corrupted due to a heap/memory
 // bug, they cannot be used.
+/// Displays a raw memory range in rows for debugging. The entire range must be readable.
 __byte_dump :: (ptr: rawptr, byte_count: u32, bytes_per_line := 8) {
     temp: [3] u8;
 

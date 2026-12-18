@@ -1,9 +1,12 @@
+/// Compute a 16-byte MD5 digest of bytes or a stream for compatibility with existing
+/// formats. Check the optional result when reading from a stream.
 package core.hash.md5
 #allow_stale_code
 
 use core {io, memory, conv}
 use core.intrinsics.wasm {rotl_i32}
 
+/// Byte count of a completed MD5 digest.
 BLOCK_SIZE :: 16
 
 /// Produces an MD5 digest of a string or stream.
@@ -63,10 +66,13 @@ digest :: (s: &io.Stream) -> ?MD5_Digest {
 
 
 MD5_Digest :: struct {
+    /// Four chaining words updated after each block.
     a, b, c, d: u32;
+    /// Message bytes processed before padding.
     bytes_digested: u64;
 }
 
+/// Initializes the four chaining words for a new message.
 MD5_Digest.make :: () => MD5_Digest.{
     a = 0x67452301,
     b = 0xefcdab89,
@@ -75,10 +81,13 @@ MD5_Digest.make :: () => MD5_Digest.{
     bytes_digested = 0,
 }
 
+/// Restores the initial words and resets the input byte count.
 MD5_Digest.reset :: (self: &#Self) {
     *self = MD5_Digest.make();
 }
 
+/// @internal
+/// Pads the remaining bytes and compresses the final block or blocks.
 MD5_Digest._finish :: (self: &#Self, tail: [] u8) {
     assert(tail.count < 64, "Tail too long");
 

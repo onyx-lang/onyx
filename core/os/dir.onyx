@@ -9,12 +9,18 @@ use runtime
 
 #local fs :: runtime.platform
 
+/// Platform directory handle. Pair a successful open with a close.
 Directory :: fs.DirectoryData;
 
+/// Metadata and name returned by one directory read.
 DirectoryEntry :: struct {
+    /// Kind of filesystem object when supplied by the platform.
     type        : FileType;
+    /// Platform-provided entry identifier.
     identifier  : u32;
+    /// Number of occupied filename bytes.
     name_length : u32;
+    /// Inline filename storage borrowed by the name accessor.
     name_data   : [256] u8;
 }
 
@@ -26,24 +32,31 @@ DirectoryEntry.name :: (use dir: &DirectoryEntry) => str.{ ~~name_data, name_len
 DirectoryEntry.name_copy :: (use dir: DirectoryEntry, allocator := context.allocator) =>
     str.copy(.{ ~~name_data, name_length }, allocator)
 
+/// Opens a directory for iteration. Check the success flag before reading.
 Directory.open :: (path: str) -> (Directory, bool) {
     dir: Directory;
     success := fs.__dir_open(path, &dir);
     return dir, success;
 }
 
+/// Releases the directory handle after iteration.
 Directory.close :: (dir: Directory) {
     fs.__dir_close(dir);
 }
 
+/// Writes the next entry into caller storage. Returns false when iteration stops.
 Directory.read :: (dir: Directory, out_entry: &DirectoryEntry) -> bool {
     return fs.__dir_read(dir, out_entry);
 }
 
 
+/// Creates one directory. Use `create_all` to create missing parents.
 Directory.create :: fs.__dir_create
+/// Tests whether the path exists.
 Directory.exists :: fs.__file_exists
+/// Removes an empty directory.
 Directory.remove :: fs.__dir_remove
+/// Moves an entry to another path.
 Directory.rename :: fs.__file_rename
 
 /// Create `path` and any missing parents. Returns true if the directory
@@ -72,9 +85,12 @@ Directory.create_all :: (path: str) -> bool {
     return true;
 }
 
+/// Changes the working directory for subsequent relative paths.
 chdir  :: fs.__chdir
+/// Returns the current working directory.
 getcwd :: fs.__getcwd
 
+/// Enumerates directory entries for a path.
 Directory.list :: (path: str) -> Iterator(DirectoryEntry) {
     Context :: struct {
         dir: Directory;
@@ -109,6 +125,7 @@ Directory.list :: (path: str) -> Iterator(DirectoryEntry) {
     return .{ c, next, close };
 }
 
+/// Removes a directory and its descendants.
 Directory.remove_recursive :: (path: str) -> bool {
     // This is quite a bit of space, and could result in a stack overrun
     // if the directory being deleted has a lot of descendents.

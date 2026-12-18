@@ -5933,6 +5933,8 @@ CHECK_FUNC(process_directive, AstNode* directive) {
 
         overload->flags &= ~Ast_Flag_Function_Is_Lambda;
 
+        if (context->doc_info) bh_arr_push(context->doc_info->operators, operator);
+
         // First try unary operator overloading
         // CLEANUP This is not written well at all...
         if (operator->operator == Binary_Op_Count) {

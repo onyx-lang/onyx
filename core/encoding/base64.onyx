@@ -1,17 +1,27 @@
+/// Encode bytes with [[encode]] for the standard alphabet or [[encode_url]] for
+/// URL-safe text. Choose the matching decoder and check its result before reading bytes.
 ///
-/// A simple Base64 encoding and decoding library. Currently
-/// only supports base64 with + and / characters. A simple
-/// find and replace could be used to change to other base64
-/// standards.
+/// Check padding and reject an invalid encoding.
 ///
-
+/// ```onyx
+/// use core {*}
+/// use core.encoding.base64
+/// main :: () {
+///     encoded := base64.encode("a", context.temp_allocator);
+///     assert(encoded == "YQ==", "padding");
+///     assert(base64.decode("!!!!")->is_err(), "invalid alphabet");
+/// }
+/// ```
 package core.encoding.base64
 #allow_stale_code
 
 use core { Result }
 
+/// Invalid input detected during decoding.
 Error :: enum {
+    /// Encoded input has an invalid length or padding.
     Invalid_Length
+    /// Character outside the selected Base64 alphabet.
     Invalid_Digit
 }
 
@@ -87,6 +97,7 @@ decode :: (data: [] u8, allocator := context.allocator) -> Result([] u8, Error) 
 }
 
 
+/// Allocates a URL-safe Base64 representation using the dash and underscore alphabet.
 encode_url :: (data: [] u8, allocator := context.allocator) -> [] u8 {
     out := Array.make(u8, allocator=allocator)
 

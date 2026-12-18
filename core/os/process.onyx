@@ -21,24 +21,35 @@ use runtime.platform {
 
 /// Represents a spawned OS process. `use stream` is stdout; `stderr` is a separate stream.
 Process :: struct {
+    /// Reads captured output and writes to the child's input.
     use stream: io.Stream;
+    /// Separate stream for captured error output.
     stderr: ProcessStderr;
+    /// Resource shared with the stderr stream.
     process_handle: ProcessData;
+    /// Numeric exit status recorded by wait.
     exit_code: i32;
 }
 
 /// Stderr side of a captured process. `io.Stream.read(&p.stderr)` works because the stream is at offset 0.
 ProcessStderr :: struct {
+    /// Read interface for captured standard error.
     use stream: io.Stream;
+    /// Borrowed handle of the associated child.
     process_handle: ProcessData;
 }
 
 /// Represents options for process creation.
 ProcessSpawnOpts :: struct {
+    /// Connect the child's standard streams to the parent.
     capture_io: bool;
+    /// Request nonblocking access to captured streams.
     non_blocking_io: bool; 
+    /// Request an independent process session where supported.
     detach: bool; // setsid on linux
+    /// Initial working directory for the child.
     dir: str;
+    /// Name and value pairs supplied to the child.
     environment: [] Pair(str, str);
 }
 
@@ -164,15 +175,21 @@ Process.destroy :: (use p: &Process) => {
 
 /// Represents exit states of a process. The numeric code is on `Process.exit_code` after `wait`.
 ProcessResult :: enum {
+    /// The child exited successfully.
     Success     :: 0x00;
+    /// The command could not be started.
     FailedToRun :: 0x01;
+    /// The child reported failure.
     Error       :: 0x02;
+    /// The host could not complete process handling.
     InternalErr :: 0x03;
 }
 
 /// Represents the exit state and output of a process.
 ProcessResultOutput :: struct {
+    /// Process execution status.
     result: ProcessResult;
+    /// Captured output bytes.
     output: str;
 }
 
@@ -183,13 +200,20 @@ ProcessResultOutput :: struct {
 
 /// Stores configuration used by the builder pattern for processes.
 Command :: struct {
+    /// Executable path passed to process creation.
     _path: str;
+    /// Ordered arguments supplied to the executable.
     _args: [..] str;
+    /// Environment entries for the child process.
     _env: [..] Pair(str, str);
+    /// Working directory requested for the child.
     _dir: str;
 
+    /// Child process associated with this command after spawning.
     _process: ? Process;
+    /// Options applied when spawning the command.
     _opts: ProcessSpawnOpts;
+    /// Numeric status recorded after the process exits.
     exit_code: i32;
 }
 

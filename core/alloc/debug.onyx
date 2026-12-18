@@ -1,43 +1,65 @@
+/// Wrap an allocator while investigating invalid frees or overwritten allocation headers.
+/// The wrapper stores diagnostic state alongside each allocation, so use the same wrapper
+/// for allocation and release.
 package core.alloc.debug
 
 use core.alloc
 use core.memory
 use runtime.info { Stack_Frame, get_stack_trace }
 
+/// Maximum call frames recorded for one allocation.
 Debug_Max_Stack_Frames :: 6
 
+/// Signature used to recognize a debug allocation header.
 Debug_Header_Magic_Number      :: 0x7e577e50
+/// Selects the signature bits, excluding allocation state.
 Debug_Header_Magic_Number_Mask :: 0xfffffff0
 
+/// State encoded in the low bits of a debug header.
 Debug_Allocation_State :: enum {
+    /// Header signature or state is invalid.
     Bad       :: 0
+    /// Storage belongs to a live allocation.
     Allocated :: 2
+    /// The allocation was previously released.
     Freed     :: 4
 }
 
+/// Tracking record preceding each allocation made through the debug wrapper.
 Debug_Header :: struct #align 16 {
+    /// Next tracked allocation.
     next: &Debug_Header
+    /// Previous tracked allocation.
     prev: &Debug_Header
 
+    /// Captured allocation stack, limited by Debug_Max_Stack_Frames.
     frames: [Debug_Max_Stack_Frames] Stack_Frame
+    /// Number of populated stack frames.
     frame_count: u32
 
+    /// Requested payload size in bytes.
     size: u32
 
+    /// Signature combined with allocation state.
     magic_number: u32
 }
 
+/// Tracks outstanding allocations served by a backing allocator.
 Debug_State :: struct {
+    /// Allocator used for the headers and payloads.
     backing: Allocator
+    /// Head of the outstanding allocation list.
     first: &Debug_Header
 }
 
+/// Constructs a fresh tracker over the specified allocator.
 Debug_State.make :: (backing_allocator: Allocator) -> Debug_State {
     s: Debug_State;
     Debug_State.init(&s, backing_allocator);
     return s;
 }
 
+/// Initializes the tracker with no outstanding allocations.
 Debug_State.init :: (s: &Debug_State, backing_allocator: Allocator) {
     s.backing = backing_allocator;
     s.first = null;
@@ -45,6 +67,7 @@ Debug_State.init :: (s: &Debug_State, backing_allocator: Allocator) {
 
 #overload
 alloc.as_allocator :: Debug_State.as_allocator
+/// Returns an interface borrowing this tracker. Use it for both allocation and release.
 Debug_State.as_allocator :: (s: &Debug_State) -> Allocator {
     return .{ s, debug_alloc }
 }

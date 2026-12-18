@@ -6,6 +6,7 @@ use runtime
     #error "Cannot include this file. Platform not supported.";
 }
 
+/// Terminates the process with the supplied exit code.
 exit :: (exitcode: i32) {
     runtime.platform.__exit(exitcode);
 }

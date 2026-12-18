@@ -77,6 +77,7 @@ unmarshal_into :: (value: Value, out: &$T, path: &dyn_str) -> Error {
     return unmarshal(value, T, out, path);
 }
 
+/// Populates a string-keyed map from object entries.
 unmarshal_str_map :: (value: Value, map: &Map(str, $V), path: &dyn_str) -> Error {
     if value->is_null() {
         if map.hashes.data == null {

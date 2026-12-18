@@ -1,3 +1,21 @@
+/// Parse a KDL document into an ordered list of nodes. Inspect a node's positional
+/// arguments, named properties and children separately. Use queries to select nested
+/// nodes.
+///
+/// Read a service name by position and its port by property name.
+///
+/// ```onyx
+/// use core {*}
+/// use core.encoding.kdl
+///
+/// main :: () {
+///     use doc := kdl.parse("service \"api\" port=8080")->unwrap();
+///     service := doc.nodes[0];
+///     name := service.values[0]->as_str()->unwrap();
+///     port := service.props["port"]->unwrap()->as_int()->unwrap();
+///     assert(name == "api" && port == 8080, "service configuration");
+/// }
+/// ```
 package core.encoding.kdl
 #allow_stale_code
 
@@ -14,34 +32,55 @@ use core {Result, io, string}
 //
 
 
+/// Owns top-level nodes and their descendants. Destroy it after the last query.
 Document :: struct {
+    /// Allocator used for document-owned data.
     allocator: Allocator;
+    /// Top-level nodes in source order.
     nodes: [..] &Node;
 }
 
+/// Named entry containing arguments, properties and an optional child list.
 Node :: struct {
+    /// Name appearing before the node's arguments.
     node: str;
+    /// Optional type applied to the entire node.
     type_annotation: ? str;
+    /// Positional arguments in source order.
     values: [..] Value;
+    /// Properties indexed by their names.
     props: Map(str, Value);
+    /// Nested nodes in source order.
     children: [..] &Node;
 }
 
+/// One annotated or unannotated node argument or property.
 Value :: struct {
+    /// Tagged string, number, boolean or null payload.
     data: Value_Data;
+    /// Optional type attached to this value.
     type_annotation: ? str;
 
+    /// Payload of a KDL value, selected by its variant.
     Value_Data :: union {
+        /// Text content of the value.
         String: str;
+        /// Numeric literal with its KDL representation.
         Number: KDL_Number;
+        /// A true or false literal.
         Boolean: bool;
+        /// Explicit null without a payload.
         Null: void;
     }
 }
 
+/// Numeric value preserved as an integer, floating-point number or original text.
 KDL_Number :: union {
+    /// Signed integer representation.
     Integer: i64;
+    /// Floating-point representation.
     Float: f64;
+    /// Number retained in textual form.
     String: str;
 }
 
@@ -95,6 +134,7 @@ builtin.delete :: Document.destroy
 #overload
 __dispose_used_local :: Document.destroy
 
+/// Releases all nodes and document storage. Previously returned node pointers become invalid.
 Document.destroy :: (d: &Document) {
     for d.nodes do free_node(d.allocator, it);
     delete(&d.nodes);

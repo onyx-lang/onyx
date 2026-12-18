@@ -1,3 +1,5 @@
+/// Implement host services here for a custom runtime. Check the corresponding `Supports_*` flag before invoking an optional operation. Application code should use `core.os`, `core.io` and `core.net`.
+/// @internal
 package runtime.platform
 
 #load "./bindings"
@@ -16,29 +18,50 @@ use wit_user
 // bindings, but this world has no thread spawn and the os/net layer is the
 // wasix API, which preview 2 does not speak.
 
+/// Whether the platform provides files.
 Supports_Files :: true
+/// Whether the platform provides directories.
 Supports_Directories :: true
+/// Whether the platform provides operating system services.
 Supports_Os :: true
+/// Whether the platform provides processes.
 Supports_Processes :: false
+/// Whether the platform provides time.
 Supports_Time :: true
+/// Whether the platform provides runtime reflection.
 Supports_Type_Info :: true
+/// Whether the platform provides threads.
 Supports_Threads :: false
+/// Whether the platform provides environment variables.
 Supports_Env_Vars :: true
+/// Whether the platform provides networking.
 Supports_Networking :: false
+/// Whether the platform provides futexes.
 Supports_Futexes :: false
+/// Whether the platform provides terminal control.
 Supports_TTY :: false
 
+/// Host's standard input handle.
 __stdin: os.File;
+/// Host's standard output handle.
 __stdout: os.File;
+/// Host's standard error handle.
 __stderr: os.File;
 
+/// Whether the cached resource is initialized for stdout.
 stdout_ready := false
+/// Whether the cached resource is initialized for stderr.
 stderr_ready := false
+/// Whether the cached resource is initialized for stdin.
 stdin_ready := false
+/// Cached stream resource for stdout.
 stdout_stream: OutputStream
+/// Cached stream resource for stderr.
 stderr_stream: OutputStream
+/// Cached stream resource for stdin.
 stdin_stream: InputStream
 
+/// Obtains the component stream for stdout.
 stdout_get :: () -> OutputStream {
     if !stdout_ready {
         stdout_stream = Stdout.get_stdout();
@@ -47,6 +70,7 @@ stdout_get :: () -> OutputStream {
     return stdout_stream;
 }
 
+/// Obtains the component stream for stderr.
 stderr_get :: () -> OutputStream {
     if !stderr_ready {
         stderr_stream = Stderr.get_stderr();
@@ -55,6 +79,7 @@ stderr_get :: () -> OutputStream {
     return stderr_stream;
 }
 
+/// Obtains the component stream for stdin.
 stdin_get :: () -> InputStream {
     if !stdin_ready {
         stdin_stream = Stdin.get_stdin();
@@ -63,6 +88,7 @@ stdin_get :: () -> InputStream {
     return stdin_stream;
 }
 
+/// Sends bytes to a component output stream.
 write_stream :: (stream: OutputStream, s: str) -> u32 {
     if s.count <= 0 do return 0;
 
@@ -78,20 +104,24 @@ write_stream :: (stream: OutputStream, s: str) -> u32 {
     }
 }
 
+/// Forwards bytes to the host output service.
 __output_string :: (s: str) -> u32 {
     return write_stream(stdout_get(), s);
 }
 
+/// Writes diagnostic bytes to the host error stream.
 __output_error :: (s: str) -> u32 {
     return write_stream(stderr_get(), s);
 }
 
+/// Terminates execution with a host status code or traps on hosts without an exit service.
 __exit :: (status: i32) {
     code := cast(u8) status;
     if status < 0 do code = 1;
     Exit.exit_with_code(code);
 }
 
+/// Reads into the supplied buffer. Platforms without input may return zero.
 __read_from_input :: (buffer: [] u8) -> i32 {
     if buffer.count <= 0 do return 0;
 
@@ -113,6 +143,7 @@ __read_from_input :: (buffer: [] u8) -> i32 {
     }
 }
 
+/// Checks for input availability within a timeout.
 __wait_for_input :: (timeout: i32) -> bool {
     ready_poll := InputStream.subscribe(stdin_get());
 
@@ -138,22 +169,26 @@ __wait_for_input :: (timeout: i32) -> bool {
     return stdin_ready_now;
 }
 
+/// Suspends execution for the supplied duration.
 __sleep :: (milliseconds: u32) {
     waiter := MonotonicClock.subscribe_duration(cast(u64) milliseconds * 1000000);
     Pollable.block(waiter);
     Pollable.drop(waiter);
 }
 
+/// Reads wall-clock time. Check `Supports_Time` before calling.
 __time :: () -> i64 {
     now := WallClock.now();
     ms := now.seconds * 1000 + cast(u64) now.nanoseconds / 1000000;
     return cast(i64) ms;
 }
 
+/// Reads an elapsed-time clock. Check `Supports_Time` before calling.
 __monotonic :: () -> i64 {
     return cast(i64) MonotonicClock.now();
 }
 
+/// Fills caller storage with host random bytes.
 __random_get :: (buf: [] u8) {
     if buf.count <= 0 do return;
 
@@ -164,6 +199,7 @@ __random_get :: (buf: [] u8) {
     if bytes.data do cfree(bytes.data);
 }
 
+/// Command-line arguments supplied by the host.
 __args :: (allocator: Allocator) -> [] cstr {
     args := Environment.get_arguments();
     out := make([] cstr, args.count, allocator);
@@ -178,6 +214,7 @@ __args :: (allocator: Allocator) -> [] cstr {
     return out;
 }
 
+/// Host entry point responsible for runtime initialization and application startup.
 __start :: () {
     __stdin = .{
         .{ &__file_stream_vtable, .Block_On_Read },
@@ -204,6 +241,7 @@ __start :: () {
 
 // wasmtime calls cm32p2_initialize before the command export. Calling it
 // again is safe and covers a host that invokes run directly.
+/// Initializes the runtime and runs the command entry point.
 wit_user.run_run :: () -> Result(void, void) {
     abi.initialize();
     __start();

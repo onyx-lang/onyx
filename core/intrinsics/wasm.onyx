@@ -1,59 +1,112 @@
+/// Access WebAssembly numeric instructions and linear memory directly. Use [[core.math]]
+/// for type-generic operations and [[core.memory]] for copying and alignment. Memory
+/// addresses and byte ranges must be valid for the entire operation.
 package core.intrinsics.wasm
 
 // This does not return.
+/// Traps immediately. Control never reaches the following instruction.
 unreachable  :: () -> void #intrinsic ---
 
+/// Returns the current size of linear memory in 64 KiB pages.
 memory_size  :: () -> u32 #intrinsic ---
+/// Requests additional pages. Returns the previous page count or -1 if growth fails.
 memory_grow  :: (val: u32) -> i32 #intrinsic ---
+/// Copies count bytes from src to dst, allowing overlapping ranges.
 memory_copy  :: (dst: rawptr, src: rawptr, count: i32) -> void #intrinsic ---
+/// Stores the same byte in each of count consecutive locations.
 memory_fill  :: (dst: rawptr, byte: u8, count: i32) -> void #intrinsic ---
+/// Compares count bytes at two addresses for equality.
 memory_equal :: (a: rawptr, b: rawptr, count: i32) -> bool #intrinsic --- // Isn't an actual wasm intrinsic right now, but will be if the proposal is accepted.
 
+/// Counts leading zero bits, returning the bit width for zero.
 clz_i32      :: (val: i32) -> i32 #intrinsic ---
+/// Counts trailing zero bits, returning the bit width for zero.
 ctz_i32      :: (val: i32) -> i32 #intrinsic ---
+/// Counts the one bits.
 popcnt_i32   :: (val: i32) -> i32 #intrinsic ---
+/// Returns the bitwise intersection of the operands.
 and_i32      :: (lhs: i32, rhs: i32) -> i32 #intrinsic ---
+/// Returns the bitwise union of the operands.
 or_i32       :: (lhs: i32, rhs: i32) -> i32 #intrinsic ---
+/// Returns the bits set in exactly one operand.
 xor_i32      :: (lhs: i32, rhs: i32) -> i32 #intrinsic ---
+/// Shifts left, inserting zeros at the low end.
 shl_i32      :: (lhs: i32, rhs: i32) -> i32 #intrinsic ---
+/// Shifts right, filling high bits with zeros.
 slr_i32      :: (lhs: i32, rhs: i32) -> i32 #intrinsic ---
+/// Shifts right, extending the sign bit.
 sar_i32      :: (lhs: i32, rhs: i32) -> i32 #intrinsic ---
+/// Rotates bits left, wrapping high bits to the low end.
 rotl_i32     :: (lhs: i32, rhs: i32) -> i32 #intrinsic ---
+/// Rotates bits right, wrapping low bits to the high end.
 rotr_i32     :: (lhs: i32, rhs: i32) -> i32 #intrinsic ---
 
+/// Counts leading zero bits, returning the bit width for zero.
 clz_i64      :: (val: i64) -> i64 #intrinsic ---
+/// Counts trailing zero bits, returning the bit width for zero.
 ctz_i64      :: (val: i64) -> i64 #intrinsic ---
+/// Counts the one bits.
 popcnt_i64   :: (val: i64) -> i64 #intrinsic ---
+/// Returns the bitwise intersection of the operands.
 and_i64      :: (lhs: i64, rhs: i64) -> i64 #intrinsic ---
+/// Returns the bitwise union of the operands.
 or_i64       :: (lhs: i64, rhs: i64) -> i64 #intrinsic ---
+/// Returns the bits set in exactly one operand.
 xor_i64      :: (lhs: i64, rhs: i64) -> i64 #intrinsic ---
+/// Shifts left, inserting zeros at the low end.
 shl_i64      :: (lhs: i64, rhs: i64) -> i64 #intrinsic ---
+/// Shifts right, filling high bits with zeros.
 slr_i64      :: (lhs: i64, rhs: i64) -> i64 #intrinsic ---
+/// Shifts right, extending the sign bit.
 sar_i64      :: (lhs: i64, rhs: i64) -> i64 #intrinsic ---
+/// Rotates bits left, wrapping high bits to the low end.
 rotl_i64     :: (lhs: i64, rhs: i64) -> i64 #intrinsic ---
+/// Rotates bits right, wrapping low bits to the high end.
 rotr_i64     :: (lhs: i64, rhs: i64) -> i64 #intrinsic ---
 
+/// Clears the floating-point sign bit.
 abs_f32      :: (val: f32) -> f32 #intrinsic ---
+/// Rounds toward positive infinity.
 ceil_f32     :: (val: f32) -> f32 #intrinsic ---
+/// Rounds toward negative infinity.
 floor_f32    :: (val: f32) -> f32 #intrinsic ---
+/// Rounds toward zero.
 trunc_f32    :: (val: f32) -> f32 #intrinsic ---
+/// Rounds to the nearest integer with ties going to even.
 nearest_f32  :: (val: f32) -> f32 #intrinsic ---
+/// Returns the principal square root or NaN for a negative input.
 sqrt_f32     :: (val: f32) -> f32 #intrinsic ---
+/// Returns the smaller value, propagating NaNs and preferring negative zero.
 min_f32      :: (lhs: f32, rhs: f32) -> f32 #intrinsic ---
+/// Returns the larger value, propagating NaNs and preferring positive zero.
 max_f32      :: (lhs: f32, rhs: f32) -> f32 #intrinsic ---
+/// Combines the first operand's magnitude with the second operand's sign bit.
 copysign_f32 :: (lhs: f32, rhs: f32) -> f32 #intrinsic ---
 
+/// Clears the floating-point sign bit.
 abs_f64      :: (val: f64) -> f64 #intrinsic ---
+/// Rounds toward positive infinity.
 ceil_f64     :: (val: f64) -> f64 #intrinsic ---
+/// Rounds toward negative infinity.
 floor_f64    :: (val: f64) -> f64 #intrinsic ---
+/// Rounds toward zero.
 trunc_f64    :: (val: f64) -> f64 #intrinsic ---
+/// Rounds to the nearest integer with ties going to even.
 nearest_f64  :: (val: f64) -> f64 #intrinsic ---
+/// Returns the principal square root or NaN for a negative input.
 sqrt_f64     :: (val: f64) -> f64 #intrinsic ---
+/// Returns the smaller value, propagating NaNs and preferring negative zero.
 min_f64      :: (lhs: f64, rhs: f64) -> f64 #intrinsic ---
+/// Returns the larger value, propagating NaNs and preferring positive zero.
 max_f64      :: (lhs: f64, rhs: f64) -> f64 #intrinsic ---
+/// Combines the first operand's magnitude with the second operand's sign bit.
 copysign_f64 :: (lhs: f64, rhs: f64) -> f64 #intrinsic ---
 
+/// Preserves all bits while changing between integer and floating-point representations.
 reinterpret_f32 :: (val: f32) -> i32 #intrinsic ---
+/// Preserves all bits while changing between integer and floating-point representations.
 reinterpret_f64 :: (val: f64) -> i64 #intrinsic ---
+/// Preserves all bits while changing between integer and floating-point representations.
 reinterpret_i32 :: (val: i32) -> f32 #intrinsic ---
+/// Preserves all bits while changing between integer and floating-point representations.
 reinterpret_i64 :: (val: i64) -> f64 #intrinsic ---

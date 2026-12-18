@@ -1,36 +1,59 @@
+/// Inspect compile-time settings with `use runtime` and `#if`. Prefer the selected
+/// platform's capability flags for optional operations. Use the runtime and output type
+/// when behavior depends on the host ABI.
 package runtime
 
 // runtime: Runtime    This is set by the compiler
+/// Selects the platform implementation used for startup and host services.
 Runtime :: enum {
+    /// Onyx runtime with native host imports.
     Onyx   :: 1;
+    /// WASI preview 1 system calls.
     Wasi   :: 2;
+    /// JavaScript host bindings.
     Js     :: 3;
+    /// Application-supplied startup and host services.
     Custom :: 4;
+    /// WASI preview 2 component bindings.
     Wasip2 :: 5;
 }
 
 // Has_Platform_File is set by the compiler for --platform-file.
 // Bare custom builds supply their own startup and builtin helpers.
+/// Whether core supplies builtin helpers for this runtime configuration.
 Use_Core_Helpers :: runtime != .Custom || Has_Platform_File || #defined(vars.Component_Build)
 
 // target_type: Target_Type    This is set by the compiler.
+/// Link mode for the output module.
 Target_Type :: enum {
+    /// Application with its own entry point.
     Executable :: 0;
+    /// Relocatable input for a later link.
     Object     :: 1;
+    /// Shared module loaded into a running program.
     Dylib      :: 2;
 }
 
 // compiler_os        This is set by the compiler. It is not called 'os' because that conflicts with the 'core.os' package.
+/// Operating system running the compiler.
 OS :: enum {
+    /// Linux host.
     Linux       :: 1;
+    /// Windows host.
     Windows     :: 2;
+    /// Apple macOS host.
     MacOS       :: 3;
 }
 
 // arch: Arch         This is set by the compiler.
+/// Processor architecture reported by the compiler.
 Arch :: enum {
+    /// No recognized processor architecture.
     Unknown     :: 0;
+    /// 64-bit x86 host.
     X86_64      :: 1;
+    /// 32-bit x86 host.
     X86_32      :: 2;
+    /// 64-bit ARM host.
     AARCH64     :: 3;
 }

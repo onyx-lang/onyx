@@ -377,38 +377,85 @@ static void flush_stored_tags(OnyxParser *parser, bh_arr(AstTyped *) *out_arr) {
     *out_arr = arr;
 }
 
-static void flush_doc_tokens(OnyxParser *parser, const char **out_string) {
-    if (bh_arr_is_empty(parser->documentation_tokens)) {
-        if (out_string) *out_string = "";
-        return;
-    }
+static const char *take_doc_tokens(OnyxParser *parser, i32 start) {
+    OnyxToken **tokens = parser->documentation_tokens;
+    i32 end = bh_arr_length(tokens);
+    if (start == end) return "";
 
-    if (!out_string) {
-        bh_arr_clear(parser->documentation_tokens);
-        return;
-    }
-
-    // Build the full doc string from the tokens
-
-    i32 doc_len = 0;
-    bh_arr_each(OnyxToken *, ptoken, parser->documentation_tokens) {
-        doc_len += (*ptoken)->length;
-        doc_len += 1; // For the \n
+    // The AST arena cannot resize buffers. Include each newline and the terminator.
+    i32 capacity = 1;
+    for (i32 i = start; i < end; i++) {
+        capacity += tokens[i]->length + 1;
     }
 
     bh_buffer str_buf;
-    bh_buffer_init(&str_buf, parser->allocator, doc_len + 1); // +1 for null byte
+    bh_buffer_init(&str_buf, parser->allocator, capacity);
 
-    bh_arr_each(OnyxToken *, ptoken, parser->documentation_tokens) {
-        bh_buffer_append(&str_buf, (*ptoken)->text, (*ptoken)->length);
+    for (i32 i = start; i < end; i++) {
+        bh_buffer_append(&str_buf, tokens[i]->text, tokens[i]->length);
         bh_buffer_write_byte(&str_buf, '\n');
     }
-    bh_arr_clear(parser->documentation_tokens);
-
+    bh_arr_set_length(tokens, start);
     bh_buffer_write_byte(&str_buf, 0);
-    *out_string = (const char *) str_buf.data;
+    return (const char *) str_buf.data;
 }
 
+static void flush_doc_tokens(OnyxParser *parser, const char **out_string) {
+    if (out_string) *out_string = take_doc_tokens(parser, 0);
+    else bh_arr_clear(parser->documentation_tokens);
+}
+
+
+// Capture source before checking folds expressions or resolves aliases.
+static const char *doc_source(OnyxParser *parser, OnyxToken *first) {
+    if (!parser->context->doc_info || !first || first >= parser->curr || parser->hit_unexpected_token) return "";
+    OnyxToken *last = parser->curr - 1;
+    while (last > first && (last->type == Token_Type_Comment || last->type == Token_Type_Inserted_Semicolon)) last--;
+    if (!first->pos.line_start || !last->pos.line_start || first->pos.file_id != last->pos.file_id) return "";
+    char *start = first->pos.line_start + first->pos.column - 1;
+    char *end = last->pos.line_start + last->pos.column - 1 + last->length;
+    if (last->type == Token_Type_Literal_String || last->type == Token_Type_Literal_Char)
+        end += 2 * (last->text - (last->pos.line_start + last->pos.column - 1));
+    if (end <= start) return "";
+    return bh_strdup_len(parser->allocator, start, (i32) (end - start));
+}
+
+// Member comments must not consume the enclosing binding's notes.
+static const char *parse_member_notes(OnyxParser *parser) {
+    if (parser->curr->type != Token_Type_Doc_Comment) return "";
+    i32 start = bh_arr_length(parser->documentation_tokens);
+    while (parser->curr->type == Token_Type_Doc_Comment) {
+        bh_arr_push(parser->documentation_tokens, expect_token(parser, Token_Type_Doc_Comment));
+    }
+    return take_doc_tokens(parser, start);
+}
+
+// Methods are serialized with the containing type. Other scoped bindings
+// use the same qualified spelling as explicit Type.member declarations.
+static void document_nested_binding(OnyxParser *parser, AstBinding *binding, const char *notes) {
+    if (!parser->context->doc_info || !bh_arr_length(parser->current_symbol_stack)) return;
+    binding->documentation_string = notes;
+    switch (binding->node->kind) {
+        case Ast_Kind_Function:
+        case Ast_Kind_Polymorphic_Proc:
+        case Ast_Kind_Overloaded_Function:
+        case Ast_Kind_Macro: return;
+        default: break;
+    }
+
+    bh_buffer name;
+    bh_buffer_init(&name, parser->allocator, 64);
+    bh_arr_each(OnyxToken *, parent, parser->current_symbol_stack) {
+        if (parent == parser->current_symbol_stack && parser->doc_injection_name)
+            bh_buffer_append(&name, parser->doc_injection_name, strlen(parser->doc_injection_name));
+        else
+            bh_buffer_append(&name, (*parent)->text, (*parent)->length);
+        bh_buffer_write_byte(&name, '.');
+    }
+    bh_buffer_append(&name, binding->token->text, binding->token->length);
+    bh_buffer_write_byte(&name, 0);
+    binding->doc_name = (const char *) name.data;
+}
 
 static u64 parse_int_token(OnyxToken *int_token) {
     u64 value = 0;
@@ -3159,10 +3206,8 @@ static AstStructType* parse_struct(OnyxParser* parser) {
             return s_node;
         }
 
-        if (parse_possible_tag(parser)) {
-            consume_token_if_next(parser, ';');
-            continue;
-        }
+        const char *notes = parse_member_notes(parser);
+        while (parse_possible_tag(parser)) consume_token_if_next(parser, ';');
 
         if (parse_possible_directive(parser, "persist")) {
             b32 is_thread_local = parse_possible_directive(parser, "thread_local");
@@ -3183,7 +3228,10 @@ static AstStructType* parse_struct(OnyxParser* parser) {
             consume_token(parser);
 
             AstBinding* binding = parse_top_level_binding(parser, binding_name);
-            if (binding) ENTITY_SUBMIT(binding);
+            if (binding) {
+                document_nested_binding(parser, binding, notes);
+                ENTITY_SUBMIT(binding);
+            }
 
             consume_token_if_next(parser, ';');
             continue;
@@ -3221,8 +3269,12 @@ static AstStructType* parse_struct(OnyxParser* parser) {
             member_type = parse_type(parser);
 
         AstTyped* initial_value = NULL;
-        if (consume_token_if_next(parser, '='))
+        const char *default_text = "";
+        if (consume_token_if_next(parser, '=')) {
+            OnyxToken *start = parser->curr;
             initial_value = parse_expression(parser, 0);
+            default_text = doc_source(parser, start);
+        }
 
         // RECONSIDER: There are seamingly arbitrary limitations put in place here which do two things:
         //   1. Prevent multiple struct members being used in the same declaration.
@@ -3244,6 +3296,8 @@ static AstStructType* parse_struct(OnyxParser* parser) {
             mem.token = *member_name;
             mem.type_node = member_type;
             mem.initial_value = initial_value;
+            mem.notes = notes;
+            mem.default_text = default_text;
             mem.meta_tags = meta_tags;
 
             if (member_is_used) mem.is_used = 1;
@@ -3343,6 +3397,7 @@ static AstUnionType* parse_union(OnyxParser* parser) {
             return u_node;
         }
 
+        const char *notes = parse_member_notes(parser);
         parse_possible_tag(parser);
 
         if (next_tokens_are(parser, 3, Token_Type_Symbol, ':', ':')) {
@@ -3350,7 +3405,10 @@ static AstUnionType* parse_union(OnyxParser* parser) {
             consume_token(parser);
 
             AstBinding* binding = parse_top_level_binding(parser, binding_name);
-            if (binding) ENTITY_SUBMIT(binding);
+            if (binding) {
+                document_nested_binding(parser, binding, notes);
+                ENTITY_SUBMIT(binding);
+            }
 
             consume_token_if_next(parser, ';');
             continue;
@@ -3365,6 +3423,7 @@ static AstUnionType* parse_union(OnyxParser* parser) {
         }
 
         AstUnionVariant variant = { 0 };
+        variant.notes = notes;
         variant.meta_tags = meta_tags;
         variant.token = expect_token(parser, Token_Type_Symbol);
 
@@ -3638,6 +3697,7 @@ static void parse_function_params(OnyxParser* parser, AstFunction* func) {
 
         expect_token(parser, ':');
 
+        OnyxToken *type_start = parser->curr;
         VarArgKind vararg_kind=VA_Kind_Not_VA;
         AstType* type_node=NULL;
         AstTyped* default_value=NULL;
@@ -3675,6 +3735,8 @@ static void parse_function_params(OnyxParser* parser, AstFunction* func) {
             }
         }
 
+        const char *type_text = doc_source(parser, type_start);
+        const char *default_text = "";
         if (vararg_kind == VA_Kind_Not_VA && consume_token_if_next(parser, '=')) {
             OnyxToken* directive_token = parser->curr;
 
@@ -3687,12 +3749,15 @@ static void parse_function_params(OnyxParser* parser, AstFunction* func) {
             } else {
                 default_value = parse_expression(parser, 0);
             }
+            default_text = doc_source(parser, directive_token);
         }
 
         bh_arr_each(AstParam, param, param_buffer) {
             param->vararg_kind      = vararg_kind;
             param->local->type_node = type_node;
             param->default_value    = default_value;
+            param->default_text = default_text;
+            param->type_text = type_text;
 
             if (param->is_baked) {
                 bh_arr(AstPolyParam) pv = *parser->polymorph_context.poly_params;
@@ -3873,7 +3938,9 @@ static AstFunction* parse_function_definition(OnyxParser* parser, OnyxToken* tok
     }
 
     if (consume_token_if_next(parser, Token_Type_Right_Arrow)) {
+        OnyxToken *return_start = parser->curr;
         func_def->return_type = parse_return_type(parser, &func_def->named_return_locals);
+        func_def->return_text = doc_source(parser, return_start);
 
         if (func_def->return_type == NULL) {
             func_def->return_type = (AstType *) &parser->context->basic_types.type_void;
@@ -4250,12 +4317,10 @@ static AstEnumType* parse_enum_declaration(OnyxParser* parser) {
             parser->hit_unexpected_token = 1;
             return enum_node;
         }
-        if (parser->curr->type == Token_Type_Doc_Comment) {
-            consume_token(parser);
-            continue;
-        }
-
+        const char *notes = parse_member_notes(parser);
+        if (consume_token_if_next(parser, '}')) break;
         AstEnumValue* evalue = make_node(AstEnumValue, Ast_Kind_Enum_Value);
+        evalue->notes = notes;
         evalue->token = expect_token(parser, Token_Type_Symbol);
         evalue->type_node = (AstType *) enum_node;
 
@@ -4725,6 +4790,19 @@ default_case:
     binding->token = symbol;
     binding->node = (AstNode *) node;
 
+    switch (node->kind) {
+        case Ast_Kind_Interface:
+        case Ast_Kind_Type_Alias:
+        case Ast_Kind_Type_Raw_Alias:
+        case Ast_Kind_Alias:
+        case Ast_Kind_NumLit:
+        case Ast_Kind_StrLit:
+        case Ast_Kind_Global:
+            binding->doc_source = doc_source(parser, after_second_colon);
+            break;
+        default: break;
+    }
+
     if (after_second_colon) expect_no_stored_tags_pos(parser, after_second_colon->pos);
 
     bh_arr_pop(parser->current_symbol_stack);
@@ -4739,7 +4817,9 @@ static void parse_implicit_injection(OnyxParser* parser) {
         return;
     }
 
+    OnyxToken *name_start = parser->curr;
     AstFieldAccess *injection_expression = (AstFieldAccess *) parse_type(parser);
+    const char *doc_name = doc_source(parser, name_start);
     if (injection_expression == NULL || parser->hit_unexpected_token) {
         parser->hit_unexpected_token = 1;
         return;
@@ -4787,6 +4867,7 @@ static void parse_implicit_injection(OnyxParser* parser) {
 
     AstTyped *target = injection_expression->expr;
     parser->injection_point = target;
+    parser->doc_injection_name = doc_name;
 
     if (next_tokens_are(parser, 2, ':', ':')) {
         consume_token(parser);
@@ -4804,11 +4885,17 @@ static void parse_implicit_injection(OnyxParser* parser) {
     }
 
     parser->injection_point = NULL;
+    parser->doc_injection_name = NULL;
 
     // A failed binding is a parse error. Do not hand the checker an injection
     // with a null binding; that used to segfault in check_process_directive.
     if (inject->binding == NULL || parser->hit_unexpected_token) return;
 
+    if (parser->context->doc_info) {
+        inject->binding->doc_name = doc_name;
+        if (bh_arr_length(parser->scope_flags))
+            inject->binding->flags |= bh_arr_last(parser->scope_flags);
+    }
     ENTITY_SUBMIT(inject);
 }
 
@@ -5165,6 +5252,7 @@ static void parse_top_level_statement(OnyxParser* parser) {
             binding->token = symbol;
             binding->flags |= private_kind;
             binding->node = (AstNode *) memres;
+            binding->doc_source = doc_source(parser, symbol + 1);
 
             goto submit_binding_to_entities;
         }
@@ -5268,6 +5356,8 @@ static void parse_top_level_statement(OnyxParser* parser) {
                 operator->operator = op;
 
               operator_determined:
+                operator->spelling = doc_source(parser, operator->operator_token);
+                flush_doc_tokens(parser, &operator->notes);
                 if (parse_possible_directive(parser, "order")) {
                     AstNumLit* pre = parse_int_literal(parser);
                     if (parser->hit_unexpected_token) return;
@@ -5390,6 +5480,7 @@ static void parse_top_level_statement(OnyxParser* parser) {
                 binding->token = symbol;
                 binding->flags |= private_kind;
                 binding->node = (AstNode *) memres;
+                binding->doc_source = doc_source(parser, symbol + 1);
 
                 goto submit_binding_to_entities;
             }

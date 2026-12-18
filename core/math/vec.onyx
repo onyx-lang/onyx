@@ -37,8 +37,11 @@ replace :: (v: $V, values: [$N]$T) -> V {
     return result;
 }
 
+/// Adds corresponding components and returns a vector of the original type.
 add :: (a: $V, b: V) -> V do return with_components(a, components(a) + components(b));
+/// Subtracts each component of b from the corresponding component of a.
 sub :: (a: $V, b: V) -> V do return with_components(a, components(a) - components(b));
+/// Multiplies each component by the same scalar.
 scale :: (v: $V, factor: typeof v.x) -> V do return with_components(v, components(v) * factor);
 
 #local
@@ -48,7 +51,9 @@ inner :: (a, b: [$N]$T/type_is_number) -> T {
     return sum;
 }
 
+/// Sums pairwise component products in the component type.
 dot :: (a: $V, b: V) => inner(components(a), components(b));
+/// Returns the dot product of v with itself. Useful for comparing lengths without a square root.
 length_squared :: (v: $V) => dot(v, v);
 
 #local
@@ -85,6 +90,7 @@ norm :: (a: [$N]$T/type_is_number) => {
     }
 }
 
+/// Returns the Euclidean norm of the components.
 length :: (v: $V) => norm(components(v));
 #local
 separation :: (a, b: [$N]$T/type_is_number) => {
@@ -106,6 +112,7 @@ separation :: (a, b: [$N]$T/type_is_number) => {
     }
 }
 
+/// Computes the Euclidean distance between the endpoints.
 distance :: (a: $V, b: V) => separation(components(a), components(b));
 
 /// Normalize a floating-point vector. Zero vectors are returned unchanged.
@@ -122,6 +129,7 @@ reflect :: (v: $V, normal: V) -> V {
     return sub(v, scale(normal, 2 * dot(v, normal)));
 }
 
+/// Interpolates corresponding components from a at zero to b at one.
 lerp :: (t: $R, a: $V, b: V) -> V {
     x, y := components(a), components(b);
     for &value, i in x do *value = math.lerp(t, *value, y[i]);

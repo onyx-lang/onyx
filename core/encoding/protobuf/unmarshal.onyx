@@ -5,17 +5,24 @@ use core {Result, tprintf}
 use core.memory
 use core.misc
 
+/// Failure while reading or interpreting a wire field.
 Unmarshal_Error :: union {
+    /// Explanation of the decoding failure.
     Err: str
+    /// No more bytes were available.
     EOF: void
+    /// Input ended before the current value was complete.
     Unexpected_EOF: void
+    /// Destination type without a decoder.
     Unknown_Type: type_expr
+    /// Details of a field the decoder could not map.
     Unknown_Field: struct {
         name: str
         field: i32
     }
 }
 
+/// Decodes wire bytes into a typed message, allocating variable-length fields with the supplied allocator.
 unmarshal :: (input: [] u8, $type: type_expr, allocator := context.allocator) -> Result(type, Unmarshal_Error) {
     val: type
 
@@ -257,6 +264,7 @@ store_value :: (out: rawptr, desc: &Proto_Field_Descriptor, value: _Field_Value,
 
 use core.array { Untyped_Array }
 
+/// Appends one uninitialized slot using the runtime element size. Growth can relocate the array.
 Array.untyped_alloc_one :: (arr: &Untyped_Array, type: type_expr) -> rawptr {
     element_size := type->info().size
 

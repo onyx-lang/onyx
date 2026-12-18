@@ -1,3 +1,6 @@
+/// Mark test procedures with the test tag and run them with `onyx test`. Use the supplied
+/// test context to record failures while allowing the runner to report the rest of the
+/// suite.
 package core.test
 #allow_stale_code
 
@@ -20,15 +23,18 @@ use core {printf}
 ///     (t: &core.test.T) {
 ///     }
 test :: struct {
+    /// Optional name displayed in test reports.
     name: str;
 }
 
 
 /// Testing context
 T :: struct {
+    /// Information about the test currently running.
     current_test_case: &Test_Case;
 }
 
+/// Records a failed check with its name and call site when cond is false.
 T.assert :: (t: &T, cond: bool, name := "", site := #callsite) {
     t.current_test_case.assertions << .{
         name, cond, site

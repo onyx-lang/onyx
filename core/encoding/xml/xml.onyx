@@ -1,78 +1,137 @@
+/// Parse XML into a document tree, inspect attributes and children, or unmarshal elements
+/// into records. Use qualified names when elements belong to different namespaces.
+///
+/// Read an attribute by path and supply a default when another attribute is absent.
+///
+/// ```onyx
+/// use core {*}
+/// use core.encoding.xml
+///
+/// main :: () {
+///     use doc := xml.parse("<shop><item id=\"A7\"/></shop>")->unwrap();
+///     id := doc->query_attr("/shop/item/@id")->unwrap();
+///     currency := doc->query_attr("/shop/item/@currency") ?? "USD";
+///     assert(id == "A7" && currency == "USD", "item details");
+/// }
+/// ```
 package core.encoding.xml
 #allow_stale_code
 
 use core { string }
 
+/// Predefined URI associated with the xml prefix.
 XML_NS   :: "http://www.w3.org/XML/1998/namespace"
+/// Namespace URI for namespace declaration attributes.
 XMLNS_NS :: "http://www.w3.org/2000/xmlns/"
 
+/// Owns the element table and pooled strings. Keep it alive while accessing element indices or borrowed text.
 Document :: struct {
+    /// Table addressed by element indices.
     elements: [..] Element
+    /// Pool backing document text.
     strings: string.StringPool
+    /// Type declaration associated with this document.
     doctype: Doctype
 }
 
+/// Document type declaration captured during parsing.
 Doctype :: struct {
+    /// Declared root element name.
     name: str
+    /// External public identifier when specified.
     public_id: str
+    /// External system identifier when specified.
     system_id: str
+    /// Text of the internal declaration subset.
     internal_subset: str
 }
 
+/// One entry in the document's element table with namespace information and ordered content.
 Element :: struct {
+    /// Position of an element in its owning document.
     Index :: u32
 
+    /// Qualified tag name.
     name: str
+    /// Name excluding the prefix.
     local: str
+    /// Prefix written before the local name.
     prefix: str
+    /// Resolved namespace URI.
     space: str
+    /// Index of the enclosing element.
     parent: Element.Index
+    /// Name-value pairs on the opening tag.
     attributes: [..] Attribute
+    /// Text and element children in source order.
     children: [..] Child
 }
 
+/// A decoded name and value attached to an element.
 Attribute :: struct {
+    /// Name including any namespace prefix.
     key: str
+    /// Name excluding the prefix.
     local: str
+    /// Prefix used in the source document.
     prefix: str
+    /// Resolved namespace URI.
     space: str
+    /// Decoded attribute text.
     value: str
 }
 
+/// A child item in document order. Text and nested elements can be interleaved.
 Child :: union {
+    /// Character data belonging to the parent.
     Text: str
+    /// Index of a nested element in the document table.
     Element: Element.Index
 }
 
 /// Child element name. `space` is a namespace URI; empty matches any.
 Name :: struct {
+    /// Element name used in XML.
     name: str
+    /// Namespace URI used to match the element.
     space := ""
 }
 
 /// Attribute on the current element.
 Attr :: struct {
+    /// Attribute name to bind to this record member.
     name: str
 }
 
 /// Character data of the current element.
 Text :: #distinct void
 
+/// Member tag excluding a field from XML mapping.
 Ignore :: #distinct void
 
+/// Describes a parsing, encoding or type conversion failure.
 Error :: struct {
+    /// Classifies a parsing or conversion failure.
     Kind :: enum {
+        /// No error was reported.
         None
+        /// The source document is malformed.
         Parse
+        /// The input value cannot populate the requested type.
         Type_Mismatch
+        /// No decoder is available for the requested type.
         Unsupported_Type
     }
 
+    /// Category of failure.
     kind := Kind.None
+    /// Explanation of the failure.
     msg := ""
+    /// Location of the failing member in the value tree.
     path := ""
 }
 
+/// Releases element storage and pooled text, invalidating all borrowed views.
 Document.destroy :: (doc: &Document) {
     delete(&doc.strings)
 
@@ -90,6 +149,7 @@ builtin.delete :: Document.destroy
 #overload
 __dispose_used_local :: Document.destroy
 
+/// Splits a qualified name into its namespace prefix and local part.
 split_qname :: (name: str) -> (prefix: str, local: str) {
     for i in name.count {
         if name[i] == ':' {
@@ -99,6 +159,7 @@ split_qname :: (name: str) -> (prefix: str, local: str) {
     return "", name
 }
 
+/// Tests an element name and optional namespace.
 element_matches :: (el: &Element, name: str, space := "") -> bool {
     if name.count == 0 do return true
     if space.count > 0 {
@@ -107,6 +168,7 @@ element_matches :: (el: &Element, name: str, space := "") -> bool {
     return el.name == name || el.local == name
 }
 
+/// Tests an attribute against a requested name.
 attr_matches :: (a: &Attribute, name: str) -> bool {
     return a.key == name || a.local == name
 }

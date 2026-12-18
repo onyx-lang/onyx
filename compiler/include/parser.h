@@ -42,6 +42,7 @@ typedef struct OnyxParser {
     // NULL, then top-level binding nodes are converted into injects
     // onto this node.
     AstTyped *injection_point;
+    const char *doc_injection_name;
 
     // Used to set default precedence of #overload options.
     // This way, the precedence order of multiple #overload

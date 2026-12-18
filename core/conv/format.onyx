@@ -72,6 +72,7 @@ register_custom_parser :: (parser: (&$T, str, Allocator) -> bool) {
 ///     @conv.Custom_Format.{ format_structure }
 ///     TheStructure :: struct { ... }
 Custom_Format :: struct {
+    /// Callback that writes the annotated value into the active output.
     format: (&Format_Output, &Format, rawptr) -> void;
 }
 
@@ -82,6 +83,7 @@ Custom_Format :: struct {
 ///     @conv.Custom_Format_Proc.{ TheStructure }
 ///     format_structure :: (output: &conv.Format_Output, format: &conv.Format, data: &TheStructure) { ... }
 Custom_Format_Proc :: struct {
+    /// Type handled by the tagged formatting procedure.
     type: type_expr;
 }
 
@@ -91,6 +93,7 @@ Custom_Format_Proc :: struct {
 ///     @conv.Custom_Parse.{ parse_structure }
 ///     TheStructure :: struct { ... }
 Custom_Parse :: struct {
+    /// Callback that parses text into the annotated type.
     parse: (rawptr, str, Allocator) -> bool;
 }
 
@@ -101,6 +104,7 @@ Custom_Parse :: struct {
 ///     @conv.Custom_Parse_Proc.{ TheStructure }
 ///     parse_structure :: (data: &TheStructure, input: str, allocator: Allocator) -> bool { ... }
 Custom_Parse_Proc :: struct {
+    /// Destination type handled by the tagged parser.
     type: type_expr;
 }
 
@@ -109,15 +113,20 @@ Custom_Parse_Proc :: struct {
 /// When the internal buffer is filled, `flush` is called to empty the
 /// buffer to the final destination.
 Format_Output :: struct {
+    /// Start of writable storage.
     data: [&] u8;
+    /// Number of bytes awaiting a flush.
     count: u32;
+    /// Number of bytes the buffer can hold.
     capacity: u32;
 
     // When the data buffer fills, this procedure
     // is called with the data, allowing for the
     // buffer to be cleared and more to be written.
+    /// Callback used when the buffer fills. With no callback, further output stops.
     flush: Format_Flush_Callback;
 
+    /// Appends a byte or string, invoking the flush callback whenever storage fills.
     write :: #match {
         (use output: &Format_Output, c: u8) {
             if count >= capacity {
@@ -145,25 +154,39 @@ Format_Output :: struct {
     }
 }
 
+/// Sends a full output buffer to its destination and reports whether writing can continue.
 Format_Flush_Callback :: struct {
+    /// Caller-defined callback state.
     data: rawptr = null;
+    /// Consumes the buffered bytes and returns true to allow reuse of the buffer.
     func: (rawptr, str) -> bool = null_proc;
 }
 
 
 /// Formatting options passed to a custom formatter.
 Format :: struct {
+    /// Break compound values across indented lines.
     pretty_printing      := false;        // p
+    /// Surround string data with quotes.
     quote_strings        := false;        // "
+    /// Use single quotes when quoting text.
     single_quote_strings := false;        // '
+    /// Display the pointed-to value when formatting pointers.
     dereference          := false;        // *
+    /// Consult registered formatters before generic formatting.
     custom_format        := true;         // ! to disable
+    /// Apply numeric formatting rules to numeric values.
     interpret_numbers    := true;         // d to disable
+    /// Format the underlying value carried by an any.
     unpack_any           := false;        // a
+    /// Requested number of fractional digits.
     digits_after_decimal := cast(u32) 4;  // .2
 
+    /// Current nesting indentation.
     indentation   := cast(u32) 0;
+    /// Radix used to display integers.
     base          := cast(u64) 10;        // b16
+    /// Minimum formatted width before padding.
     minimum_width := cast(u32) 0;         // w12
 }
 
@@ -175,6 +198,7 @@ flush_to_dyn_str :: (dynstr: &dyn_str, to_write: str) => {
 
 
 
+/// Formats a message and forwards it to the context logger at the requested level.
 builtin.logf :: (level: builtin.Log_Level, format: str, va: ..any) {
     use core {conv}
 

@@ -1,15 +1,27 @@
+/// Use `core.encoding.utf8` when offsets must count Unicode scalar values.
+/// String lengths in Onyx count bytes. A visible character can span several runes.
+///
+/// ```onyx
+/// use core.encoding.utf8
+/// main :: () {
+///     assert(utf8.rune_count("café") == 4, "Expected four code points");
+/// }
+/// ```
 package core.encoding.utf8
 #allow_stale_code
 
 use core.iter
 
+/// Signed integer used to hold one Unicode code point.
 rune :: i32
 
+/// Maximum number of bytes needed to encode one scalar value.
 Max_Chars :: 4
 
 /// U+FFFD. `decode_rune` returns this for invalid or incomplete input.
 Rune_Error :: 0xFFFD
 
+/// Largest Unicode code point.
 Max_Rune :: 0x10FFFF
 
 #local
@@ -18,12 +30,14 @@ Surrogate_Min :: 0xD800
 #local
 Surrogate_Max :: 0xDFFF
 
+/// Appends the UTF-8 encoding to a dynamic string and returns a view of the result.
 append_rune :: (s: &dyn_str, r: rune) -> str {
     buffer: [Max_Chars] u8;
     dyn_str.append(s, encode_rune(buffer, r));
     return *s;
 }
 
+/// Skips up to n code points. The pointer overload updates the input view in place.
 advance_rune :: #match #local {}
 
 #overload
@@ -43,6 +57,7 @@ advance_rune :: (s: &str, n := 1) {
     *s = advance_rune(*s, n);
 }
 
+/// Borrows the original bytes of the first decoded rune, or an empty slice at end of input.
 next_rune :: (s: str) -> str {
     if s.count == 0 do return "";
     _, n := decode_rune(s);
@@ -53,10 +68,13 @@ next_rune :: (s: str) -> str {
 /// First rune and the unconsumed suffix. `.None` if `s` is empty.
 /// Invalid UTF-8 yields `Rune_Error` and skips one byte.
 Next :: struct {
+    /// Decoded scalar or the replacement character.
     rune: rune;
+    /// Input following the decoded bytes.
     rest: str;
 }
 
+/// Returns the first rune and remaining byte slice, or None for empty input.
 next :: (s: str) -> ? Next {
     if s.count == 0 do return .None;
     r, n := decode_rune(s);
@@ -98,6 +116,7 @@ decode_rune :: (s: str) -> (rune, i32) {
     return r, len;
 }
 
+/// Decodes from the end of the input and returns the rune and byte width.
 decode_last_rune :: (s: str) -> (rune, i32) {
     end := s.count;
     if end == 0 do return Rune_Error, 0;
@@ -123,6 +142,7 @@ decode_last_rune :: (s: str) -> (rune, i32) {
     return r, size;
 }
 
+/// Writes the encoding into caller storage and returns the written prefix. Supply at least four bytes.
 encode_rune :: (buffer: [] u8, r: rune) -> str {
     if !valid_rune(r) {
         r = Rune_Error;
@@ -168,6 +188,7 @@ full_rune :: (p: str) -> bool {
     return false;
 }
 
+/// Counts decoded runes rather than bytes. Invalid sequences consume one byte at a time.
 rune_count :: (s: str) -> i32 {
     w := s;
     count := 0;
@@ -181,6 +202,7 @@ rune_count :: (s: str) -> i32 {
     return count;
 }
 
+/// Returns the number of bytes needed to encode a rune.
 rune_length :: (r: rune) -> i32 {
     if !valid_rune(r) do return -1;
     if r <= 0x7F     do return 1;
@@ -189,6 +211,7 @@ rune_length :: (r: rune) -> i32 {
     return 4;
 }
 
+/// Determines the expected width from the leading byte without checking continuation bytes.
 rune_length_from_first_byte :: (b: u8) -> i32 {
     if (b & 0x80) == 0x00 do return 1;
     if (b & 0xE0) == 0xC0 do return 2;
@@ -203,6 +226,7 @@ rune_is_start :: (b: u8) -> bool {
     return (b & 0xC0) != 0x80;
 }
 
+/// Checks whether the entire input consists of valid UTF-8 sequences.
 valid :: (s: str) -> bool {
     i := 0;
     while i < s.count {
@@ -219,6 +243,7 @@ valid :: (s: str) -> bool {
     return true;
 }
 
+/// Accepts Unicode scalar values, excluding surrogate code points.
 valid_rune :: (r: rune) -> bool {
     if r < 0 do return false;
     if r > Max_Rune do return false;
@@ -227,11 +252,15 @@ valid_rune :: (r: rune) -> bool {
 }
 
 
+/// A decoded rune together with the corresponding input bytes.
 RuneIterValue :: struct {
+    /// Decoded Unicode scalar.
     rune: i32;
+    /// Borrowed encoding in the original string.
     bytes: [] u8;
 }
 
+/// Iterates over rune values and their original byte slices.
 runes :: (s: str) -> Iterator(RuneIterValue) {
     return iter.generator(
         &.{ s = s },
@@ -248,6 +277,7 @@ runes :: (s: str) -> Iterator(RuneIterValue) {
 }
 
 
+/// Borrows the byte range between two rune indices, with an exclusive upper bound.
 slice :: (s: str, low, high: i32) -> str {
     advanced := advance_rune(s, low);
     tmp := advanced;

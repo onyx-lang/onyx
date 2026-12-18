@@ -1,3 +1,6 @@
+/// Use C-compatible types and functions when integrating code that expects a C library
+/// interface. Pay attention to NUL termination, byte counts and the allocator responsible
+/// for each pointer.
 package core.libc
 
 // Don't compile everything in here if the module is never referenced
@@ -94,15 +97,25 @@ ldexp :: (a: f64, b: i32) -> f64 {
 
 // Errno numbers from the wasm32-wasi-musl libc that typical freestanding
 // Clang objects are built against. They are not the Linux values.
+/// Invalid argument.
 EINVAL  :: 28
+/// Insufficient memory for the request.
 ENOMEM  :: 48
+/// Result outside the supported range.
 ERANGE  :: 68
+/// Missing file or directory.
 ENOENT  :: 44
+/// Invalid file descriptor.
 EBADF   :: 8
+/// Input or output failure.
 EIO     :: 29
+/// Process file descriptor limit reached.
 EMFILE  :: 33
+/// Path component that must be a directory has another type.
 ENOTDIR :: 54
+/// Permission denied.
 EACCES  :: 2
+/// File already exists.
 EEXIST  :: 20
 
 /// C `errno`. One reservation shared by every `#provide` that binds it.
@@ -1135,17 +1148,24 @@ abort :: () {
     core.intrinsics.wasm.unreachable()
 }
 
+/// Shared object identity used by C runtime initialization.
 __dso_handle: rawptr
 #init () { __dso_handle = &__dso_handle }
 
+/// One deferred termination callback and its argument.
 AtExit :: struct {
+    /// Function invoked during termination.
     func: i32
+    /// Opaque pointer supplied to the callback.
     arg: rawptr
 }
 
+/// Fixed storage for termination callbacks.
 atexit_fns: [64] AtExit
+/// Number of registered termination callbacks.
 atexit_count: i32
 
+/// Registers a termination callback with its associated argument.
 __cxa_atexit :: (func: i32, arg: rawptr, dso: rawptr) -> i32 {
     if dso == cast(rawptr) 1 {}
     if atexit_count >= 64 do return -1
@@ -1161,8 +1181,15 @@ atexit :: (func: i32) -> i32 {
     return __cxa_atexit(func, null, __dso_handle)
 }
 
-i128 :: struct {lo, hi: i64}
+/// Representation of a 128-bit integer as two machine-independent 64-bit halves.
+i128 :: struct {
+    /// Least significant 64 bits.
+    lo: i64;
+    /// Most significant 64 bits.
+    hi: i64;
+}
 
+/// Compiler runtime helper shifting a two-word integer left into result storage.
 __ashlti3 :: (ret: &i128, lo: i64, hi: i64, sh: i32) {
     a := cast(u64) lo
     b := cast(u64) hi
@@ -1186,6 +1213,7 @@ __ashlti3 :: (ret: &i128, lo: i64, hi: i64, sh: i32) {
     ret.hi = (b << n) | (a >> (cast(u64) 64 - n))
 }
 
+/// Multiplies integer words while retaining the high and low halves.
 __i128_mul_wide :: (x: u64, y: u64) -> i128 {
     x0 := x & 0xffffffff
     x1 := x >> 32
@@ -1202,6 +1230,7 @@ __i128_mul_wide :: (x: u64, y: u64) -> i128 {
     }
 }
 
+/// Computes the low 128 bits of the product in caller-provided storage.
 __multi3 :: (ret: &i128, a_lo: i64, a_hi: i64, b_lo: i64, b_hi: i64) {
     alo := cast(u64) a_lo
     ahi := cast(u64) a_hi
@@ -1234,15 +1263,21 @@ __multi3 :: (ret: &i128, a_lo: i64, a_hi: i64, b_lo: i64, b_hi: i64) {
 }
 
 // wasm32-wasi `struct timespec`. `pad` keeps the following `stat` field aligned.
+/// Seconds and fractional nanoseconds, with padding for the guest ABI.
 Timespec :: struct {
+    /// Whole seconds.
     sec: i64
+    /// Nanosecond portion of the current second.
     nsec: i32
+    /// Alignment padding.
     pad: i32
 }
 
 /// wasm32-wasi `struct timeval`.
 Timeval :: struct {
+    /// Whole seconds.
     sec: i64
+    /// Microseconds within the second.
     usec: i64
 }
 
@@ -1286,20 +1321,33 @@ time :: (out: rawptr) -> i64 {
 
 /// wasm32-wasi `struct tm` (`__struct_tm.h`). The first nine fields match `time.Timestamp`.
 Tm :: struct {
+    /// Seconds within the minute.
     sec: i32
+    /// Minutes within the hour.
     min: i32
+    /// Hour on the 24-hour clock.
     hour: i32
+    /// Day of month starting at one.
     mday: i32
+    /// Month starting at zero.
     mon: i32
+    /// Years since 1900.
     year: i32
+    /// Day of week starting with Sunday at zero.
     wday: i32
+    /// Zero-based day of year.
     yday: i32
+    /// Daylight saving indicator.
     isdst: i32
+    /// Offset from UTC in seconds.
     gmtoff: i32
+    /// Pointer to a time-zone name when available.
     zone: rawptr
+    /// Fractional second in nanoseconds.
     nsec: i32
 }
 
+/// Reusable storage for calendar conversions. Copy returned fields before the next conversion.
 tm_slot: Tm
 
 #local
@@ -1337,31 +1385,55 @@ localtime :: (timer: rawptr) -> rawptr {
 
 #if runtime.platform.Supports_Files {
     // wasm32-wasi-musl `struct stat`. `st_mode` is at byte 24.
+    /// File metadata in the wasm32 WASI C layout.
     Stat :: struct {
+        /// Device containing the file.
         dev: u64
+        /// File identifier.
         ino: u64
+        /// Hard link count.
         nlink: u64
+        /// Kind and permission bits.
         mode: u32
+        /// Owning user identifier.
         uid: u32
+        /// Owning group identifier.
         gid: u32
+        /// Alignment before the device field.
         pad0: u32
+        /// Device identifier for special files.
         rdev: u64
+        /// Length in bytes.
         size: i64
+        /// Preferred block size.
         blksize: i32
+        /// Alignment before the block count.
         pad1: i32
+        /// Allocated block count.
         blocks: i64
+        /// Last access time.
         atim: Timespec
+        /// Last data modification time.
         mtim: Timespec
+        /// Last status change time.
         ctim: Timespec
+        /// Reserved by the C ABI.
         reserved0: i64
+        /// Reserved by the C ABI.
         reserved1: i64
+        /// Reserved by the C ABI.
         reserved2: i64
     }
 
+    /// Write at the end of the file.
     O_APPEND :: 0x0001
+    /// Create a missing file.
     O_CREAT  :: 0x1000
+    /// Fail exclusive creation when the file exists.
     O_EXCL   :: 0x4000
+    /// Open for reading only.
     O_RDONLY :: 0x04000000
+    /// Open for writing only.
     O_WRONLY :: 0x10000000
 
     #local
@@ -1568,9 +1640,13 @@ localtime :: (timer: rawptr) -> rawptr {
 
     #if runtime.platform.Supports_Directories {
         // `d_name` is at byte 9: ino (8) then d_type (1).
+        /// Packed directory record compatible with the guest C ABI.
         Dirent :: struct #pack {
+            /// File identifier when available.
             ino: u64
+            /// C directory entry type code.
             typ: u8
+            /// Inline NUL-terminated filename storage.
             name: [256] u8
         }
 

@@ -17,6 +17,7 @@ proto_types_preloaded :: #init () {
     registered_proto_types->init()
 }
 
+/// Looks up the field layout for the requested message type.
 lookup_protobuf_descriptor :: (type: type_expr) -> &Proto_Message_Descriptor {
     if slot := registered_proto_types->get_ptr(type); slot {
         return *slot
@@ -105,6 +106,7 @@ lookup_protobuf_descriptor :: (type: type_expr) -> &Proto_Message_Descriptor {
     return desc
 }
 
+/// Copies field metadata from runtime tags into a descriptor.
 apply_field_tag :: (tags: [] any, dest: &Proto_Field_Descriptor) {
     field := tags
         |> .find_opt([x](x.type == Field))

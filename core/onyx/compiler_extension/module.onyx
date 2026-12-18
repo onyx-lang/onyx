@@ -1,3 +1,97 @@
+/// Write a compiler extension to turn custom syntax into Onyx source or to run
+/// a callback at a particular stage of compilation. The compiler starts the
+/// extension as a separate program and exchanges messages over standard I/O.
+///
+/// ## Expand a size in KiB
+///
+/// Create two files in the same directory. The extension in `units.onyx` will
+/// translate `units.kib!{blocks + 1}` into `((blocks + 1) * 1024)`. The compiler
+/// checks the generated expression in the caller's scope, so only the caller
+/// needs to know what `blocks` means.
+///
+/// ### 1. Register the macro in `units.onyx`
+///
+/// Load the extension module explicitly. Register the handler before calling
+/// [[ExtensionContext.start]], which runs the message loop until the compiler
+/// disconnects. The empty callback leaves all macro handling to the registered
+/// handler.
+///
+/// ```onyx,compile
+/// #load "core:onyx/compiler_extension/module"
+///
+/// use core {*}
+/// use onyx.compiler_extension {*}
+///
+/// expand_kib :: (ext: &ExtensionContext, call: ExpansionInfo) -> Result(str, ExpansionFailureReason) {
+///     if call.location != .Expression do return .{ Err = .NotSupported };
+///
+///     expr := str.strip_whitespace(call.body);
+///     if !expr {
+///         ext->send(.{ ErrorReport = .{
+///             position = call.position,
+///             msg = "Expected a size in KiB, for example units.kib!{4}"
+///         } });
+///         return .{ Err = .BadSyntax };
+///     }
+///
+///     return .{ Ok = tprintf("(({}) * 1024)", expr) };
+/// }
+///
+/// main :: () {
+///     ext := ExtensionContext.make("Units");
+///     ext->handle_macro("kib", expand_kib);
+///     ext->start((_, _) => {});
+/// }
+/// ```
+///
+/// [[ExpansionInfo]] supplies the text inside the braces and the context in
+/// which the result must parse. This macro only produces expressions. Wrapping
+/// the input in parentheses makes the addition happen before multiplication.
+/// Return the generated source in `.Ok` and the context sends it to the compiler.
+///
+/// Keep standard output free for protocol messages. Use `eprintf` for debugging
+/// and `ErrorReport` for diagnostics that should point to the caller.
+///
+/// ### 2. Use the macro in `main.onyx`
+///
+/// The path in `#compiler_extension` is relative to this file. The name inside
+/// `{ kib }` must match the string passed to [[ExtensionContext.handle_macro]].
+/// The binding `units` gives the caller a namespace for the macro.
+///
+/// ```onyx,fragment
+/// units :: #compiler_extension "./units.onyx" { kib }
+///
+/// use core {*}
+///
+/// main :: () {
+///     blocks := 3;
+///     bytes := units.kib!{blocks + 1};
+///     assert(bytes == 4096, "size in bytes");
+///     println(bytes);
+/// }
+/// ```
+///
+/// ### 3. Run the caller
+///
+/// ```sh
+/// onyx run main.onyx
+/// ```
+///
+/// The compiler launches `units.onyx` automatically. The program prints `4096`.
+/// Try replacing the invocation with `units.kib!{}` and run again. The handler
+/// reports the missing size at the invocation and returns `.BadSyntax` to stop
+/// the expansion.
+///
+/// ## Listen for compilation events
+///
+/// For work that runs independently of a macro invocation, register a hook with
+/// [[ExtensionContext.handle_hook]] before starting the loop. A caller can load
+/// a hook-only extension with `_ :: #compiler_extension "./audit.onyx" {}`.
+///
+/// For example, call [[ExtensionContext.enable_compilation_events]] to populate
+/// `ext.compilation_info`, then inspect it in an `.All_Code_Checked` handler.
+/// If the handler injects more code, the compiler can call it again after checking
+/// that code. Track what you have already emitted to avoid duplicate declarations.
 package onyx.compiler_extension
 #allow_stale_code
 
@@ -97,7 +191,9 @@ use onyx.toolchain { CompilationInfo }
 
 // Types
 
+/// Discriminator for requests sent to the extension.
 IncomingMessage :: union {
+    /// Negotiate protocol options and registrations.
     Init as 0: struct {
         compiler_version_major: u32
         compiler_version_minor: u32
@@ -106,22 +202,28 @@ IncomingMessage :: union {
         max_protocol_version_supported: u32
     }
 
+    /// End the extension's dispatch loop.
     Terminate as 1: struct {
     }
 
+    /// Expand one procedural macro invocation.
     ExpandMacro as 2: ExpansionInfo
 
+    /// Invoke a registered compiler hook.
     Hook as 3: struct {
         id: u32
         info: HookInfo
     }
 
+    /// Deliver a batch of reflection updates.
     CompilationEvents as 4: struct {
         events: [] u8
     }
 }
 
+/// Discriminator for replies sent to the compiler.
 OutgoingMessage :: union {
+    /// Advertise extension capabilities and registered handlers.
     Init as 0: struct {
         protocol_version: u32
         name: str
@@ -129,83 +231,124 @@ OutgoingMessage :: union {
         hooks: [] i32
     }
 
+    /// Report a diagnostic at a source location.
     ErrorReport as 1: struct {
         position: Position
         msg: str
     }
 
+    /// Return generated source for a macro invocation.
     Expansion as 2: struct {
         id: u32
         code: Result(str, ExpansionFailureReason)
     }
 
+    /// Insert source into a compiler scope.
     InjectCode as 3: struct {
         code: str
     }
 
+    /// Signal that hook processing is complete.
     AcknowledgeHook as 4: struct {
         id: u32
     }
 }
 
+/// Invocation details passed to a procedural macro handler.
 ExpansionInfo :: struct {
+    /// Correlates the expansion response with the incoming request.
     id: u32
+    /// Syntactic context in which the generated code must parse.
     location: ExpansionLocation
+    /// Invocation site used to map diagnostics.
     position: Position
+    /// Registered name selected by the caller.
     macro_name: str
+    /// Source bytes supplied to the macro.
     body: str
+    /// Scope in which the compiler resolves the expansion.
     scope_id: u32
 }
 
+/// Determines which grammar applies to the expansion.
 ExpansionLocation :: enum {
+    /// Produce a value inside an expression.
     Expression
+    /// Produce a statement inside a block.
     Statement
+    /// Produce a file-level declaration or directive.
     TopLevelStatement
 }
 
+/// Distinguishes unsupported requests from malformed macro input.
 ExpansionFailureReason :: enum {
+    /// The extension cannot handle the requested expansion.
     NotSupported
+    /// The invocation contains invalid syntax.
     BadSyntax
 }
 
+/// Source span used when reporting extension diagnostics.
 Position :: struct {
+    /// Source path recognized by the compiler.
     filename: str
+    /// Starting line of the span.
     line: u32
+    /// Starting column within the line.
     column: u32
+    /// Extent of the diagnostic span.
     length: u32
 }
 
+/// Selects a point in compilation at which to invoke a handler.
 HookInfo :: union {
+    /// No hook selected.
     None as 0: struct {}
 
+    /// Compilation stopped making progress.
     Stalled as 1: struct {}
 
+    /// New compiler events are available.
     CompilationEvents as 2: struct {}
 
+    /// Semantic checking has finished.
     All_Code_Checked as 4: struct {}
 
+    /// Upper bound for indexing handlers.
     Count as 5: struct {}
 }
 
 
 // Code
 
+/// Holds the extension protocol state. Register handlers before starting the message loop.
 ExtensionContext :: struct {
+    /// Protocol revision used for communication with the compiler.
     protocol_version: u32
+    /// Extension identifier exchanged during initialization.
     name: str
+    /// Registered procedural macro callbacks by name.
     proc_macros: Map(str, #type (&ExtensionContext, ExpansionInfo) -> Result(str, ExpansionFailureReason))
+    /// Callbacks indexed by compiler hook.
     hook_handlers: [cast(i32) HookInfo.tag_enum.Count] (&ExtensionContext, HookInfo) -> void
 
+    /// Storage for processing incoming messages.
     arena: arena.Arena
 
+    /// Reads the compiler's message stream.
     reader: io.Reader
 
+    /// Whether to keep dispatching incoming requests.
     running: bool
+    /// Whether to request incremental compiler events.
     wants_compilation_events: bool
+    /// Events received from the compiler.
     compiler_events: CompilerEvents
+    /// Reflection index built from the event stream.
     compilation_info: CompilationInfo
 }
 
+/// Initializes the context for a named extension.
 ExtensionContext.make :: (name: str) -> (res: ExtensionContext) {
     res.name = name
     res.protocol_version = 3
@@ -218,6 +361,7 @@ ExtensionContext.make :: (name: str) -> (res: ExtensionContext) {
     return
 }
 
+/// Processes messages and dispatches callbacks until termination.
 ExtensionContext.start :: (self: &#Self, callback: (&#Self, msg: IncomingMessage) -> void) {
     self.running = true
 
@@ -305,16 +449,19 @@ ExtensionContext.start :: (self: &#Self, callback: (&#Self, msg: IncomingMessage
     }
 }
 
+/// Writes an extension response to the compiler.
 ExtensionContext.send :: (self: &#Self, msg: OutgoingMessage) {
     use stdout_writer := io.Writer.make(&stdio.stream)
 
     osad.serialize(msg, &stdout_writer)
 }
 
+/// Associates a procedural macro name with its expansion callback.
 ExtensionContext.handle_macro :: (self: &#Self, name: str, func: (&ExtensionContext, ExpansionInfo) -> Result(str, ExpansionFailureReason)) {
     self.proc_macros->put(name, func)
 }
 
+/// Registers a callback for a compilation phase.
 ExtensionContext.handle_hook :: (self: &#Self, hook: HookInfo.tag_enum, func: (&ExtensionContext, HookInfo) -> void) {
     self.hook_handlers[~~hook] = func
     if hook == .All_Code_Checked {
@@ -322,6 +469,7 @@ ExtensionContext.handle_hook :: (self: &#Self, hook: HookInfo.tag_enum, func: (&
     }
 }
 
+/// Requests compiler event delivery during initialization.
 ExtensionContext.enable_compilation_events :: (self: &#Self) {
     if self.protocol_version < 3 do self.protocol_version = 3
     self.wants_compilation_events = true
@@ -329,6 +477,7 @@ ExtensionContext.enable_compilation_events :: (self: &#Self) {
 
 
 
+/// Translates a position relative to a macro body into the caller's source coordinates.
 map_position :: (base_pos: Position, pos: Position) => {
     line := do {
         if pos.line == 1 do return base_pos.line;

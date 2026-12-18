@@ -1,49 +1,89 @@
 package core.math
 
+/// Euler's number, the base of the natural logarithm, in f32 precision.
 E      :: 2.71828182845904523536f
+/// Ratio of a circle's circumference to its diameter, in f32 precision.
 PI     :: 3.14159265f
+/// Radians in one full turn, in f32 precision.
 TAU    :: 6.283185307179586f
+/// Length of the diagonal of a unit square, in f32 precision.
 SQRT_2 :: 1.414213562f
+/// Radians in a quarter turn, in f32 precision.
 HALF_PI    :: 1.5707963267948966f
+/// Radians in an eighth of a turn, in f32 precision.
 QUARTER_PI :: 0.7853981633974483f
+/// Natural logarithm of two, in f32 precision.
 LN_2       :: 0.6931471805599453f
+/// Natural logarithm of ten, in f32 precision.
 LN_10      :: 2.302585092994046f
 
 // Exact binary ratios avoid accumulating decimal literal conversion error.
+/// Euler's number, the base of the natural logarithm, in f64 precision.
 E64          :: 6121026514868073.0 / 2251799813685248.0
+/// Ratio of a circle's circumference to its diameter, in f64 precision.
 PI64         :: 884279719003555.0 / 281474976710656.0
+/// Radians in one full turn, in f64 precision.
 TAU64        :: 884279719003555.0 / 140737488355328.0
+/// Radians in a quarter turn, in f64 precision.
 HALF_PI64    :: 884279719003555.0 / 562949953421312.0
+/// Radians in an eighth of a turn, in f64 precision.
 QUARTER_PI64 :: 884279719003555.0 / 1125899906842624.0
+/// Length of the diagonal of a unit square, in f64 precision.
 SQRT_2_64    :: 6369051672525773.0 / 4503599627370496.0
+/// Natural logarithm of two, in f64 precision.
 LN_2_64      :: 6243314768165359.0 / 9007199254740992.0
+/// Natural logarithm of ten, in f64 precision.
 LN_10_64     :: 2592480341699211.0 / 1125899906842624.0
 
+/// Gap between one and the next larger representable number for `f32`.
 f32.EPSILON       :: 1.1920928955078125e-7f
+/// Smallest positive normal number for `f32`.
 f32.MIN_NORMAL    :: 1.1754943508222875e-38f
+/// Smallest positive subnormal number for `f32`.
 f32.MIN_SUBNORMAL :: 1.401298464324817e-45f
+/// Largest finite value for `f32`.
 f32.MAX           :: 3.4028234663852886e38f
 #local TWO_64  :: 4294967296.0 * 4294967296.0
 #local TWO_256 :: TWO_64 * TWO_64 * TWO_64 * TWO_64
 #local TWO_512 :: TWO_256 * TWO_256
+/// Gap between one and the next larger representable number for `f64`.
 f64.EPSILON       :: 1.0 / 4503599627370496.0
+/// Smallest positive normal number for `f64`.
 f64.MIN_NORMAL    :: 4.0 / TWO_512 / TWO_512
+/// Smallest positive subnormal number for `f64`.
 f64.MIN_SUBNORMAL :: f64.MIN_NORMAL * f64.EPSILON
+/// Largest finite value for `f64`.
 f64.MAX           :: (1.0 - f64.EPSILON * 0.5) * TWO_512 * TWO_512
 
+/// Largest finite value for `i8`.
 i8.MAX  :: 127
+/// Smallest representable integer for `i8`.
 i8.MIN  :: -128
+/// Largest finite value for `u8`.
 u8.MAX  :: 255
+/// Smallest representable integer for `u8`.
 u8.MIN  :: 0
+/// Largest finite value for `i16`.
 i16.MAX :: 32767
+/// Smallest representable integer for `i16`.
 i16.MIN :: -32768
+/// Largest finite value for `u16`.
 u16.MAX :: 65535
+/// Smallest representable integer for `u16`.
 u16.MIN :: 0
+/// Largest finite value for `i32`.
 i32.MAX :: 2147483647
+/// Smallest representable integer for `i32`.
 i32.MIN :: -2147483648
+/// Largest finite value for `u32`.
 u32.MAX :: (cast(u32) 0 - 1)
+/// Smallest representable integer for `u32`.
 u32.MIN :: 0
+/// Largest finite value for `i64`.
 i64.MAX :: 9223372036854775807
+/// Smallest representable integer for `i64`.
 i64.MIN :: (cast(i64) 1 << 63)
+/// Largest finite value for `u64`.
 u64.MAX :: (cast(u64) 0 - 1)
+/// Smallest representable integer for `u64`.
 u64.MIN :: 0

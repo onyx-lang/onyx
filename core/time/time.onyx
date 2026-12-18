@@ -1,3 +1,17 @@
+/// Use [[Instant]] for UTC timestamps and [[Duration]] for elapsed time. Choose a
+/// monotonic clock when measuring intervals. Calendar conversions with fixed offsets do
+/// not apply daylight saving rules.
+///
+/// Convert a duration to whole seconds and retain the original precision.
+///
+/// ```onyx
+/// use core {*}
+/// main :: () {
+///     elapsed := time.Duration.from_ms(1500);
+///     assert(elapsed->as_s() == 1, "whole seconds");
+///     assert(elapsed->as_ms() == 1500, "milliseconds");
+/// }
+/// ```
 package core.time
 
 use core
@@ -9,14 +23,23 @@ use runtime
 ///
 /// *This structure does not represent or store timezone information.*
 Timestamp :: struct #size (sizeof u32 * 12) {
+    /// Second within the minute.
     sec:   i32;
+    /// Minute within the hour.
     min:   i32;
+    /// Hour on a 24-hour clock.
     hour:  i32;
+    /// Day of the month starting at one.
     mday:  i32;
+    /// Month starting at zero for January.
     mon:   i32;
+    /// Years since 1900.
     year:  i32;
+    /// Day of the week starting at zero for Sunday.
     wday:  i32;
+    /// Days since the start of the year.
     yday:  i32;
+    /// Daylight saving indicator retained for compatibility with C calendar fields.
     isdst: i32;
 }
 
@@ -35,10 +58,12 @@ Timestamp.as_date :: (t: Timestamp) -> Date {
 }
 
 Timestamp.to_epoch  :: to_epoch
+/// Parses calendar fields according to a format string.
 Timestamp.parse     :: strptime
 /// UTC civil time. There is no timezone database; this is the same as `gmtime`.
 /// Use `Instant.to_timestamp(offset)` / `Offset_Time` for a fixed offset.
 Timestamp.localtime :: localtime
+/// Breaks an epoch time into UTC calendar fields.
 Timestamp.gmtime    :: gmtime
 
 /// Formats a timestamp into a string.
@@ -75,6 +100,7 @@ Timestamp.now :: () -> Timestamp {
 /// Current UTC time. Same as `Timestamp.now`.
 now :: Timestamp.now
 
+/// Converts UTC calendar fields to seconds since the Unix epoch.
 to_epoch :: tm_to_time
 
 /// Converts UNIX epoch seconds to a timestamp. Always UTC; there is no timezone database.
@@ -108,6 +134,7 @@ gmtime :: (seconds: i64) -> Timestamp {
     return t;
 }
 
+/// Formats calendar fields using percent directives. Choose a caller-provided buffer or writer to control output storage.
 strftime :: #match #local {}
 
 /// Formats a timestamp into a string, using the format specified.
@@ -251,6 +278,7 @@ strftime :: (w: &io.Writer, format_: [] u8, tm: &Timestamp) {
     }
 }
 
+/// Parses calendar fields using the supplied pattern. Returns None or false on failure, depending on the overload.
 strptime :: #match #local {}
 
 /// Parses a string into a `Timestamp`.
@@ -572,6 +600,7 @@ time_to_tm :: (ts: i64, tm: &Timestamp) {
     tm.isdst = 0;
 }
 
+/// Converts a UTC timestamp to signed seconds since the Unix epoch.
 #local
 tm_to_time :: (tm: Timestamp) -> i64 {
     y := cast(i64, tm.year + 1900);

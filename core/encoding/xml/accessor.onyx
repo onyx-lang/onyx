@@ -1,6 +1,7 @@
 package core.encoding.xml
 #allow_stale_code
 
+/// Iterates over direct child element indices, skipping text.
 Document.children :: (doc: &Document, parent: Element.Index) -> Iterator(Element.Index) {
     if doc.elements.count <= parent do return Iterator.empty(Element.Index)
 
@@ -8,6 +9,7 @@ Document.children :: (doc: &Document, parent: Element.Index) -> Iterator(Element
         |> Iterator.flatten(x => x.Element)
 }
 
+/// Returns the first direct child element with the requested name.
 Document.child_with_name :: (doc: &Document, parent: Element.Index, name: str) -> ? Element.Index {
     if doc.elements.count <= parent do return .None
 
@@ -22,6 +24,7 @@ Document.child_with_name :: (doc: &Document, parent: Element.Index, name: str) -
     return .None
 }
 
+/// Finds an attribute by name on the specified element. Missing attributes yield None.
 Document.attr :: (doc: &Document, el: Element.Index, key: str) -> ? str {
     if doc.elements.count <= el do return .None
 
@@ -58,6 +61,7 @@ Document.text :: (doc: &Document, el: Element.Index, allocator := context.alloca
     return out
 }
 
+/// Iterates over direct children matching the supplied element name.
 Document.children_with_name :: (doc: &Document, parent: Element.Index, name: str) -> Iterator(Element.Index) {
     ctx: struct { doc: &Document; name: str } = .{ doc, name }
     return doc->children(parent)
