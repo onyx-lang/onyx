@@ -1604,6 +1604,8 @@ b32 bh_str_starts_with(char* str, char* start) {
 b32 bh_str_ends_with(char* str, char* end) {
     i32 slen = strlen(str);
     i32 elen = strlen(end);
+    if (!elen) return 1;
+    if (elen > slen) return 0;
 
     char* s = str + slen - 1;
     char* e = end + elen - 1;

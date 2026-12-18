@@ -60,6 +60,12 @@ Builder.set_platform :: (use self: &#Self, platform: native.onyx_platform_t) {
     native.onyx_set_option_int(ctx, .PLATFORM, ~~platform)
 }
 
+/// Select a custom runtime.platform file before compiling. The compiler
+/// copies the path now and reports loading errors through get_errors().
+Builder.set_platform_file :: (use self: &#Self, path: str) -> bool {
+    return native.onyx_set_option_bytes(ctx, .PLATFORM_FILE, path) != 0
+}
+
 Builder.supply_package_parameter :: (use self: &#Self, param: [] u8, value: [] u8) {
     native.onyx_supply_package_parameter(ctx, param, value)
 }

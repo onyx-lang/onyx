@@ -35,6 +35,7 @@ onyx_option_t :: enum {
     JIT :: 21
     EMIT_WASM_OBJECT :: 22
     EMIT_WASM_DYLIB :: 23
+    PLATFORM_FILE :: 24
 }
 
 onyx_pump_t :: enum {

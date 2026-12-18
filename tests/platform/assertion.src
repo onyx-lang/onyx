@@ -1,0 +1,4 @@
+package main
+
+fail :: () { assert(false, "platform trace"); }
+main :: () { fail(); }

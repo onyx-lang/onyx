@@ -210,7 +210,7 @@ default_log_level :: (level: Log_Level) {
     default_logger.minimum_level = level;
 }
 
-#if runtime.runtime != .Custom {
+#if runtime.runtime != .Custom || runtime.Has_Platform_File {
     #local default_logger_proc :: (logger: &Default_Logger, level: Log_Level, msg: str, module: str) {
         use core;
 
@@ -293,7 +293,7 @@ cfree   :: (ptr: rawptr)            => raw_free(context.allocator, ptr);
 //
 // This cannot be used in a custom runtime, as the other core
 // packages are not included.
-#if runtime.runtime != .Custom || #defined(runtime.vars.Component_Build) {
+#if runtime.Use_Core_Helpers {
     use core
     use core.memory
 
@@ -524,7 +524,7 @@ __closure_block_allocate :: (size: i32) -> rawptr {
 /// The default overload is `delete`, so `use x := make(...)` frees owned containers.
 __dispose_used_local :: #match -> void {}
 
-#if runtime.runtime != .Custom || #defined(runtime.vars.Component_Build) {
+#if runtime.Use_Core_Helpers {
     #overload #order 10000 __dispose_used_local :: delete
 }
 

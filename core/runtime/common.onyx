@@ -26,15 +26,16 @@ use runtime.platform { __output_string }
 
 #local
 __output_uint :: (n: u64) {
-    buf: [128] u8;
-    i := 127;
-    while n > 0 && i >= 0 {
-        buf[i] = ~~('0' + n % 10);
+    buf: [20] u8;
+    i := 20;
+    while true {
         i -= 1;
+        buf[i] = ~~('0' + n % 10);
         n /= 10;
+        if n == 0 do break;
     }
 
-    __output_string(buf[i .. 128]);
+    __output_string(buf[i .. 20]);
 }
 
 // The default assert handler. This assumes that __output_string
@@ -158,9 +159,7 @@ __thread_initialize :: () {
     // manually.
     default_log_level(.Info);
 
-    // A bare custom runtime has no stdio. Component guests load it and
-    // discard output through the platform stubs.
-    #if runtime != .Custom || #defined(vars.Component_Build) {
+    #if Use_Core_Helpers {
         __stdio_init();
     }
 }

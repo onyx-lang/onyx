@@ -1,0 +1,23 @@
+package main
+use core {*}
+use runtime
+use runtime.info
+
+#if runtime.runtime != .Custom || !runtime.Has_Platform_File || runtime.Multi_Threading_Enabled {
+    #error "Expected a single-threaded custom platform."
+}
+
+#init () { println("init"); }
+
+main :: () {
+    p := new(i32);
+    *p = 42;
+    #if info.Type_Info_Enabled {
+        t := info.get_type_info(i32);
+        assert(t != null && t.kind == .Basic && t.size == 4, "missing type information");
+        printf("answer {}", *p);
+    } else {
+        print("no reflection");
+    }
+    cfree(p);
+}

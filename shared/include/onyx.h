@@ -59,6 +59,12 @@ typedef enum onyx_option_t {
 
     ONYX_OPTION_EMIT_WASM_OBJECT,
     ONYX_OPTION_EMIT_WASM_DYLIB,
+
+    /// Select one runtime.platform source file before the first pump.
+    /// Use onyx_set_option_bytes or onyx_set_option_cstr. The context
+    /// copies the path and resolves it like a root file at compile time.
+    /// Implies ONYX_PLATFORM_CUSTOM with core and executable output.
+    ONYX_OPTION_PLATFORM_FILE,
 } onyx_option_t;
 
 typedef enum onyx_pump_t {
