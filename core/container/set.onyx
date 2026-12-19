@@ -24,13 +24,6 @@ use core.math
 
 use core {Optional}
 
-#local SetValue :: interface (T: type_expr) {
-    t as T;
-
-    { hash.hash(t) } -> u32;
-    { t == t } -> bool;
-}
-
 /// Hash table storing one representative per distinct value. Equal values must hash identically.
 Set :: struct (Elem_Type: type_expr) where SetValue(Elem_Type) {
     /// Owns buckets and entries.
@@ -50,6 +43,17 @@ Set :: struct (Elem_Type: type_expr) where SetValue(Elem_Type) {
         /// Stored element used for equality comparisons.
         value : Elem_Type;
     }
+}
+
+Set.Set_Operations :: struct (T: type_expr) {}
+Set.Set_Operations.hash :: macro t => core.hash.hash(t)
+Set.Set_Operations.eq   :: macro (x, y) => x == y
+
+#local SetValue :: interface (T: type_expr) {
+    t as T;
+
+    { Set.Set_Operations(T).hash(t) } -> u32;
+    { Set.Set_Operations(T).eq(t, t) } -> bool;
 }
 
 /// Convenient name for [[core.set.Set]].
@@ -86,7 +90,7 @@ Set.init :: (set: &Set($T), allocator := context.allocator) {
     memory.alloc_slice(&set.hashes, 8, allocator=allocator);
     Array.fill(set.hashes, -1);
 
-    Array.init(&set.entries, 4, allocator=allocator); 
+    Array.init(&set.entries, 4, allocator=allocator);
 }
 
 /// Frees the set. Prefer `delete(&set)`.
@@ -241,12 +245,13 @@ __for_expansion :: macro (set: &Set($T), $flags: __For_Expansion_Flags, $body: C
         hash        : u32 = 0;
     }
 
-    lookup :: (use set: &Set, value: set.Elem_Type) -> SetLookupResult {
+    lookup :: (use set: &Set($T), value: T) -> SetLookupResult {
         // A zeroed set is empty. The first lookup builds the tables, the same way Map does.
         if hashes.data == null do Set.init(set);
         lr := SetLookupResult.{};
 
-        hash_value: u32 = hash.hash(value); // You cannot have a set of this type without defining a hash function.
+        Ops :: Set.Set_Operations(T)
+        hash_value: u32 = Ops.hash(value); // You cannot have a set of this type without defining a hash function.
         lr.hash = hash_value;
 
         lr.hash_index = hash_value % hashes.count;
@@ -254,7 +259,7 @@ __for_expansion :: macro (set: &Set($T), $flags: __For_Expansion_Flags, $body: C
 
         while lr.entry_index >= 0 {
             if entries[lr.entry_index].hash == hash_value {
-                if entries[lr.entry_index].value == value do return lr;
+                if Ops.eq(entries[lr.entry_index].value, value) do return lr;
             }
 
             lr.entry_prev = lr.entry_index;

@@ -33,6 +33,12 @@ Convertible :: interface (T: type_expr) {
 #overload
 Convertible.convert :: (item: &Item) => item.items[0];
 
+convert_macro :: macro x => Convertible.convert(x)
+MacroConvertible :: interface (T: type_expr) {
+    t as T;
+    { convert_macro(t) } -> i32;
+}
+
 convert_item :: (item: $T) -> i32 where Convertible(&T) {
     copy := item;
     return Convertible.convert(&copy);
@@ -66,6 +72,7 @@ is_numeric :: (_: $T) -> bool {
 
 main :: () {
     assert(Convertible(&Item) && !Convertible(&i32), "pointer type arguments");
+    assert(MacroConvertible(&Item) && !MacroConvertible(&i32), "overload failure in a macro requirement");
     assert(types.type_is_pointer(& &Item), "nested pointer type argument");
     assert(convert_item(Item.{ .[7, 8, 9] }) == 7, "pointer to a polymorphic type in where");
     assert(can_add && cannot_add && selected, "constant and static if");

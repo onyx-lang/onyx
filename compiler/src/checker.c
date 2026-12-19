@@ -1213,7 +1213,10 @@ CHECK_FUNC(resolve_callee, AstCall* call, AstTyped** effective_callee, Type *exp
         calling_a_macro = 1;
         call->callee = callee;
 
-        AstTyped* new_callee = (AstTyped *) macro_resolve_header(context, (AstMacro *) callee, &call->args, call->token, 1, expected_return);
+        // The macro header is checked in a separate entity. Preserve diagnostic
+        // suppression when the call is part of an interface requirement.
+        AstTyped* new_callee = (AstTyped *) macro_resolve_header(
+            context, (AstMacro *) callee, &call->args, call->token, onyx_errors_are_enabled(context), expected_return);
         if (new_callee == NULL) return Check_Error;
         if (new_callee == (AstTyped *) &context->node_that_signals_a_yield) {
             YIELD(call->token->pos, "Waiting for macro header to pass type-checking.");
