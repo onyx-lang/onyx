@@ -1,7 +1,7 @@
 #ifndef _OVM_WASM_H
 #define _OVM_WASM_H
 
-#include "wasm.h"
+#include "ovm_wasm_extensions.h"
 #include "vm.h"
 #include "ovm_debug.h"
 
@@ -11,12 +11,8 @@ struct wasm_config_t {
     bool embedded;
     bool debug_enabled;
     bool jit_enabled;
-    char *listen_path;
+    const char *listen_path;
 };
-
-void wasm_config_enable_debug(wasm_config_t *config, bool enabled);
-void wasm_config_enable_jit(wasm_config_t *config, bool enabled);
-void wasm_config_set_listen_path(wasm_config_t *config, char *listen_path);
 
 struct wasm_engine_t {
     wasm_config_t *config;
@@ -124,7 +120,6 @@ struct wasm_frame_t {
     size_t module_offset;
 };
 
-wasm_trap_t *ovm_instance_trap(wasm_store_t *, wasm_instance_t *, const wasm_message_t *);
 struct wasm_trap_t {
     wasm_message_t msg;
     wasm_frame_vec_t frames;
@@ -250,13 +245,6 @@ struct wasm_instance_t {
 
     ovm_state_t *state;
 };
-
-// A dylib resolves a native import as "module.import" through find_func_named.
-// These publish a library function under that name when the host wasm did not
-// import it. An existing name is left alone.
-int ovm_find_named_func(wasm_instance_t *instance, const char *qualified);
-int ovm_bind_named_host_func(wasm_instance_t *instance, const char *qualified, wasm_func_t *func);
-
 
 bool wasm_functype_equals(wasm_functype_t *a, wasm_functype_t *b);
 

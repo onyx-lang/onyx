@@ -1,7 +1,8 @@
-#include "bh.h"
-#include "utils.h"
-#include "astnodes.h"
-#include "wasm.h"
+#include "onyx_execution.h"
+#include <stdio.h>
+
+#ifdef ONYX_RUNTIME_LIBRARY
+#include "wasm_runtime.h"
 #include "onyx_library.h"
 
 #ifdef USE_DYNCALL
@@ -10,7 +11,9 @@
     static DCCallVM *dcCallVM;
 #endif
 
-#ifndef USE_OVM_DEBUGGER
+#ifdef ONYX_USE_OVM
+    #include "ovm_wasm_extensions.h"
+#else
     #include "wasmer.h"
 #endif
 
@@ -487,7 +490,7 @@ static void cleanup_wasm_objects() {
     if (wasm_engine) wasm_engine_delete(wasm_engine);
     wasm_extern_vec_delete(&wasm_imports);
 
-#ifdef USE_OVM_DEBUGGER
+#ifdef ONYX_USE_OVM
     if (wasm_config) wasm_config_delete(wasm_config);
 #endif
     wasm_config = NULL;
@@ -517,9 +520,7 @@ static wasm_func_t *wasm_func_from_definition(WasmFuncDefinition *cf) {
     return wasm_func_new(wasm_store, wasm_functype, cf->func);
 }
 
-#ifdef USE_OVM_DEBUGGER
-extern int ovm_find_named_func(wasm_instance_t *instance, const char *qualified);
-extern int ovm_bind_named_host_func(wasm_instance_t *instance, const char *qualified, wasm_func_t *func);
+#ifdef ONYX_USE_OVM
 
 // link_wasm_imports only binds functions the host wasm referenced. A dylib
 // looks the rest up by "module.import", so publish every library function
@@ -661,12 +662,10 @@ void onyx_run_initialize(b32 debug_enabled, const char *debug_socket, b32 jit_en
         return;
     }
 
-#ifdef USE_OVM_DEBUGGER
-    void wasm_config_enable_debug(wasm_config_t *config, int value);
+#ifdef ONYX_USE_OVM
     wasm_config_enable_debug(wasm_config, debug_enabled);
 
     if (jit_enabled) {
-        void wasm_config_enable_jit(wasm_config_t *config, int value);
         wasm_config_enable_jit(wasm_config, 1);
     }
 
@@ -683,12 +682,11 @@ void onyx_run_initialize(b32 debug_enabled, const char *debug_socket, b32 jit_en
             socket_path = bh_aprintf(bh_heap_allocator(), "%s/debug.%d", env_path, pid);
         }
 
-        void wasm_config_set_listen_path(wasm_config_t *config, const char *listen_path);
         wasm_config_set_listen_path(wasm_config, socket_path);
     #endif
 #endif
 
-#ifndef USE_OVM_DEBUGGER
+#ifndef ONYX_USE_OVM
     (void) jit_enabled;
     if (debug_enabled) {
         printf("Warning: --debug does nothing if libovmwasm.so is not being used!\n");
@@ -762,7 +760,7 @@ b32 onyx_run_wasm_code(bh_buffer wasm_bytes, int argc, char *argv[]) {
         return 0;
     }
 
-#ifdef USE_OVM_DEBUGGER
+#ifdef ONYX_USE_OVM
     publish_native_library_funcs(linkable_functions);
 #endif
 
@@ -801,7 +799,7 @@ b32 onyx_run_wasm_code(bh_buffer wasm_bytes, int argc, char *argv[]) {
 
     bh_printf("An error occured trying to run the WASM module...\n");
 
-#ifndef USE_OVM_DEBUGGER
+#ifndef ONYX_USE_OVM
     i32 len = wasmer_last_error_length();
     char *buf = alloca(len + 1);
     wasmer_last_error_message(buf, len);
@@ -811,4 +809,26 @@ b32 onyx_run_wasm_code(bh_buffer wasm_bytes, int argc, char *argv[]) {
 end:
     cleanup_wasm_objects();
     return run_trap == NULL;
+}
+#endif // ONYX_RUNTIME_LIBRARY
+
+static void run_program(void *buffer, int32_t length, int argc, char **argv, int debug,
+                        const char *socket_path, int32_t jit_enabled) {
+#ifdef ONYX_RUNTIME_LIBRARY
+    onyx_run_initialize(debug, socket_path, jit_enabled);
+    bh_buffer bytes = {0};
+    bytes.data = buffer;
+    bytes.length = length;
+    onyx_run_wasm_code(bytes, argc, argv);
+#else
+    printf("ERROR: Cannot run WASM code. No runtime was configured at the time Onyx was built\n");
+#endif
+}
+
+void onyx_run_wasm(void *buffer, int32_t length, int argc, char **argv, int32_t jit_enabled) {
+    run_program(buffer, length, argc, argv, 0, NULL, jit_enabled);
+}
+
+void onyx_run_wasm_with_debug(void *buffer, int32_t length, int argc, char **argv, char *socket_path, int32_t jit_enabled) {
+    run_program(buffer, length, argc, argv, 1, socket_path, jit_enabled);
 }

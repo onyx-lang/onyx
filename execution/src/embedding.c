@@ -1,4 +1,4 @@
-#include "onyx.h"
+#include "onyx_execution.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -17,9 +17,8 @@ void onyx_run_result_free(onyx_run_result_t *r) {
     memset(r, 0, sizeof(*r));
 }
 
-#if defined(USE_OVM_DEBUGGER) && !defined(_WIN32)
-// Compile the private implementation together like wasm_output.h. Only the
-// entry points declared in onyx.h have external linkage.
+#if defined(ONYX_USE_OVM) && !defined(_WIN32)
+// The implementation shares private helpers within this translation unit.
 #include "embedding/internal.h"
 
 static uint64_t now_ns(void) {

@@ -1,5 +1,6 @@
 // Wasm32 adapter for core/onyx/toolchain/embedding.onyx. No pointer into the
 // host's linear memory survives the foreign call that supplied it.
+#include "onyx_execution.h"
 #include "onyx_library.h"
 #include <stdlib.h>
 #include <string.h>

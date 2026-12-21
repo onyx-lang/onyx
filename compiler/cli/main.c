@@ -805,7 +805,7 @@ static int32_t output_compilation_events_to_disk(CLIArgs *cli_args, onyx_context
     return 1;
 }
 
-#if defined(USE_OVM_DEBUGGER) && (defined(_BH_LINUX) || defined(_BH_DARWIN))
+#if defined(ONYX_USE_OVM) && (defined(_BH_LINUX) || defined(_BH_DARWIN))
 int ovm_native_compile_wasm(const void *wasm, unsigned int wasm_len, const char *obj_path);
 
 static int32_t link_native_executable(CLIArgs *cli_args, onyx_context_t *ctx) {
@@ -1182,7 +1182,7 @@ int main(int argc, char *argv[]) {
 
         case ONYX_COMPILE_ACTION_COMPILE: {
             if (cli_args.enable_native) {
-#if defined(USE_OVM_DEBUGGER) && (defined(_BH_LINUX) || defined(_BH_DARWIN))
+#if defined(ONYX_USE_OVM) && (defined(_BH_LINUX) || defined(_BH_DARWIN))
                 if (!link_native_executable(&cli_args, ctx)) {
                     return 1;
                 }

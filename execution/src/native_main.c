@@ -1,4 +1,4 @@
-#include "bh.h"
+#include "wasm_runtime.h"
 #include "ovm_jit.h"
 
 extern u8  onyx_jit_text[];
@@ -8,8 +8,6 @@ extern i32 onyx_func_body_off[];
 extern u32 onyx_wasm_len;
 extern u8  onyx_wasm[];
 
-void onyx_run_initialize(b32 debug_enabled, const char *debug_socket, b32 jit_enabled);
-b32  onyx_run_wasm_code(bh_buffer code_buffer, int argc, char *argv[]);
 void *onyx_library_onyx_runtime(void *in_runtime);
 
 /* -O2 deletes `if (onyx_library_onyx_runtime == NULL)`, and the linker then
@@ -30,7 +28,7 @@ int main(int argc, char *argv[]) {
     onyx_run_initialize(0, NULL, 0);
 
     bh_buffer data;
-    data.data = (char *) onyx_wasm;
+    data.data = onyx_wasm;
     data.length = (i32) onyx_wasm_len;
     return onyx_run_wasm_code(data, argc, argv) ? 0 : 1;
 }

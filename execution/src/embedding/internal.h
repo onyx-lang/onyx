@@ -11,16 +11,10 @@
 #include <errno.h>
 #include <stdatomic.h>
 
-extern bool ovm_module_has_jit(const wasm_module_t *);
-extern int ovm_find_named_func(wasm_instance_t *, const char *);
-extern int ovm_bind_named_host_func(wasm_instance_t *, const char *, wasm_func_t *);
-extern wasm_trap_t *ovm_instance_trap(wasm_store_t *, wasm_instance_t *, const wasm_message_t *);
-extern wasm_engine_t *wasm_embedded_engine(wasm_config_t *, bool (*)(void *), void *);
-extern void wasm_config_enable_debug(wasm_config_t *, bool);
-extern void wasm_config_enable_jit(wasm_config_t *, bool);
-extern void wasm_config_set_listen_path(wasm_config_t *, char *);
+#include "../wasm_runtime.h"
+#include "ovm_wasm_extensions.h"
+
 extern WasmFuncDefinition **onyx_library_v2_ovm(OnyxRuntimeSwap *);
-extern wasm_extern_t *wasm_extern_lookup_by_name(wasm_module_t *, wasm_instance_t *, const char *);
 
 typedef struct binding {
     onyx_vm_t *vm;
@@ -107,9 +101,6 @@ struct onyx_execution_t {
 
 static _Thread_local uint32_t guest_tid;
 static _Thread_local wasm_instance_t *guest_instance;
-#ifdef USE_DYNCALL
-extern void (*wasm_func_from_idx(wasm_table_t *, unsigned int, char *))(void);
-#endif
 
 typedef struct {
     const uint8_t *p, *end;

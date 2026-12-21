@@ -237,7 +237,7 @@ static onyx_run_status_t load_module(onyx_vm_t *v, const void *bytes, uint32_t n
     v->config = wasm_config_new();
     wasm_config_enable_jit(v->config, onyx_vm_jit(v));
     wasm_config_enable_debug(v->config, v->options.debug);
-    wasm_config_set_listen_path(v->config, (char *)v->options.debug_socket);
+    wasm_config_set_listen_path(v->config, v->options.debug_socket);
     OnyxRuntime *r = &v->rt;
     r->wasm_engine = wasm_embedded_engine(v->config, interrupted, v);
     if (!r->wasm_engine) {

@@ -8,7 +8,8 @@ REM   wasmer         Link shared\lib\windows_x86_64\lib\wasmer.lib.
 REM   1              Debug compile (/Od /MTd).
 REM   dist           Copy a release tree to dist\ and zip it.
 
-set COMPILER_FILES=compiler/src/embedding.c compiler/src/library_main.c compiler/src/astnodes.c compiler/src/builtins.c compiler/src/checker.c compiler/src/clone.c compiler/src/doc.c compiler/src/entities.c compiler/src/errors.c compiler/src/lex.c compiler/src/parser.c compiler/src/types.c compiler/src/utils.c compiler/src/wasm_emit.c compiler/src/wasm_obj.c compiler/src/wasm_obj_write.c compiler/src/wasm_runtime.c compiler/src/extensions.c compiler/src/pb.c compiler/src/compilation_data.c
+set EXECUTION_FILES=execution/src/embedding.c execution/src/wasm_runtime.c
+set COMPILER_FILES=compiler/src/library_main.c compiler/src/astnodes.c compiler/src/builtins.c compiler/src/checker.c compiler/src/clone.c compiler/src/doc.c compiler/src/entities.c compiler/src/errors.c compiler/src/lex.c compiler/src/parser.c compiler/src/types.c compiler/src/utils.c compiler/src/wasm_emit.c compiler/src/wasm_obj.c compiler/src/wasm_obj_write.c compiler/src/extensions.c compiler/src/pb.c compiler/src/compilation_data.c
 set OVM_FILES=interpreter/src/vm/vm.c interpreter/src/vm/program_loader.c interpreter/src/vm/disasm.c interpreter/src/vm/code_builder.c interpreter/src/wasm/instance.c interpreter/src/wasm/module.c interpreter/src/wasm/store.c interpreter/src/wasm/engine.c interpreter/src/wasm/func.c interpreter/src/wasm/trap.c interpreter/src/wasm/memory.c interpreter/src/wasm/config.c interpreter/src/wasm/value.c interpreter/src/wasm/type.c interpreter/src/wasm/table.c interpreter/src/wasm/ref.c interpreter/src/wasm/global.c interpreter/src/wasm/frame.c interpreter/src/wasm/extern.c interpreter/src/wasm/dylink.c interpreter/src/debug/debug_thread.c interpreter/src/debug/debug_info_builder.c interpreter/src/debug/debug_info.c interpreter/src/debug/debug_runtime_values.c interpreter/src/debug/debug_host.c interpreter/src/jit/x86_64.c interpreter/src/jit/jit.c interpreter/src/jit/emit.c interpreter/src/jit/arm64.c interpreter/src/jit/aot.c
 
 set RUNTIME=ovm
@@ -63,7 +64,7 @@ REM parentheses, which cmd treats as the end of an if block.
 if /I "%RUNTIME%"=="wasmer" goto runtime_wasmer
 
 echo Building with OVM
-set FLAGS=%FLAGS% "/I%PWD%\interpreter\include" /DONYX_RUNTIME_LIBRARY=ovmwasm /DUSE_OVM_DEBUGGER
+set FLAGS=%FLAGS% "/I%PWD%\interpreter\include" /DONYX_RUNTIME_LIBRARY=ovmwasm /DONYX_USE_OVM
 set WASM_EXPORT=/DWASM_API_EXTERN=__declspec(dllexport)
 goto runtime_done
 
@@ -77,7 +78,7 @@ set WASM_EXPORT=
 :runtime_done
 
 rc.exe misc/icon_resource.rc
-cl.exe %FLAGS% /Icompiler/include /std:c17 /TC /DONYX_BUILDING %WASM_EXPORT% %COMPILER_FILES% compiler/cli/main.c %OVM_FILES% /link /IGNORE:4217 %LINK_OPTIONS% /DEBUG /OUT:onyx.exe /incremental:no /opt:ref /subsystem:console misc\icon_resource.res
+cl.exe %FLAGS% /Icompiler/include /std:c17 /TC /DONYX_BUILDING %WASM_EXPORT% %COMPILER_FILES% %EXECUTION_FILES% compiler/cli/main.c %OVM_FILES% /link /IGNORE:4217 %LINK_OPTIONS% /DEBUG /OUT:onyx.exe /incremental:no /opt:ref /subsystem:console misc\icon_resource.res
 
 REM Don't continue if we had compilation errors. This prevents CI to succeed.
 if %ERRORLEVEL% neq 0 (
@@ -85,7 +86,7 @@ if %ERRORLEVEL% neq 0 (
     exit /b %ERRORLEVEL%
 )
 
-cl.exe %FLAGS% /Icompiler/include /std:c17 /TC /DONYX_BUILDING %WASM_EXPORT% %COMPILER_FILES% %OVM_FILES% /link /DLL /IGNORE:4217 %LINK_OPTIONS% /OUT:onyx.dll
+cl.exe %FLAGS% /Icompiler/include /std:c17 /TC /DONYX_BUILDING %WASM_EXPORT% %COMPILER_FILES% %EXECUTION_FILES% %OVM_FILES% /link /DLL /IGNORE:4217 %LINK_OPTIONS% /OUT:onyx.dll
 
 REM Don't continue if we had compilation errors. This prevents CI to succeed.
 if %ERRORLEVEL% neq 0 (
@@ -94,7 +95,7 @@ if %ERRORLEVEL% neq 0 (
 )
 
 REM Native library Onyx itself loads for #library "onyx_autocompiler".
-cl.exe %FLAGS% /Icompiler/include /std:c17 /TC /LD compiler/src/autocompiler_binding.c /link onyx.lib %LINK_OPTIONS% /OUT:onyx_autocompiler.dll
+cl.exe %FLAGS% /Icompiler/include /std:c17 /TC /LD /Iexecution/bindings compiler/src/autocompiler_binding.c /link onyx.lib %LINK_OPTIONS% /OUT:onyx_autocompiler.dll
 
 if %ERRORLEVEL% neq 0 (
     echo Auto-compiler library compilation failed.
@@ -131,6 +132,7 @@ if "%DO_DIST%"=="1" (
 
     mkdir dist\include
     copy shared\include\onyx.h dist\include\onyx.h
+    copy shared\include\onyx_execution.h dist\include\onyx_execution.h
 
     mkdir dist\lib
     copy onyx_runtime.dll dist\lib\onyx_runtime.dll

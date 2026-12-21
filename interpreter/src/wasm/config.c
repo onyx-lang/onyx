@@ -22,7 +22,7 @@ void wasm_config_enable_jit(wasm_config_t *config, bool enabled) {
     config->jit_enabled = enabled;
 }
 
-void wasm_config_set_listen_path(wasm_config_t *config, char *listen_path) {
+void wasm_config_set_listen_path(wasm_config_t *config, const char *listen_path) {
     config->listen_path = listen_path;
 }
 

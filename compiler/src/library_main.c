@@ -1352,46 +1352,6 @@ const char *onyx_stat_filepath(onyx_context_t *ctx, int32_t file_index) {
     return ctx->context.loaded_files[file_index].filename;
 }
 
-
-
-//
-// Running WASM
-//
-
-#ifdef ONYX_RUNTIME_LIBRARY
-void onyx_run_wasm(void *buffer, int32_t buffer_length, int argc, char **argv, int32_t jit_enabled) {
-    onyx_run_initialize(0, NULL, jit_enabled);
-
-    bh_buffer wasm_bytes;
-    wasm_bytes.data = buffer;
-    wasm_bytes.length = buffer_length;
-
-    onyx_run_wasm_code(wasm_bytes, argc, argv);
-}
-
-void onyx_run_wasm_with_debug(void *buffer, int32_t buffer_length, int argc, char **argv, char *socket_path, int32_t jit_enabled) {
-    onyx_run_initialize(1, socket_path, jit_enabled);
-
-    bh_buffer wasm_bytes;
-    wasm_bytes.data = buffer;
-    wasm_bytes.length = buffer_length;
-
-    onyx_run_wasm_code(wasm_bytes, argc, argv);
-}
-#else
-void onyx_run_wasm(void *buffer, int32_t buffer_length, int argc, char **argv, int32_t jit_enabled) {
-    (void) jit_enabled;
-    printf("ERROR: Cannot run WASM code. No runtime was configured at the time Onyx was built\n");
-}
-
-void onyx_run_wasm_with_debug(void *buffer, int32_t buffer_length, int argc, char **argv, char *socket_path, int32_t jit_enabled) {
-    (void) jit_enabled;
-    printf("ERROR: Cannot run WASM code. No runtime was configured at the time Onyx was built\n");
-}
-#endif
-
-
-
 // Internal procedures
 
 static AstInclude* create_load(Context *context, char* filename, int32_t length) {
