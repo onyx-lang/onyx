@@ -45,7 +45,11 @@ typedef struct OnyxRuntime {
     void (*wasm_instance_delete)(wasm_instance_t *instance);
 
     wasm_store_t *wasm_store;
+    char loader_error[512];
+    int loader_ready;
 } OnyxRuntime;
+
+typedef OnyxRuntime *(*OnyxRuntimeSwap)(OnyxRuntime *);
 
 #ifdef ONYX_LIBRARY_RUNTIME_EXTERN
 extern OnyxRuntime* runtime;
@@ -91,10 +95,32 @@ typedef struct WasmFuncDefinition {
     static wasm_trap_t* ONYX_FUNC_NAME(ONYX_LIBRARY_NAME, name)(const wasm_val_vec_t* params, wasm_val_vec_t* results)
 
 #define ONYX_FUNC(name) & ONYX_DEF_NAME(ONYX_LIBRARY_NAME, name),
+// Libraries opting in must keep all guest-specific state in the runtime
+// and use the current binding only for the duration of a native call.
+#if defined(ONYX_LIBRARY_SCOPED) && !defined(_WIN32)
+static _Thread_local OnyxRuntime *onyx_current_runtime;
+static OnyxRuntime *onyx_swap_runtime(OnyxRuntime *next) {
+    OnyxRuntime *old = onyx_current_runtime;
+    onyx_current_runtime = next;
+    return old;
+}
+static void onyx_set_legacy(OnyxRuntime *rt) { runtime = rt; }
+#define runtime (onyx_current_runtime ? onyx_current_runtime : runtime)
+#define ONYX_SCOPED_NAME(m) CONCAT2(onyx_library_v2, m)
+#define ONYX_LINK_SCOPED \
+    ONYX_EXPORT WasmFuncDefinition **ONYX_SCOPED_NAME(ONYX_LIBRARY_NAME)(OnyxRuntimeSwap *swap) { \
+        *swap = onyx_swap_runtime; \
+        return ONYX_MODULE_NAME_GEN(ONYX_LIBRARY_NAME); \
+    }
+#else
+#define onyx_set_legacy(rt) (runtime = (rt))
+#define ONYX_LINK_SCOPED
+#endif
 #define ONYX_LIBRARY \
     extern struct WasmFuncDefinition *ONYX_MODULE_NAME_GEN(ONYX_LIBRARY_NAME)[]; \
+    ONYX_LINK_SCOPED \
     ONYX_EXPORT WasmFuncDefinition** ONYX_LINK_NAME_GEN(ONYX_LIBRARY_NAME)(OnyxRuntime* in_runtime) { \
-        runtime = in_runtime; \
+        onyx_set_legacy(in_runtime); \
         return ONYX_MODULE_NAME_GEN(ONYX_LIBRARY_NAME); \
     } \
     struct WasmFuncDefinition *ONYX_MODULE_NAME_GEN(ONYX_LIBRARY_NAME)[] =

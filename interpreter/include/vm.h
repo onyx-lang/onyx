@@ -195,7 +195,11 @@ void ovm_program_modify_static_int(ovm_program_t *program, int arr, int idx, int
 // data needed by the VM. This is for more "global" data.
 // If multiple threads are used, only one engine is needed.
 //
+bool ovm_check_division(ovm_state_t *, ovm_instr_t *);
+void ovm_check_interrupt(ovm_state_t *);
 struct ovm_engine_t {
+    bool (*interrupt)(void *);
+    void *interrupt_data;
     ovm_store_t *store;
 
 #if defined(_WIN32)
@@ -205,10 +209,14 @@ struct ovm_engine_t {
 #endif
 
     // mmap reservation (typically 4GiB so grow never relocates).
-    i64   memory_capacity;
+    i64 memory_capacity;
     // WASM-visible linear memory size. Must not use capacity: reporting
     // 4GiB as memory.size overflows Onyx heap remaining_space (pages<<16).
-    i64   memory_size;
+#if defined(_WIN32)
+    i64 memory_size;
+#else
+    _Atomic i64 memory_size;
+#endif
     void *memory;
 
     debug_state_t *debug;
@@ -222,6 +230,7 @@ ovm_engine_t *ovm_engine_new(ovm_store_t *store);
 ovm_engine_t *ovm_engine_new_ex(ovm_store_t *store, bool reserve_large);
 void          ovm_engine_delete(ovm_engine_t *engine);
 void          ovm_engine_enable_debug(ovm_engine_t *engine, debug_state_t *debug);
+i32           ovm_engine_grow(ovm_engine_t *, u32 pages);
 bool          ovm_engine_memory_ensure_capacity(ovm_engine_t *engine, i64 minimum_size);
 void          ovm_engine_memory_copy(ovm_engine_t *engine, i64 target, void *data, i64 size);
 

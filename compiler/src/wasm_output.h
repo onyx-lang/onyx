@@ -1189,6 +1189,10 @@ void onyx_wasm_module_write_to_buffer(OnyxWasmModule* module, bh_buffer* buffer)
 
     output_producer_section(module, buffer);
 
+    if (module->embed_info.length) {
+        WasmCustomSection info = {"onyx.embed", (char *)module->embed_info.data, module->embed_info.length};
+        output_custom_section(module, buffer, &info);
+    }
     fori (i, 0, shlen(module->custom_sections)) {
         output_custom_section(module, buffer, &module->custom_sections[i].value);
     }

@@ -17,7 +17,11 @@ use runtime.platform { __output_string }
         //
         // Export a common initialization procedure that should
         // always be invoked before using anything in Onyx.
+        #if runtime == .Onyx {
+            #export "__onyx_embed_flush" () { core.__flush_stdio(); }
+        }
         #export "_initialize" () {
+            #if runtime == .Onyx do platform.__prepare_stdio();
             __runtime_initialize();
             context.thread_id = 0;
         }

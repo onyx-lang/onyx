@@ -59,7 +59,7 @@ wasm_extern_t* wasm_extern_lookup_by_name(wasm_module_t* module, wasm_instance_t
         wasm_exporttype_t* export_type = export_types.data[i];
         const wasm_name_t* export_name = wasm_exporttype_name(export_type);
 
-        if (!strncmp(export_name->data, name, name_len)) {
+        if (export_name->size == (size_t)name_len && !memcmp(export_name->data, name, name_len)) {
             idx = i;
             break;
         }
@@ -186,7 +186,7 @@ static void lookup_and_load_custom_libraries(LinkLibraryContext *ctx, bh_arr(Was
                     u64 lib_path_length = uleb128_to_uint(wasm_bytes.data, &cursor);
                     lib_path_length = bh_min(lib_path_length, 512);
 
-                    char *lib_path = malloc(lib_path_length);
+                    char *lib_path = malloc(lib_path_length + 1);
                     strncpy(lib_path, (const char *) wasm_bytes.data + cursor, lib_path_length);
                     lib_path[lib_path_length] = '\0';
                     bh_path_convert_separators(lib_path);
@@ -201,7 +201,7 @@ static void lookup_and_load_custom_libraries(LinkLibraryContext *ctx, bh_arr(Was
                     u64 lib_name_length = uleb128_to_uint(wasm_bytes.data, &cursor);
                     lib_name_length = bh_min(lib_name_length, 256);
 
-                    char library_name[256];
+                    char library_name[257];
                     strncpy(library_name, (const char *) wasm_bytes.data + cursor, lib_name_length);
                     library_name[lib_name_length] = '\0';
                     cursor += lib_name_length;
@@ -394,7 +394,7 @@ static DCsigchar __wasm_dyncallback(DCCallback *cb, DCArgs *args, DCValue *resul
     return ctx->sig[arg_count + 1];
 }
 
-static void (* wasm_func_from_idx(wasm_table_t *func_table, unsigned int index, char *signature))(void) {
+void (* wasm_func_from_idx(wasm_table_t *func_table, unsigned int index, char *signature))(void) {
     wasm_ref_t *func_ref = wasm_table_get(func_table, index);
     assert(func_ref); // TODO: Switch to trap
 
@@ -487,6 +487,9 @@ static void cleanup_wasm_objects() {
     if (wasm_engine) wasm_engine_delete(wasm_engine);
     wasm_extern_vec_delete(&wasm_imports);
 
+#ifdef USE_OVM_DEBUGGER
+    if (wasm_config) wasm_config_delete(wasm_config);
+#endif
     wasm_config = NULL;
     wasm_instance = NULL;
     wasm_module = NULL;

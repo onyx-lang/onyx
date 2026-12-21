@@ -813,6 +813,7 @@ typedef struct OnyxWasmModule {
     u32 memory_min_size;
     u32 memory_max_size;
 
+    bh_buffer embed_info;
     Table(WasmCustomSection) custom_sections;
 
     bh_arr(JsPartial)     js_partials;

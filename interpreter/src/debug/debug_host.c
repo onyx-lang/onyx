@@ -1,6 +1,11 @@
 
 #include "ovm_debug.h"
 #include "vm.h"
+#if !defined(_BH_WINDOWS)
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/stat.h>
+#endif
 
 void debug_host_init(debug_state_t *debug, struct ovm_engine_t *ovm_engine) {
     memset(debug, 0, sizeof(*debug));
@@ -20,6 +25,7 @@ void debug_host_init(debug_state_t *debug, struct ovm_engine_t *ovm_engine) {
     debug->client_fd = 0;
 
 #if !defined(_BH_WINDOWS)
+    debug->state_change_pipes[0] = debug->state_change_pipes[1] = -1;
     int *pipes = (int *)debug->state_change_pipes;
     if (pipe(pipes) != 0) {
         printf("[ERROR] Failed to create thread notification pipes.\n");
@@ -34,7 +40,25 @@ void debug_host_start(debug_state_t *debug) {
     (void)debug;
     printf("[ovm] debug listener is not available on Windows\n");
 #else
-    pthread_create(&debug->debug_thread, NULL, __debug_thread_entry, debug);
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    if ((int)debug->state_change_pipes[0] < 0 || !debug->listen_path || strlen(debug->listen_path) >= sizeof(addr.sun_path)) return;
+    strcpy(addr.sun_path, debug->listen_path);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return;
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr))) {
+        close(fd);
+        return;
+    }
+    debug->listen_socket_fd = fd;
+    debug->debug_thread_running = true;
+    if (chmod(addr.sun_path, 0600) || listen(fd, 1) ||
+        pthread_create(&debug->debug_thread, NULL, __debug_thread_entry, debug)) {
+        debug->debug_thread_running = false;
+        close(fd);
+        unlink(addr.sun_path);
+        return;
+    }
+    debug->launched = true;
 #endif
 }
 
@@ -43,6 +67,9 @@ void debug_host_stop(debug_state_t *debug) {
     debug->debug_thread_running = false;
 #else
     debug->debug_thread_running = false;
+    if (!debug->launched) return;
+    debug->launched = false;
+    (void)write(debug->state_change_pipes[1], "x", 1);
     pthread_join(debug->debug_thread, NULL);
 #endif
 }
@@ -75,3 +102,25 @@ debug_thread_state_t *debug_host_lookup_thread(debug_state_t *debug, u32 id) {
     return NULL;
 }
 
+
+void debug_host_destroy(debug_state_t *debug) {
+    debug_host_stop(debug);
+#if !defined(_BH_WINDOWS)
+    if ((int)debug->state_change_pipes[0] >= 0) {
+        close(debug->state_change_pipes[0]);
+        close(debug->state_change_pipes[1]);
+    }
+    bh_arr_each(debug_thread_state_t *, t, debug->threads) {
+#if defined(_BH_LINUX)
+        sem_destroy((*t)->wait_semaphore);
+#else
+        dispatch_release(*(*t)->wait_semaphore);
+#endif
+        bh_free(debug->alloc, (*t)->wait_semaphore);
+        bh_free(debug->alloc, *t);
+    }
+#endif
+    bh_arr_free(debug->threads);
+    bh_arr_free(debug->breakpoints);
+    bh_arena_free(&debug->tmp_arena);
+}

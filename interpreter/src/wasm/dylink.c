@@ -6,6 +6,7 @@
 #define ONYX_LIBRARY_NAME ovm
 #define ONYX_NO_SHORT_NAMES
 
+#define ONYX_LIBRARY_SCOPED
 #include "onyx_library.h"
 #include "ovm_wasm.h"
 #include "ovm_jit.h"
@@ -36,8 +37,8 @@
 
 #define DYLIB_MAX_FILE (64u * 1024u * 1024u)
 
-static char dl_error[512];
-static int ovm_dl_ready;
+#define dl_error (runtime->loader_error)
+#define ovm_dl_ready (runtime->loader_ready)
 
 static void set_error(const char *fmt, ...) {
     va_list ap;

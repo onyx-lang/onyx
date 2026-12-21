@@ -28,12 +28,14 @@
 
 #define NEXT_OP \
     do { \
+        if (engine->interrupt && !(++interrupt_count & 1023)) ovm_check_interrupt(state); \
         OVMI_DEBUG_HOOK; \
         instr++; \
         DISPATCH; \
     } while (0)
 
 static ovm_value_t OVM_RUN_NAME(ovm_engine_t *engine, ovm_state_t *state, ovm_program_t *program) {
+    u32 interrupt_count = 0;
     ovm_instr_t *code = program->code;
     ovm_instr_t *instr = &code[state->pc];
     u8 *memory = engine->memory;
@@ -228,6 +230,7 @@ OVM_OP_INTEGER_EXEC(sar, >>)
 
 
 #define OVM_OP(op, ctype) \
+    if (engine->interrupt && ovm_check_division(state, instr)) { VAL(instr->r).u64 = 0; NEXT_OP; } \
     OVMI_DIVIDE_CHECK_HOOK(ctype); \
     VAL(instr->r).ctype = VAL(instr->a).ctype op VAL(instr->b).ctype;
 
@@ -699,15 +702,7 @@ OVMI_INSTR_EXEC(mem_size) {
 }
 
 OVMI_INSTR_EXEC(mem_grow) {
-    VAL(instr->r).u32 = (u32) (state->engine->memory_size / 65536);
-
-    i64 new_size = state->engine->memory_size + (i64) VAL(instr->a).u32 * 65536;
-    if (!ovm_engine_memory_ensure_capacity(state->engine, new_size)) {
-        VAL(instr->r).i32 = -1;
-    } else {
-        state->engine->memory_size = new_size;
-    }
-
+    VAL(instr->r).i32 = ovm_engine_grow(engine, VAL(instr->a).u32);
     memory = state->engine->memory;
     NEXT_OP;
 }
@@ -715,6 +710,10 @@ OVMI_INSTR_EXEC(mem_grow) {
 
 OVMI_INSTR_EXEC(illegal) {
     OVMI_EXCEPTION_HOOK;
+    if (engine->interrupt && state->trap_target) {
+        state->trap_message = "unreachable";
+        longjmp(*state->trap_target, 1);
+    }
     return ((ovm_value_t) {0});
 }
 

@@ -980,6 +980,7 @@ int32_t onyx_set_option_int(onyx_context_t *ctx, onyx_option_t opt, int32_t valu
         type_expr_set_is_info_pointer(&ctx->context, value);
         return 1;
     case ONYX_OPTION_GENERATE_METHOD_INFO:   ctx->context.options.generate_method_info = value; return 1;
+    case ONYX_OPTION_GENERATE_EMBED_INFO:    ctx->context.options.embed_info_enabled = value; return 1;
     case ONYX_OPTION_GENERATE_DEBUG_INFO:    ctx->context.options.debug_info_enabled = value; return 1;
     case ONYX_OPTION_GENERATE_STACK_TRACE:   ctx->context.options.stack_trace_enabled = value; return 1;
     case ONYX_OPTION_GENERATE_NAME_SECTION:  ctx->context.options.generate_name_section = value; return 1;

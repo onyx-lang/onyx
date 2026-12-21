@@ -254,6 +254,7 @@ ovm_engine_t *ovm_engine_new_ex(ovm_store_t *store, bool reserve_large) {
     ovm_engine_t *engine = bh_alloc_item(store->heap_allocator, ovm_engine_t);
 
     engine->store = store;
+    engine->interrupt = NULL;
     engine->memory_size = 0;
     engine->memory_capacity = 0;
     engine->memory = NULL;
@@ -315,6 +316,28 @@ static void signal_handler(int signo, siginfo_t *info, void *context) {
 }
 #endif
 
+// Signed MIN % -1 is zero in Wasm. The corresponding division traps.
+bool ovm_check_division(ovm_state_t *state, ovm_instr_t *instr) {
+    u32 ty = OVM_INSTR_TYPE(*instr), op = OVM_INSTR_INSTR(*instr);
+    if (ty != OVM_TYPE_I32 && ty != OVM_TYPE_I64) return false;
+    ovm_slot_t *v = state->__frame_values;
+    i64 a = ty == OVM_TYPE_I32 ? v[instr->a].i32 : v[instr->a].i64;
+    i64 b = ty == OVM_TYPE_I32 ? v[instr->b].i32 : v[instr->b].i64;
+    if (!b) state->trap_message = "integer divide by zero";
+    else if (b == -1 && a == (ty == OVM_TYPE_I32 ? INT32_MIN : INT64_MIN) && (op == OVMI_DIV_S || op == OVMI_REM_S)) {
+        if (op == OVMI_REM_S) return true;
+        state->trap_message = "integer overflow";
+    } else return false;
+    longjmp(*state->trap_target, 1);
+}
+
+void ovm_check_interrupt(ovm_state_t *state) {
+    ovm_engine_t *engine = state->engine;
+    if (engine->interrupt && state->trap_target && engine->interrupt(engine->interrupt_data)) {
+        longjmp(*state->trap_target, 1);
+    }
+}
+
 void ovm_engine_enable_debug(ovm_engine_t *engine, debug_state_t *debug) {
     engine->debug = debug;
 
@@ -333,6 +356,17 @@ void ovm_engine_enable_debug(ovm_engine_t *engine, debug_state_t *debug) {
     // sigaction(SIGFPE, &sa, NULL);
     // sigaction(SIGINT, &sa, NULL);   Don't overload Ctrl+C
 #endif
+}
+
+i32 ovm_engine_grow(ovm_engine_t *engine, u32 pages) {
+    ovm_mutex_lock(&engine->atomic_mutex);
+    i64 size = engine->memory_size;
+    i64 next = size + (i64)pages * 65536;
+    // Embedded VMs may have other live threads with pinned memory pointers.
+    bool ok = engine->interrupt ? next <= engine->memory_capacity : ovm_engine_memory_ensure_capacity(engine, next);
+    if (ok) engine->memory_size = next;
+    ovm_mutex_unlock(&engine->atomic_mutex);
+    return ok ? (i32)(size / 65536) : -1;
 }
 
 bool ovm_engine_memory_ensure_capacity(ovm_engine_t *engine, i64 minimum_size) {
@@ -618,6 +652,23 @@ static inline u64 rotr64(u64 value, u32 count) {
     return (value >> count) | (value << (-count & mask));
 }
 
+static void ovm_wait_for_debugger(ovm_state_t *state) {
+    semaphore *sem = state->debug->wait_semaphore;
+    if (!state->engine->interrupt) {
+        if (state->engine->debug->launched) semaphore_wait(sem);
+        return;
+    }
+#if defined(_BH_DARWIN)
+    while (dispatch_semaphore_wait(*sem, dispatch_time(DISPATCH_TIME_NOW, 10000000)))
+        ovm_check_interrupt(state);
+#elif defined(_BH_LINUX)
+    while (sem_trywait(sem)) {
+        ovm_check_interrupt(state);
+        usleep(10000);
+    }
+#endif
+}
+
 static void __ovm_trigger_exception(ovm_state_t *state) {
     if (state->debug) {
         state->debug->state = debug_state_pausing;
@@ -626,7 +677,7 @@ static void __ovm_trigger_exception(ovm_state_t *state) {
 #if !defined(_BH_WINDOWS)
         assert(write(state->debug->state_change_write_fd, "1", 1));
 #endif
-        semaphore_wait(state->debug->wait_semaphore);
+        ovm_wait_for_debugger(state);
     }
 }
 
@@ -690,7 +741,7 @@ static void __ovm_debug_hook(ovm_engine_t *engine, ovm_state_t *state) {
 #if !defined(_BH_WINDOWS)
     assert(write(state->debug->state_change_write_fd, "1", 1));
 #endif
-    semaphore_wait(state->debug->wait_semaphore);
+    ovm_wait_for_debugger(state);
     state->debug->state = debug_state_running;
 
     shouldnt_wait:

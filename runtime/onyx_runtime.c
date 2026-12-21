@@ -8,6 +8,7 @@
 
 #define ONYX_LIBRARY_NAME onyx_runtime
 #define ONYX_NO_SHORT_NAMES
+#define ONYX_LIBRARY_SCOPED
 #include "onyx_library.h"
 
 #if defined(_BH_LINUX) || defined(_BH_DARWIN)

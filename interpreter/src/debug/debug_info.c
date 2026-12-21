@@ -4,7 +4,9 @@
 void debug_info_init(debug_info_t *info) {
     memset(info, 0, sizeof(*info));
 
-    info->alloc = bh_heap_allocator();
+    bh_managed_heap_init(&info->heap);
+    info->alloc = bh_managed_heap_allocator(&info->heap);
+    bh_arr_new(info->alloc, info->types, 128);
     info->has_debug_info = false;
     bh_arr_new(info->alloc, info->funcs, 16);
     bh_arr_new(info->alloc, info->line_info, 1024);
@@ -16,14 +18,7 @@ void debug_info_init(debug_info_t *info) {
 }
 
 void debug_info_free(debug_info_t *info) {
-    bh_arr_free(info->funcs);
-    bh_arr_free(info->line_info);
-    bh_arr_free(info->instruction_reducer);
-
-    bh_arr_each(debug_file_info_t, file, info->files) {
-        bh_free(info->alloc, file->name);
-    }
-    bh_arr_free(info->files);
+    bh_managed_heap_free(&info->heap);
 }
 
 void debug_info_import_file_info(debug_info_t *info, u8 *data, u32 len) {

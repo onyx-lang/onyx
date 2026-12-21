@@ -736,6 +736,14 @@ static void x64_emit_one(ovm_emit_buf_t *b, ovm_program_t *program, i32 idx, ovm
     u32 ty = OVM_INSTR_TYPE(*ins);
     int wide = (ty == OVM_TYPE_I64);
 
+    if (b->embedded && (op == OVMI_DIV || op == OVMI_DIV_S || op == OVMI_REM || op == OVMI_REM_S || op == OVMI_BREAK)) {
+        x64_call_slow(b, program, idx);
+        return;
+    }
+    if (b->embedded && ((op >= OVMI_BR && op <= OVMI_BRI_NZ) || (op >= OVMI_BR_EQ && op <= OVMI_BR_GE_S))) {
+        x64_mov_rr(b, RDI, R13);
+        x64_call_abs(b, (u64)(uintptr_t) ovm_check_interrupt);
+    }
     switch (op) {
         case OVMI_NOP:
             break;

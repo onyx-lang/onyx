@@ -12,3 +12,4 @@ package onyx.toolchain
 
 
 
+#load "./embedding.onyx"

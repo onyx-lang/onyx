@@ -83,7 +83,9 @@ static void ovm_jit_finish_uncompiled(ovm_state_t *state, ovm_func_t *func, i32 
         ovm_run_code(state->engine, state, state->program);
     } else {
         ovm_external_func_t external_func = state->external_funcs[func->external_func_idx];
+        state->__tmp_value.type = OVM_TYPE_NONE;
         external_func.native_func(external_func.userdata, &state->param_buf[extra_params], &state->__tmp_value);
+        if (state->__tmp_value.type == OVM_TYPE_ERR && state->trap_target) longjmp(*state->trap_target, 1);
         ovm__func_teardown_stack_frame(state);
         if (result_vn >= 0) {
             state->__frame_values[result_vn].u64 = state->__tmp_value.u64;
@@ -146,6 +148,18 @@ void ovm_jit_slow(ovm_state_t *state, ovm_instr_t *instr) {
 #define V(loc) values[loc]
 #define BIN(ctype, expr) do { V(instr->r).ctype = (expr); } while (0)
 
+    if (state->engine->interrupt) {
+        if (op == OVMI_BREAK) {
+            state->trap_message = "unreachable";
+            longjmp(*state->trap_target, 1);
+        }
+        if (op == OVMI_DIV || op == OVMI_DIV_S || op == OVMI_REM || op == OVMI_REM_S) {
+            if (ovm_check_division(state, instr)) {
+                V(instr->r).u64 = 0;
+                return;
+            }
+        }
+    }
     switch (op) {
         case OVMI_ADD:
             if (ty == OVM_TYPE_I32) BIN(i32, V(instr->a).i32 + V(instr->b).i32);
@@ -346,13 +360,7 @@ void ovm_jit_slow(ovm_state_t *state, ovm_instr_t *instr) {
             V(instr->r).u32 = (u32) (state->engine->memory_size / 65536);
             break;
         case OVMI_MEM_GROW: {
-            V(instr->r).u32 = (u32) (state->engine->memory_size / 65536);
-            i64 new_size = state->engine->memory_size + (i64) V(instr->a).u32 * 65536;
-            if (!ovm_engine_memory_ensure_capacity(state->engine, new_size)) {
-                V(instr->r).i32 = -1;
-            } else {
-                state->engine->memory_size = new_size;
-            }
+            V(instr->r).i32 = ovm_engine_grow(state->engine, V(instr->a).u32);
             break;
         }
 
@@ -401,6 +409,7 @@ void ovm_jit_compile_program(ovm_engine_t *engine, ovm_program_t *program) {
 
     ovm_emit_buf_t buf;
     ovm_emit_init(&buf);
+    buf.embedded = engine->interrupt != NULL;
 
     i32 *func_off = calloc((size_t) nfuncs, sizeof(i32));
     i32 *body_off = calloc((size_t) nfuncs, sizeof(i32));
@@ -488,6 +497,7 @@ void ovm_jit_compile_added(ovm_engine_t *engine, ovm_program_t *program, i32 beg
 
     ovm_emit_buf_t buf;
     ovm_emit_init(&buf);
+    buf.embedded = engine->interrupt != NULL;
 
     i32 *func_off = malloc((size_t) nfuncs * sizeof(i32));
     i32 *body_off = malloc((size_t) nfuncs * sizeof(i32));

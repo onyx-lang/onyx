@@ -88,6 +88,7 @@ static const char *build_docstring = DOCSTRING_HEADER
     C_LBLUE "    --generate-method-info      " C_NORM "Populate method information in type information structures\n"
     C_LBLUE "    --generate-foreign-info     " C_NORM "Generate information for foreign blocks\n"
     C_LBLUE "    --generate-name-section     " C_NORM "Generate the 'name' custom section for better debugging\n"
+    C_LBLUE "    --embed-info                " C_NORM "Emit Onyx embedding signatures\n"
     C_LBLUE "    --no-stale-code             " C_NORM "Disables use of " C_YELLOW "#allow_stale_code" C_NORM " directive\n"
     "\n"
     C_LBLUE "    --doc                       " C_NORM "Generate a .odoc file, Onyx's documentation format used by " C_YELLOW "onyx-doc-gen\n"
@@ -419,6 +420,9 @@ static int32_t cli_parse_compilation_options(CLIArgs *cli_args, onyx_context_t *
         }
         else if (!strcmp(argv[i], "--multi-threaded")) {
             onyx_set_option_int(ctx, ONYX_OPTION_MULTI_THREADING, 1);
+        }
+        else if (!strcmp(argv[i], "--embed-info")) {
+            onyx_set_option_int(ctx, ONYX_OPTION_GENERATE_EMBED_INFO, 1);
         }
         else if (!strcmp(argv[i], "--generate-foreign-info")) {
             onyx_set_option_int(ctx, ONYX_OPTION_GENERATE_FOREIGN_INFO, 1);

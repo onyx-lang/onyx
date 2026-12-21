@@ -44,7 +44,7 @@ static OVM_NORETURN void parse_fail(build_context *ctx, const char *reason) {
 // The C API vectors and type objects are shallow and share references.
 // Record each allocation once, including partially parsed sections.
 static void *parse_own(build_context *ctx, void *ptr) {
-    if (ctx->module->transient && ptr) bh_arr_push(ctx->module->parse_allocations, ptr);
+    if (ptr) bh_arr_push(ctx->module->parse_allocations, ptr);
     return ptr;
 }
 
@@ -150,7 +150,7 @@ static void parse_custom_section(build_context *ctx) {
         cs.size = end_of_section - ctx->offset;
 
         unsigned int data_size = end_of_section - ctx->offset;
-        cs.data = bh_alloc_array(ctx->store->heap_allocator, char, data_size);
+        cs.data = bh_alloc_array(ctx->store->arena_allocator, char, data_size);
         memcpy(cs.data, &((char *) ctx->binary.data)[ctx->offset], data_size);
 
         shput(ctx->module->custom_sections, name, cs);
@@ -727,7 +727,7 @@ static void parse_instruction(build_context *ctx) {
             int default_entry = target.idx;
 
             ovm_code_builder_add_branch_table(&ctx->builder, entry_count, entries, default_entry);
-            if (!ctx->module->transient) free(entries);
+
             break;
         }
 

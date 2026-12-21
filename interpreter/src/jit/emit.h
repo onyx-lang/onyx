@@ -52,6 +52,7 @@ typedef struct ovm_emit_buf_t {
     i32 jumptable_off;
     i32 nested_off;
     i32 aot;
+    bool embedded;
 } ovm_emit_buf_t;
 
 void ovm_emit_init(ovm_emit_buf_t *buf);

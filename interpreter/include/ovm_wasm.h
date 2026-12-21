@@ -8,6 +8,7 @@
 // Core Utils
 
 struct wasm_config_t {
+    bool embedded;
     bool debug_enabled;
     bool jit_enabled;
     char *listen_path;
@@ -122,6 +123,7 @@ struct wasm_frame_t {
     size_t module_offset;
 };
 
+wasm_trap_t *ovm_instance_trap(wasm_store_t *, wasm_instance_t *, const wasm_message_t *);
 struct wasm_trap_t {
     wasm_message_t msg;
     wasm_frame_vec_t frames;

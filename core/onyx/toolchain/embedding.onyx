@@ -1,0 +1,306 @@
+//+optional-semicolons
+package onyx.toolchain
+
+use core {memory, io}
+use core.encoding.osad
+use onyx.toolchain.native
+
+RunStatus :: enum {
+    Completed; Exited; Trapped; Cancelled; Timed_Out; Invalid_Module;
+    Link_Error; Init_Error; Host_Error; Unsupported; Busy;
+}
+
+StreamMode :: enum { Inherit; Discard; Bytes; Capture; Callback; Interactive; }
+EventKind :: enum { None; Stdout; Stderr; Input; Call; Debug_Ready; Finished; }
+ValueKind :: enum { I32; I64; F32; F64; Void; }
+
+Value :: struct {
+    kind: ValueKind = .Void
+    bits: u64
+}
+
+Value.of :: (v: $T) -> Value {
+    result: Value;
+    #if T == i32 || T == u32 {
+        result.kind = .I32
+    };
+    #if T == i64 || T == u64 {
+        result.kind = .I64
+    };
+    #if T == f32 {
+        result.kind = .F32
+    };
+    #if T == f64 {
+        result.kind = .F64
+    };
+    #if T != i32 && T != i64 && T != u32 && T != u64 && T != f32 && T != f64 {
+        #error "Expected a Wasm scalar"
+    };
+    tmp := v
+    memory.copy(&result.bits, &tmp, sizeof T)
+    return result
+}
+
+Value.get :: (self: Value, $T: type_expr) -> T {
+    v: T
+    assert(self.kind == Value.of(v).kind, "Wasm scalar type mismatch")
+    bits := self.bits
+    memory.copy(&v, &bits, sizeof T)
+    return v
+}
+
+Input :: union {
+    Inherit: void
+    Discard: void
+    Bytes: str
+    Interactive: void
+    Callback: void
+}
+
+RunOptions :: struct {
+    jit, debug: bool
+    debug_socket: str
+    args, paths: [] str
+    stdin: Input
+    stdout, stderr: StreamMode
+    timeout_ms, stdout_limit, stderr_limit: u32
+    // Synchronous handlers execute on the controlling host thread.
+    read: () -> str
+    write: (stream: EventKind, bytes: str) -> void
+    callback: (vm: &VM, event: &ExecutionEvent) -> Value
+}
+
+RunResult :: struct {
+    status: RunStatus
+    exit_code: i32
+    stdout_truncated, stderr_truncated: bool
+    elapsed_ns, peak_memory: u64
+    value: Value
+    stdout, stderr, message, trace, packed: str
+}
+
+RunResult.free :: (use self: &#Self) {
+    delete(&stdout)
+    delete(&stderr)
+    delete(&message)
+    delete(&trace)
+    delete(&packed)
+}
+
+ExecutionEvent :: struct {
+    kind: EventKind
+    thread_id, request_id: u32
+    bytes, module, name: str
+    args: [] Value
+}
+
+ExecutionEvent.free :: (use self: &#Self) {
+    delete(&bytes)
+    delete(&module)
+    delete(&name)
+    delete(&args)
+}
+
+Signature :: struct {
+    module, name, metadata: str
+    params: [] ValueKind
+    result: ValueKind
+}
+
+Signature.free :: (use self: &#Self) {
+    delete(&module)
+    delete(&name)
+    delete(&metadata)
+    delete(&params)
+}
+
+VM :: struct {
+    handle: i64
+    read: () -> str
+    write: (stream: EventKind, bytes: str) -> void
+    callback: (vm: &VM, event: &ExecutionEvent) -> Value
+}
+
+#local OptionsWire :: struct {
+    jit, debug: i32
+    input: StreamMode
+    output, err: StreamMode
+    timeout, out_limit, err_limit: u32
+    bytes, socket: str
+    args, paths: [] str
+}
+
+#local ResultWire :: struct {
+    status: RunStatus
+    code, out_cut, err_cut: i32
+    elapsed, peak: u64
+    value: Value
+}
+
+VM.make :: (options := RunOptions.{}) -> ?VM {
+    o := OptionsWire.{~~options.jit, ~~options.debug, .Inherit, options.stdout, options.stderr,
+                     options.timeout_ms, options.stdout_limit, options.stderr_limit,
+                     "", options.debug_socket, options.args, options.paths}
+    switch options.stdin {
+        case .Bytes as bytes { o.input = .Bytes; o.bytes = bytes; }
+        case .Discard do o.input = .Discard
+        case .Interactive do o.input = .Interactive
+        case .Callback do o.input = .Callback
+        case .Inherit {}
+    }
+    h := native.embed_create(&o)
+    if h == 0 do return .None
+    return .{ Some = .{h, options.read, options.write, options.callback} }
+}
+
+VM.destroy :: (use self: &#Self) {
+    native.embed_destroy(handle)
+    handle = 0
+}
+
+#local copy_buffer :: (h: i64, field: i32, $T: type_expr = u8) -> [] T {
+    n := native.embed_buffer(h, field, "")
+    if n == 0 do return .[]
+    data := make([] T, n / sizeof T)
+    native.embed_buffer(h, field, .{~~data.data, n})
+    return data
+}
+
+VM.load :: (self: &VM, wasm: str) -> RunStatus {
+    return ~~native.embed_load(self.handle, wasm)
+}
+
+/// Returns a newly allocated copy. Free it with delete.
+VM.debug_socket :: (self: &VM) -> str { return copy_buffer(self.handle, 14); }
+/// Returns a newly allocated diagnostic from the loader.
+VM.error :: (self: &VM) -> str { return copy_buffer(self.handle, 9); }
+VM.jit :: (self: &VM) -> bool { return native.embed_jit(self.handle); }
+
+VM.define_function :: (self: &VM, module, name: str, params: [] ValueKind, result := ValueKind.Void) -> RunStatus {
+    return ~~native.embed_define(self.handle, module, name, params.data, params.count, ~~result)
+}
+
+VM.signature :: (use self: &VM, imports: bool, index: u32) -> ?Signature {
+    result: i32
+    if !native.embed_signature(handle, imports, index, &result) do return .None
+    return .{ Some = .{copy_buffer(handle, 10), copy_buffer(handle, 11), copy_buffer(handle, 12),
+                       copy_buffer(handle, 13, ValueKind), ~~result} }
+}
+
+VM.read_memory :: (self: &VM, offset: u32, data: [] u8) -> bool {
+    return native.embed_memory(self.handle, false, offset, data)
+}
+VM.write_memory :: (self: &VM, offset: u32, data: [] u8) -> bool {
+    return native.embed_memory(self.handle, true, offset, data)
+}
+
+VM.start :: (self: &VM, name := "_start", args: [] Value = .[]) -> RunStatus {
+    return ~~native.embed_start(self.handle, name, args.data, args.count)
+}
+VM.fd :: (self: &VM) -> i32 { return native.embed_fd(self.handle); }
+VM.cancel :: (self: &VM) { native.embed_cancel(self.handle); }
+VM.send_input :: (self: &VM, data: str) -> bool { return native.embed_input(self.handle, data); }
+VM.close_input :: (self: &VM) { native.embed_close_input(self.handle); }
+VM.reply :: (self: &VM, id: u32, value := Value.{}, error := "") -> bool {
+    v := value
+    return native.embed_reply(self.handle, id, &v, error)
+}
+
+VM.wait :: (use self: &VM, timeout_ms := -1) -> ?ExecutionEvent {
+    event: ExecutionEvent
+    if !native.embed_wait(handle, timeout_ms, &event) do return .None
+    event.bytes = copy_buffer(handle, 5)
+    event.module = copy_buffer(handle, 6)
+    event.name = copy_buffer(handle, 7)
+    event.args = copy_buffer(handle, 8, Value)
+    return .{ Some = event }
+}
+VM.poll :: (self: &VM) -> ?ExecutionEvent { return self->wait(0); }
+
+#local collect_result :: (h: i64, r: ResultWire) -> RunResult {
+    return .{r.status, r.code, r.out_cut != 0, r.err_cut != 0, r.elapsed, r.peak, r.value,
+             copy_buffer(h, 0), copy_buffer(h, 1), copy_buffer(h, 2), copy_buffer(h, 3), copy_buffer(h, 4)}
+}
+
+VM.take_result :: (use self: &VM) -> ?RunResult {
+    r: ResultWire
+    if !native.embed_finish(handle, &r) do return .None
+    return .{ Some = collect_result(handle, r) }
+}
+
+VM.start_packed :: (self: &VM, name: str, data: str) -> RunStatus {
+    return ~~native.embed_start_packed(self.handle, name, data)
+}
+
+VM.reply_packed :: (self: &VM, id: u32, data: str) -> bool {
+    return native.embed_reply_packed(self.handle, id, data)
+}
+
+/// Arguments and results use OSAD field order for the supported Onyx types.
+/// Pass values matching the exported Onyx signature, including integer widths.
+VM.invoke :: (self: &VM, name: str, args: ..any) -> RunResult {
+    writer, stream := io.Writer.string_builder()
+    defer cfree(stream)
+    defer delete(stream)
+    for arg in args {
+        if !osad.serialize(any.{arg.data, arg.type}, &writer) {
+            return .{status=.Host_Error}
+        }
+    }
+    return self->call_packed(name, str.as_str(stream))
+}
+
+/// Returned slices belong to the supplied allocator, independent of this result.
+RunResult.unpack :: (self: &RunResult, $T: type_expr, allocator := context.allocator) -> ?T {
+    if self.status != .Completed do return .None
+    return osad.deserialize(T, self.packed, allocator)
+}
+
+VM.call_packed :: (self: &VM, name: str, data: str) -> RunResult {
+    return pump_execution(self, self->start_packed(name, data))
+}
+
+VM.call :: (self: &VM, name: str, args: [] Value = .[]) -> RunResult {
+    return pump_execution(self, self->start(name, args))
+}
+
+#local pump_execution :: (self: &VM, status: RunStatus) -> RunResult {
+    if status != .Completed do return .{status=status}
+    while true {
+        event := self->wait()->unwrap()
+        defer event->free()
+        switch event.kind {
+            case .Finished do return self->take_result()->unwrap()
+            case .Call {
+                if self.callback != null_proc {
+                    self->reply(event.request_id, self.callback(self, &event))
+                } else {
+                    self->reply(event.request_id, error="Missing host callback")
+                }
+            }
+            case .Input {
+                bytes := str.{}
+                if self.read != null_proc do bytes = self.read()
+                if bytes.count > 0 do self->send_input(bytes)
+                else do self->close_input()
+            }
+            case .Stdout, .Stderr {
+                if self.write != null_proc do self.write(event.kind, event.bytes)
+            }
+            case _ {}
+        }
+    }
+    return .{status=.Host_Error}
+}
+
+VM.initialize :: (self: &VM) -> RunResult { return self->call("_initialize"); }
+VM.run :: (self: &VM) -> RunResult { return self->call("_start"); }
+
+execute :: (wasm: str, options := RunOptions.{}) -> RunResult {
+    vm := VM.make(options) ?? .{}
+    if vm.handle == 0 do return .{status=.Unsupported}
+    defer vm->destroy()
+    status := vm->load(wasm)
+    if status != .Completed do return .{status=status, message=vm->error()}
+    return vm->run()
+}

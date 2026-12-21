@@ -3,6 +3,7 @@
 
 wasm_config_t *wasm_config_new() {
     wasm_config_t *config = malloc(sizeof(*config));
+    config->embedded = false;
     config->debug_enabled = false;
     config->jit_enabled   = false;
     config->listen_path   = "/tmp/ovm-debug.0000";

@@ -631,6 +631,8 @@ static void debug_session_handler(debug_state_t *debug) {
         // If there are no functions on the main thread,
         // assume the program has exited and do not continue to
         // do anything.
+        if (!debug->debug_thread_running) return;
+        if (!bh_arr_length(debug->threads)) continue;
         if (debug->threads[0]->ovm_state->call_depth <= 0) {
             debug->debug_thread_running = false;
             return;
@@ -711,7 +713,11 @@ static void debug_session_handler(debug_state_t *debug) {
         }
 
         if (debug->send_buffer.length > 0) {
+#ifdef MSG_NOSIGNAL
+            send(debug->client_fd, debug->send_buffer.data, debug->send_buffer.length, MSG_NOSIGNAL);
+#else
             send(debug->client_fd, debug->send_buffer.data, debug->send_buffer.length, 0);
+#endif
             bh_buffer_clear(&debug->send_buffer);
         }
 
@@ -723,37 +729,28 @@ static void debug_session_handler(debug_state_t *debug) {
 
 void *__debug_thread_entry(void * data) {
     debug_state_t *debug = data;
-    debug->debug_thread_running = true;
 
-    // Set up socket listener
-    // Wait for initial connection/handshake before entering loop.
-
-    debug->listen_socket_fd = socket(AF_UNIX, SOCK_STREAM, 0);
-
-    struct sockaddr_un local_addr, remote_addr;
-    local_addr.sun_family = AF_UNIX;
-    strcpy(local_addr.sun_path, debug->listen_path); // TODO: Make this dynamic so mulitple servers can exist at a time.
-    unlink(local_addr.sun_path);                     // TODO: Remove this line for the same reason.
-    int len = strlen(local_addr.sun_path) + 1 + sizeof(local_addr.sun_family);
-    bind(debug->listen_socket_fd, (struct sockaddr *)&local_addr, len);
-
-    //
-    // Currently, there can only be 1 connected debugger instance at a time.
-    listen(debug->listen_socket_fd, 16);
 
     bh_buffer_init(&debug->send_buffer, bh_heap_allocator(), 1024);
 
     while (debug->debug_thread_running) {
-        len = sizeof(struct sockaddr_un);
-        debug->client_fd = accept(debug->listen_socket_fd, (void * restrict)&remote_addr, (socklen_t * restrict)&len);
-
+        struct pollfd listener = {debug->listen_socket_fd, POLLIN, 0};
+        if (poll(&listener, 1, 100) <= 0) continue;
+        int fd = accept(debug->listen_socket_fd, NULL, NULL);
+        if (fd < 0) continue;
+        debug->client_fd = fd;
+#ifdef SO_NOSIGPIPE
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
         debug_session_handler(debug);
 
         close(debug->client_fd);
     }
 
     close(debug->listen_socket_fd);
-    unlink(local_addr.sun_path);
+    unlink(debug->listen_path);
+    bh_buffer_free(&debug->send_buffer);
     return NULL;
 }
 #else

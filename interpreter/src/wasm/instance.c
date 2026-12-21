@@ -120,9 +120,8 @@ static wasm_trap_t *wasm_to_ovm_func_call_binding(void *vbinding, const wasm_val
         wasm_byte_vec_t msg;
         const char *reason = binding->state->trap_message;
         if (!reason) reason = "Hit error";
-        wasm_byte_vec_new(&msg, strlen(reason), reason);
-        wasm_trap_t *trap = wasm_trap_new(binding->instance->store, (void *) &msg);
-        return trap;
+        msg = (wasm_message_t){strlen(reason), (char *)reason};
+        return ovm_instance_trap(binding->instance->store, binding->instance, &msg);
     }
 
     if (!res || res->size == 0) return NULL;
@@ -243,7 +242,7 @@ static const char *prepare_instance(wasm_instance_t *instance, const wasm_extern
                 wasm_memory_t *memory = wasm_extern_as_memory(imports->data[i]);
                 bh_arr_push(instance->memories, memory);
 
-                memory->inner.memory.engine = ovm_engine;
+                if (!memory->inner.memory.engine) memory->inner.memory.engine = ovm_engine;
                 break;
             }
 
@@ -388,7 +387,7 @@ static const char *prepare_instance(wasm_instance_t *instance, const wasm_extern
 
 static wasm_trap_t *trap_from_text(wasm_store_t *store, const char *text) {
     wasm_message_t msg;
-    wasm_byte_vec_new(&msg, strlen(text), (const wasm_byte_t *)text);
+    msg = (wasm_message_t){strlen(text), (char *)text};
     return wasm_trap_new(store, &msg);
 }
 
@@ -437,7 +436,7 @@ wasm_instance_t *wasm_instance_new(wasm_store_t *store, const wasm_module_t *mod
         return NULL;
     }
 
-    fori (i, 0, (int) instance->module->data_count) {
+    if (!store->instance) fori (i, 0, (int) instance->module->data_count) {
         struct wasm_data_t *datum = &instance->module->data_entries[i];
         if (datum->passive || datum->length == 0 || !datum->data) continue;
         if ((u64)datum->offset + datum->length > memory_size) {
@@ -459,6 +458,8 @@ void wasm_instance_delete(wasm_instance_t *instance) {
     if (!instance) return;
 
     if (instance->store && instance->store->instance == instance) {
+        if (instance->state && instance->state->engine->debug)
+            debug_host_stop(instance->state->engine->debug);
         instance->store->instance = NULL;
     }
 

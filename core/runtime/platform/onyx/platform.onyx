@@ -177,8 +177,8 @@ __args :: (allocator: Allocator) -> [] cstr {
     MAIN_FUNCTION :: () {}
 }
 
-/// Host entry point responsible for runtime initialization and application startup.
-__start :: () {
+/// Prepare standard streams for either execution entry point.
+__prepare_stdio :: () {
     fd: FileData;
     __file_get_standard(1, &fd);
     __stdout = .{
@@ -197,7 +197,11 @@ __start :: () {
         .{ &__file_stream_vtable, .Block_On_Read },
         fd
     };
+}
 
+/// Host entry point responsible for runtime initialization and application startup.
+__start :: () {
+    __prepare_stdio();
     __runtime_initialize();
     context.thread_id = 0;
 
