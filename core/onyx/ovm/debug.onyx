@@ -1,0 +1,427 @@
+/// Synchronous OVM debugger client. Open one Session per Unix socket and
+/// close it once. Query results use context.temp_allocator and are snapshots
+/// of a stop. Copy values you need to keep across a temporary storage reset.
+package onyx.ovm.debug
+
+use core {*}
+
+ALL_THREADS :: 0xffffffff
+
+Step :: enum (u32) { Line :: 1; Instruction; Over; Out; }
+Reason :: enum (u32) { Disconnected; Entry; Step; Exception; Breakpoint; Pause; }
+Event :: struct { reason: Reason; thread: u32; breakpoint: u32; }
+Thread :: struct { id: u32; name: str; }
+Frame :: struct { name: str; file: str; line: u32; pc: u32; }
+Breakpoint :: struct { id: u32; file: str; requested: u32; line: u32; }
+Variable :: struct {
+    name: str;
+    value: str;
+    type_name: str;
+    index: u32;
+    children: bool;
+    address: u32;
+}
+Instruction :: struct { pc: u32; text: str; file: str; line: u32; }
+
+Session :: struct {
+    socket: net.Socket;
+    connected: bool;
+    failure: str;
+    sequence: u32;
+    revision: u32;
+    events: [..] Event;
+    input: [4096] u8;
+    start, end: u32;
+    output: [..] u8;
+}
+
+#local Command :: enum (u32) {
+    Nop; Resume; Pause; Break; Clear; Step; Trace; Threads; Variables;
+    Read; Write; Disassemble; Breakpoints; Delete; Info; Globals;
+}
+
+Session.connect :: (s: &Session, path: str) -> bool {
+    if s.connected || path.count == 0 || path.count >= 104 do return false;
+    sock := net.socket_create(.Unix, .Stream, .ANY).Ok->or_return(false);
+    addr: net.SocketAddress;
+    net.make_unix_address(&addr, path);
+    if sock->connect(&addr) != .None {
+        sock->close();
+        return false;
+    }
+    *s = .{ socket = sock, connected = true };
+    return true;
+}
+
+Session.close :: (s: &Session) {
+    if s.socket.alive do s.socket->close();
+    s.connected = false;
+    Array.free(&s.events);
+    Array.free(&s.output);
+}
+
+#local fail :: (s: &Session, why: str) {
+    s.connected = false;
+    s.failure = why;
+}
+
+#local receive :: (s: &Session, destination: [] u8) {
+    dest := destination;
+    while dest.count > 0 && s.connected {
+        if s.start == s.end {
+            n := s.socket->recv_into(s.input);
+            if n <= 0 do return fail(s, "Connection closed");
+            s.start = 0;
+            s.end = n;
+        }
+        count := math.min(dest.count, s.end - s.start);
+        memory.copy(dest.data, &s.input[s.start], count);
+        s.start += count;
+        str.advance(&dest, count);
+    }
+}
+
+#local word :: (s: &Session) -> u32 {
+    n: u32;
+    receive(s, .{ ~~&n, 4 });
+    return n;
+}
+
+#local flag :: (s: &Session) -> bool {
+    b: u8;
+    receive(s, .{ &b, 1 });
+    return b != 0;
+}
+
+#local read_bytes :: (s: &Session) -> str {
+    n := word(s);
+    if n > 16 * 1024 * 1024 {
+        fail(s, "Oversized debugger response");
+        return "";
+    }
+    result := make([] u8, n, context.temp_allocator);
+    receive(s, result);
+    return result;
+}
+
+#local put :: (s: &Session, n: u32) {
+    value := n;
+    Array.concat(&s.output, str.{ ~~&value, 4 });
+}
+
+#local put_bytes :: (s: &Session, data: str) {
+    put(s, data.count);
+    Array.concat(&s.output, data);
+}
+
+#local begin :: (s: &Session, cmd: Command) {
+    Array.clear(&s.output);
+    s.sequence += 1;
+    if s.sequence == 0xffffffff do s.sequence = 1;
+    put(s, s.sequence);
+    put(s, ~~cmd);
+}
+
+#local read_event :: (s: &Session, kind: u32) {
+    a := word(s);
+    b := word(s);
+    if !s.connected do return;
+    switch kind {
+        case 1 do s.events << .{ .Breakpoint, b, a };
+        case 2 do s.events << .{ cast(Reason) b, a, 0 };
+        case _ do fail(s, "Invalid debugger event");
+    }
+}
+
+// A stop may precede the response to an unrelated request.
+#local request :: (s: &Session) {
+    data: str = s.output;
+    while data.count > 0 && s.connected {
+        n := s.socket->send(data);
+        if n <= 0 do return fail(s, "Debugger send failed");
+        str.advance(&data, n);
+    }
+    while s.connected {
+        kind := word(s);
+        if kind == 0xffffffff {
+            if word(s) != s.sequence do fail(s, "Mismatched debugger response");
+            return;
+        }
+        read_event(s, kind);
+    }
+}
+
+/// True when a stop or disconnect is available. Timeout is in milliseconds.
+Session.ready :: (s: &Session, timeout := 0) -> bool {
+    if !s.connected || s.events.count > 0 || s.start < s.end do return true;
+    return s.socket->poll(timeout) != .No_Change;
+}
+
+/// Query after the initial stop. Revision zero is a legacy server that
+/// acknowledges unknown commands with an empty response.
+Session.info :: (s: &Session) -> (revision: u32, symbols: bool) {
+    begin(s, .Info);
+    request(s);
+    if s.start == s.end && s.socket->poll(1000) != .Readable do return 0, false;
+    revision = word(s);
+    s.revision = revision;
+    symbols = flag(s);
+    return;
+}
+
+Session.wait :: (s: &Session) -> Event {
+    while s.events.count == 0 && s.connected do read_event(s, word(s));
+    if s.events.count == 0 do return .{};
+    return Array.remove_at(&s.events, 0);
+}
+
+Session.resume :: (s: &Session, thread: u32 = ALL_THREADS) -> bool {
+    begin(s, .Resume);
+    put(s, thread);
+    request(s);
+    return flag(s);
+}
+
+Session.pause :: (s: &Session, thread: u32 = ALL_THREADS) {
+    begin(s, .Pause);
+    put(s, thread);
+    request(s);
+}
+
+Session.step :: (s: &Session, thread: u32, mode: Step) {
+    begin(s, .Step);
+    put(s, ~~mode);
+    put(s, thread);
+    request(s);
+}
+
+/// Request line zero to break on an exact function name instead of a file.
+/// A resolved line of zero indicates a pending breakpoint.
+Session.set_breakpoint :: (s: &Session, file: str, line: u32) -> Breakpoint {
+    if !file || file.count > 4096 do return .{id=0xffffffff};
+    begin(s, .Break);
+    put_bytes(s, file);
+    put(s, line);
+    request(s);
+    flag(s);
+    id := word(s);
+    return .{ id, file, line, word(s) };
+}
+
+Session.clear :: (s: &Session, file: str) -> bool {
+    if !file || file.count > 4096 do return false;
+    begin(s, .Clear);
+    put_bytes(s, file);
+    request(s);
+    return flag(s);
+}
+
+Session.delete_breakpoint :: (s: &Session, id: u32) -> bool {
+    begin(s, .Delete);
+    put(s, id);
+    request(s);
+    return flag(s);
+}
+
+Session.breakpoints :: (s: &Session) -> [] Breakpoint {
+    begin(s, .Breakpoints);
+    request(s);
+    result := Array.make(Breakpoint, allocator=context.temp_allocator);
+    for word(s) {
+        if !s.connected do break;
+        bp: Breakpoint;
+        bp.id = word(s);
+        bp.file = read_bytes(s);
+        bp.requested = word(s);
+        bp.line = word(s);
+        result << bp;
+    }
+    return result;
+}
+
+Session.threads :: (s: &Session) -> [] Thread {
+    begin(s, .Threads);
+    request(s);
+    result := Array.make(Thread, allocator=context.temp_allocator);
+    for word(s) {
+        if !s.connected do break;
+        id := word(s);
+        result << .{ id, read_bytes(s) };
+    }
+    return result;
+}
+
+Session.trace :: (s: &Session, thread: u32) -> [] Frame {
+    begin(s, .Trace);
+    put(s, thread);
+    request(s);
+    result := Array.make(Frame, allocator=context.temp_allocator);
+    for word(s) {
+        if !s.connected do break;
+        f: Frame;
+        f.name = read_bytes(s);
+        f.file = read_bytes(s);
+        f.line = word(s);
+        f.pc = word(s);
+        result << f;
+    }
+    return result;
+}
+
+/// Start with an empty path. Append each returned index to inspect children.
+Session.variables :: (s: &Session, thread: u32, frame: u32 = 0, path: [] u32 = .{}) -> [] Variable {
+    return query_variables(s, .Variables, thread, frame, path, "");
+}
+
+/// Globals belong to the selected frame's module. Filter by a substring of
+/// the qualified name before formatting values. Requires protocol revision 2.
+Session.globals :: (s: &Session, thread: u32, frame: u32 = 0, path: [] u32 = .{}, filter: str = "") -> [] Variable {
+    if s.revision == 1 do return .{};
+    return query_variables(s, .Globals, thread, frame, path, filter);
+}
+
+#local query_variables :: (s: &Session, cmd: Command, thread, frame: u32, path: [] u32, filter: str) -> [] Variable {
+    if path.count > 128 || filter.count > 4096 do return .{};
+    begin(s, cmd);
+    if cmd == .Globals do put_bytes(s, filter);
+    put(s, frame);
+    put(s, thread);
+    put(s, path.count);
+    for index in path do put(s, index);
+    request(s);
+    result := Array.make(Variable, allocator=context.temp_allocator);
+    while s.connected && word(s) == 0 {
+        v: Variable;
+        v.name = read_bytes(s);
+        // Older runtimes include the parent name in a dereference child.
+        if path.count > 0 && str.starts_with(v.name, "*") do v.name = "*";
+        v.value = read_bytes(s);
+        v.type_name = read_bytes(s);
+        v.index = word(s);
+        v.children = flag(s);
+        v.address = word(s);
+        result << v;
+    }
+    return result;
+}
+
+Session.read_memory :: (s: &Session, addr, count: u32) -> [] u8 {
+    begin(s, .Read);
+    put(s, addr);
+    put(s, count);
+    request(s);
+    return read_bytes(s);
+}
+
+Session.write_memory :: (s: &Session, addr: u32, data: [] u8) -> u32 {
+    if data.count > 65520 do return 0;
+    begin(s, .Write);
+    put(s, addr);
+    put_bytes(s, data);
+    request(s);
+    return word(s);
+}
+
+Session.disassemble :: (s: &Session, pc, count: u32) -> [] Instruction {
+    begin(s, .Disassemble);
+    put(s, pc);
+    put(s, count);
+    request(s);
+    result := Array.make(Instruction, allocator=context.temp_allocator);
+    file := "";
+    while s.connected && word(s) == 0 {
+        text := read_bytes(s);
+        line := word(s);
+        if flag(s) do file = read_bytes(s);
+        result << .{ pc + result.count, text, file, line };
+    }
+    return result;
+}
+
+Inspection :: struct {
+    variable: Variable;
+    path: [] u32;
+    is_global: bool;
+}
+
+/// Prefer the longest qualified match. Short names must be unambiguous.
+#local find_global :: (s: &Session, thread, frame: u32, expression, first: str) -> ? Variable {
+    best: Variable;
+    length := 0;
+    ambiguous := false;
+    for v in s->globals(thread, frame, filter=first) {
+        n := v.name.count;
+        if !str.starts_with(expression, v.name) ||
+           (expression.count > n && expression[n] != '.' && expression[n] != '[') {
+            leaf := v.name[str.last_index_of(v.name, '.')+1 .. v.name.count];
+            if leaf != first do continue;
+            n = first.count;
+        }
+        if n < length do continue;
+        ambiguous = n == length;
+        best = v;
+        length = n;
+    }
+    if length == 0 || ambiguous do return .None;
+    return .{ Some = best };
+}
+
+/// Resolve a local, global, field or index without executing debuggee code.
+Session.inspect :: (s: &Session, thread, frame: u32, expression: str) -> ? Inspection {
+    path := Array.make(u32, allocator=context.temp_allocator);
+    rest := expression;
+    is_global := false;
+    while rest.count > 0 && path.count < 128 {
+        name := str.read_until_any(&rest, 0, '.', '[');
+        depth := path.count;
+        if name.count == 0 && str.starts_with(rest, "[") {
+            end := str.index_of(rest, ']');
+            if depth == 0 || end < 2 || end > 11 do return .None;
+            digits := rest[1 .. end];
+            for digit in digits do if !digit->is_num() do return .None;
+            index := conv.parse_int(digits);
+            if index > 0xffffffff do return .None;
+            name = tprintf("[{}]", index);
+            str.advance(&rest, end+1);
+
+            // Ask for one element, retaining the returned child index for
+            // subsequent fields. Older servers return an empty list here.
+            if s.revision >= 2 && depth <= 126 {
+                path << 0xffffffff;
+                path << cast(u32) index;
+            }
+        }
+        found := false;
+        values := s->globals(thread, frame, path) if is_global else s->variables(thread, frame, path);
+        if path.count != depth {
+            path.count = depth;
+            if !values {
+                values = s->globals(thread, frame, path) if is_global else s->variables(thread, frame, path);
+            }
+        }
+        selected: Variable;
+        for v in values {
+            if v.name != name do continue;
+            selected = v;
+            found = true;
+            break;
+        }
+        if !found {
+            if path.count != 0 do return .None;
+            global := find_global(s, thread, frame, expression, name);
+            if !global do return .None;
+            selected = global->unwrap();
+            is_global = true;
+            if str.starts_with(expression, selected.name) {
+                rest = expression;
+                str.advance(&rest, selected.name.count);
+            }
+        }
+        path << selected.index;
+        if rest.count == 0 do return .{ Some = .{ selected, path, is_global } };
+        if !selected.children do return .None;
+        if str.starts_with(rest, ".") do str.advance(&rest);
+        elseif !str.starts_with(rest, "[") do return .None;
+    }
+    return .None;
+}

@@ -1,0 +1,412 @@
+package main
+
+#wasm_section "onyx-command-description" "Debug an Onyx program in OVM"
+#load "core:onyx/ovm/debug"
+#load "./debug_ui"
+#load "./debug_input"
+#load "./debug_layout"
+
+use core {*}
+use onyx.ovm.debug
+
+usage :: """
+onyx debug [--tui] [--entry] program.onyx [-- program arguments]
+onyx debug [--tui] --attach socket
+"""
+
+help :: """
+Execution
+  c, continue                            Resume all threads
+  s, step       n, next      finish      Step into, over, or out of a call
+  si, stepi                              Execute one OVM instruction
+
+Breakpoints
+  b, break FILE:LINE | LINE | FUNCTION   Set a breakpoint, including before load
+  bl, breaks                             List breakpoints and resolved lines
+  d, delete ID                           Delete one breakpoint
+
+Navigation
+  bt, backtrace                          Show frames, newest first
+  f, frame N    up    down               Select a frame
+  threads       thread ID                List threads or select a stopped thread
+  l, list [LINE|+|-]                     Show source or page forward/back
+  PgUp / PgDn   Ctrl-L                   Page source or redraw panels
+  layout src | off                       Switch between panels and scrollback
+  context N | auto                       Set lines above and below each stop
+
+Inspection
+  watch [EXPR]    unwatch ID             Show expressions at stops or remove one
+  locals        globals [FILTER]         List locals or module globals
+  p, print [PACKAGE.]NAME[0].field       Inspect or expand a value
+  x ADDRESS [COUNT]                      Read memory in hex (decimal or 0x address)
+  dis [COUNT]                            Disassemble at the selected PC
+
+Session
+  q, quit                                End a launch or detach from an attachment
+  h, help                                Show commands. Enter repeats a step.
+  Up / Down     Tab                      Recall or complete commands
+"""
+
+Debugger :: struct {
+    session: debug.Session;
+    thread: u32;
+    frame: u32;
+    list_start, list_end: i32;
+    browse: u32;
+    reason: debug.Reason;
+    history: [..] str;
+    watches: [..] Watch;
+    next_watch: u32;
+}
+
+number :: (input: str) -> ? u32 {
+    text := input;
+    base: u32 = 10;
+    if str.starts_with(text, "0x") {
+        base = 16;
+        str.advance(&text, 2);
+    }
+    if text.count == 0 || text.count > 10 do return .None;
+    for ch in text {
+        if ch >= '0' && ch <= '9' do continue;
+        if base == 16 && ((ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) do continue;
+        return .None;
+    }
+    n := conv.parse_int(text, base);
+    if n > 0xffffffff do return .None;
+    return .{ Some = ~~n };
+}
+
+take :: (input: &str) -> str {
+    part := str.read_until_any(input, 0, ' ', '\t');
+    str.strip_whitespace(input);
+    return part;
+}
+
+inspect :: (db: &Debugger, expression: str) {
+    path: [] u32;
+    is_global := false;
+    if expression.count > 0 {
+        value := db.session->inspect(db.thread, db.frame, expression);
+        if !value { printf("{}No such value: {}{}\n", style(.Error), clean(expression), style(.Normal)); return; }
+        inspection := value->unwrap();
+        show_value(inspection.variable, full=true);
+        if !inspection.variable.children || is_string(inspection.variable) do return;
+        path = inspection.path;
+        is_global = inspection.is_global;
+    }
+    values := db.session->globals(db.thread, db.frame, path) if is_global else db.session->variables(db.thread, db.frame, path);
+    shown := false;
+    for v in values {
+        if v.name == "__stack_trace" do continue;
+        show_value(v, path.count > 0);
+        shown = true;
+    }
+    if !shown do println("No visible variables");
+}
+
+stopped :: (db: &Debugger, event: debug.Event) {
+    if event.reason == .Disconnected do return;
+    db.reason = event.reason;
+    db.thread = event.thread;
+    db.frame = 0;
+    if ui.interactive do print("\n");
+    print(style(.Error) if event.reason == .Exception else style(.Stop));
+    if event.reason == .Breakpoint do printf("Hit breakpoint {} on thread {}{}\n", event.breakpoint, event.thread, style(.Normal));
+    else do printf("{} on thread {}{}\n", event.reason, event.thread, style(.Normal));
+}
+
+run :: (db: &Debugger, start_at_main, tui: bool) {
+    s := &db.session;
+    event := s->wait();
+    if !s.connected do return;
+    revision, symbols := s->info();
+    if revision == 1 do println("This runtime predates global inspection. Rebuild OVM to enable globals.");
+    if revision != 1 && revision != 2 {
+        println("This CLI needs an OVM runtime with debugger protocol revision 1 or 2.");
+        return;
+    }
+    if !symbols do println("No source information. Rebuild the Wasm with --debug-info or use stepi and dis.");
+    if start_at_main && symbols && event.reason == .Entry {
+        bp := s->set_breakpoint("main", 0);
+        if bp.line != 0 && s->resume() do event = s->wait();
+        if s.connected do s->delete_breakpoint(bp.id);
+        if event.reason == .Breakpoint && event.breakpoint == bp.id do event.reason = .Entry;
+    }
+    if !s.connected do return;
+    resize();
+    if tui do enter_layout();
+    if ui.interactive && !ui.layout {
+        hints := "n next   s step   c continue   h help";
+        if ui.cols >= 72 do hints = "n next   s step   c continue   b LINE   p NAME   layout src   h help";
+        printf("{}{}{}\n", style(.Dim), clip(hints, ui.cols - 1), style(.Normal));
+    }
+    stopped(db, event);
+    reader := io.Reader.make(&stdio.stream);
+    defer reader->free();
+    defer leave_layout();
+    interactive := os.tty_get().stdin_is_tty;
+    defer {
+        for w in db.watches do free_watch(w);
+        Array.free(&db.watches);
+        for entry in db.history do str.free(entry);
+        Array.free(&db.history);
+    }
+    repeat := "";
+    display := true;
+    while s.connected {
+        alloc.clear_temp_allocator();
+        resize();
+        frames := s->trace(db.thread);
+        if !s.connected do break;
+        if db.frame >= frames.count do db.frame = 0;
+        current: debug.Frame;
+        if display do db.browse = 0;
+        if frames.count > 0 {
+            current = frames[db.frame];
+            if display && !ui.layout {
+                show_frame(current, db.frame);
+                radius := math.clamp((ui.rows - 11 - cast(i32) db.watches.count) / 2, 2, 8);
+                if ui.radius >= 0 do radius = ui.radius;
+                if current.line > 0 do source(db, current, current.line, radius);
+                else do disassemble(db, current.pc, 5);
+                show_watches(db);
+            }
+        }
+        if ui.layout {
+            if display do refresh_watches(db);
+            draw_layout(db, frames);
+        }
+        display = false;
+        input := read_command(db, &reader, frames);
+        if input.count == 0 do return;
+        str.strip_whitespace(&input);
+        cmd := take(&input);
+        if cmd == "" do cmd = repeat;
+        repeat = "";
+        mode: debug.Step;
+        switch cmd {
+            case "q", "quit" do return;
+            case "h", "help", "?" do show_help();
+            case "b", "break" {
+                file := current.file;
+                line: u32;
+                colon := str.last_index_of(input, ':');
+                if colon >= 0 {
+                    file = input[0 .. colon];
+                    line = number(input[colon+1 .. input.count]) ?? 0;
+                    if line == 0 || !file { println("Expected FILE:LINE"); continue; }
+                } elseif number(input) as n {
+                    line = n;
+                    if !file || n == 0 { println("Expected a source line"); continue; }
+                } else {
+                    if !input { println("Expected FILE:LINE, LINE or FUNCTION"); continue; }
+                    file = input;
+                }
+                show_break(s->set_breakpoint(file, line));
+            }
+            case "bl", "breaks" {
+                bps := s->breakpoints();
+                if bps.count == 0 do println("No breakpoints");
+                for bp in bps do show_break(bp);
+            }
+            case "d", "delete" {
+                if id := number(input); !id || !s->delete_breakpoint(id->unwrap()) do println("Unknown breakpoint");
+            }
+            case "bt", "backtrace" {
+                for f, i in frames do show_frame(f, i, db.frame == i);
+            }
+            case "up", "down", "f", "frame" {
+                i := number(input) ?? frames.count;
+                if cmd == "up" do i = db.frame + 1;
+                if cmd == "down" do i = db.frame - 1;
+                if i >= frames.count { println("Unknown frame"); continue; }
+                db.frame = i;
+                display = true;
+            }
+            case "threads" {
+                for t in s->threads() {
+                    selected := t.id == db.thread;
+                    printf("{}{} {} {}{}\n", style(.Accent) if selected else "", ">" if selected else " ",
+                           t.id, clean(t.name), style(.Normal));
+                }
+            }
+            case "thread" {
+                id := number(input) ?? 0;
+                if s->trace(id).count == 0 { println("No stopped thread with that ID"); continue; }
+                db.thread = id;
+                db.frame = 0;
+                display = true;
+            }
+            case "layout" {
+                switch input {
+                    case "src" do enter_layout();
+                    case "off" do leave_layout();
+                    case _ { println("Expected layout src or layout off"); continue; }
+                }
+                display = true;
+            }
+            case "l", "list" {
+                radius := ui.source_radius if ui.layout else math.clamp((ui.rows - 5) / 2, 3, 20);
+                line := current.line;
+                if input == "+" do line = ~~(db.list_end + radius + 1);
+                elseif input == "-" do line = ~~math.max(1, db.list_start - radius - 1);
+                elseif input {
+                    line = number(input) ?? 0;
+                    if line == 0 { println("Expected a line number, + or -"); continue; }
+                }
+                if ui.layout {
+                    db.browse = line if input else 0;
+                } else {
+                    source(db, current, line, radius, paging=input == "+" || input == "-", expand=true);
+                }
+            }
+            case "context" {
+                if input == "auto" do ui.radius = -1;
+                else {
+                    n := number(input) ?? 101;
+                    if n > 100 { println("Expected context 0..100 or auto"); continue; }
+                    ui.radius = ~~n;
+                }
+                display = true;
+            }
+            case "watch" {
+                if input {
+                    duplicate := false;
+                    for w in db.watches do if w.expr == input do duplicate = true;
+                    if !duplicate {
+                        db.next_watch += 1;
+                        db.watches << .{ id = db.next_watch, expr = str.copy(input) };
+                    }
+                }
+                if !db.watches do println("No watches");
+                if ui.layout && input do refresh_watches(db);
+                else do show_watches(db);
+            }
+            case "unwatch" {
+                id := number(input) ?? 0;
+                removed := false;
+                for w, i in db.watches {
+                    if w.id != id do continue;
+                    free_watch(Array.remove_at(&db.watches, i));
+                    removed = true;
+                    break;
+                }
+                if !removed do println("Unknown watch");
+            }
+            case "locals" do inspect(db, "");
+            case "globals" {
+                values := db.session->globals(db.thread, db.frame, filter=input);
+                if !values do println("No matching globals");
+                for v in values do show_value(v);
+            }
+            case "p", "print" do inspect(db, input);
+            case "dis", "disassemble" do disassemble(db, current.pc, number(input) ?? 10);
+            case "x" {
+                address := number(take(&input));
+                if !address { println("Expected a memory address"); continue; }
+                data := s->read_memory(address->unwrap(), number(input) ?? 16);
+                show_memory(address->unwrap(), data);
+            }
+            case "c", "continue" {
+                if !s->resume() do continue;
+                if interactive && !s->ready(75) {
+                    println("Running. Press Enter to pause.");
+                    while !s->ready(50) {
+                        if io.Stream.poll(os.stdin, .Read, 0).Ok ?? false {
+                            reader->read_line(allocator=context.temp_allocator);
+                            s->pause();
+                            break;
+                        }
+                    }
+                }
+                stopped(db, s->wait());
+                display = true;
+            }
+            case "s", "step" do mode = .Line;
+            case "si", "stepi" do mode = .Instruction;
+            case "n", "next" do mode = .Over;
+            case "finish", "out" do mode = .Out;
+            case "" do continue;
+            case _ do println("Unknown command. Type help for commands.");
+        }
+        if cast(u32) mode != 0 {
+            repeat = switch mode {
+                case .Line => "s";
+                case .Over => "n";
+                case .Instruction => "si";
+                case _ => "finish";
+            };
+            if frames.count == 0 { println("Select a stopped thread"); continue; }
+            s->step(db.thread, mode);
+            stopped(db, s->wait());
+            display = true;
+        }
+    }
+}
+
+main :: () {
+    args := os.args();
+    tui := args.count > 1 && args[1] == "--tui";
+    if tui do args = args[1 .. args.count];
+    if args.count < 2 || args[1] == "--help" {
+        println(usage);
+        println(help);
+        return;
+    }
+    tty := os.tty_get();
+    ui.radius = -1;
+    ui.interactive = tty.stdin_is_tty && tty.stdout_is_tty;
+    ui.edit = ui.interactive && (os.env("TERM", context.temp_allocator) ?? "") != "dumb";
+    ui.color = ui.edit && !(os.env("NO_COLOR", context.temp_allocator) ?? "");
+    ui.cwd = aprintf("{}/", os.getcwd());
+    defer str.free(ui.cwd);
+    db: Debugger;
+    attached := args[1] == "--attach";
+    entry := args[1] == "--entry";
+    if (attached || entry) && args.count < 3 { println(usage); return; }
+    socket_path := "";
+    child: os.Process;
+    if attached {
+        socket_path = args[2];
+    } else {
+        socket_path = aprintf("/tmp/onyx-{}-{}.sock", os.time(), random.int());
+        command := Array.make(str);
+        defer Array.free(&command);
+        command << "run";
+        command << "--debug";
+        command << "--debug-socket";
+        command << socket_path;
+        Array.concat(&command, args[(2 if entry else 1) .. args.count]);
+        opts: os.ProcessSpawnOpts;
+        root := os.env("ONYX_PATH") ?? "";
+        executable := tprintf("{}/bin/onyx", root);
+        if !os.File.exists(executable) do executable = "onyx";
+        child = os.Process.spawn(executable, command, &opts);
+    }
+    for 500 {
+        if db.session->connect(socket_path) do break;
+        if attached do break;
+        os.sleep(20);
+    }
+    if !db.session.connected {
+        printf("Cannot connect to {}\n", socket_path);
+        if !attached {
+            child->kill();
+            child->wait();
+            child->destroy();
+        }
+        os.exit(1);
+    }
+    run(&db, !entry && !attached, tui);
+    quit := db.session.connected;
+    if quit && !attached do child->kill();
+    db.session->close();
+    if db.session.failure && db.session.failure != "Connection closed" do println(db.session.failure);
+    if !attached {
+        child->wait();
+        child->destroy();
+        os.File.remove(socket_path);
+        if !quit do printf("Process exited with code {}\n", child.exit_code);
+    }
+}

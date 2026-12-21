@@ -1,0 +1,196 @@
+package main
+
+use core {*}
+use onyx.ovm.debug
+
+// Only the prompt owns raw mode. The program runs with the original TTY.
+read_key :: (timeout := -1) -> u8 {
+    if !(io.Stream.poll(os.stdin, .Read, timeout).Ok ?? false) do return 0;
+    buf: [1] u8;
+    if (io.Stream.read(os.stdin, buf).Ok ?? 0) == 0 do return 0;
+    return buf[0];
+}
+
+prompt :: () {
+    printf("{}(ovm){} ", style(.Accent), style(.Normal));
+    io.Stream.flush(&stdio.stream);
+}
+
+complete_command :: (prefix: str) -> str {
+    commands := str.[
+        "backtrace", "break", "breaks", "continue", "context", "delete", "disassemble",
+        "down", "finish", "frame", "globals", "help", "layout", "list", "locals", "next", "print",
+        "quit", "step", "stepi", "thread", "threads", "unwatch", "up", "watch", "x"
+    ];
+    match := "";
+    col := 0;
+    for cmd in commands {
+        if !str.starts_with(cmd, prefix) do continue;
+        if !match { match = cmd; continue; }
+        if col == 0 {
+            printf("\r\n{}", match);
+            col = match.count;
+        }
+        if col + cast(i32) cmd.count + 2 >= ui.cols {
+            print("\r\n");
+            col = 0;
+        } else {
+            print("  ");
+            col += 2;
+        }
+        print(cmd);
+        col += cmd.count;
+    }
+    if col > 0 { print("\r\n"); return ""; }
+    return match;
+}
+
+read_command :: (db: &Debugger, reader: &io.Reader, frames: [] debug.Frame) -> str {
+    if !ui.edit || !os.tty_enter_raw() {
+        if ui.interactive do prompt();
+        return reader->read_line(allocator=context.temp_allocator);
+    }
+    defer os.tty_leave_raw();
+    prompt();
+    line := Array.make(u8, allocator=context.temp_allocator);
+    pos := 0;
+    index := db.history.count;
+    draft := "";
+    width := math.max(1, ui.cols - 8);
+    previous := 0;
+    while true {
+        // A resize can arrive while the user is editing a command.
+        key: u8;
+        if ui.layout && !(io.Stream.poll(os.stdin, .Read, 200).Ok ?? true) {
+            rows, cols := ui.rows, ui.cols;
+            resize();
+            if ui.rows == rows && ui.cols == cols do continue;
+            key = 12; // Ctrl-L
+        } else {
+            key = read_key();
+        }
+        if key == 0 || (key == 4 && !line) { print("\r\n"); return ""; }
+        if key == '\r' || key == '\n' {
+            print("\r\n");
+            text: str = line;
+            str.strip_whitespace(&text);
+            if !text do return "\n";
+            if !db.history || db.history[db.history.count-1] != text {
+                if db.history.count >= 100 do str.free(Array.remove_at(&db.history, 0));
+                db.history << str.copy(text);
+            }
+            return text;
+        }
+        if key == 27 {
+            prefix := read_key(50);
+            if prefix != '[' && prefix != 'O' do continue;
+            code := read_key(50);
+            while (code >= '0' && code <= '9') || code == ';' {
+                arg := code;
+                code = read_key(50);
+                if code == '~' {
+                    if arg == '3' do code = 'X';
+                    if arg == '5' do code = 'U';
+                    if arg == '6' do code = 'V';
+                }
+            }
+            key = cast(u8) switch code {
+                case 'A' => 16;
+                case 'B' => 14;
+                case 'C' => 6;
+                case 'D' => 2;
+                case 'H' => 1;
+                case 'F' => 5;
+                case 'X' => 4;
+                case 'U' => 25;
+                case 'V' => 22;
+                case _ => 0;
+            };
+        }
+        switch key {
+            case 12, 25, 22 {
+                if !ui.layout do continue;
+                if key == 25 do db.browse = ~~math.max(1, db.list_start - ui.source_radius - 1);
+                if key == 22 do db.browse = ~~(db.list_end + ui.source_radius + 1);
+                resize();
+                width = math.max(1, ui.cols - 8);
+                previous = 0;
+                print("\x1b[2K");
+                draw_layout(db, frames);
+            }
+            case 9 {
+                if pos != line.count do continue;
+                match := complete_command(line);
+                if match {
+                    Array.clear(&line);
+                    Array.concat(&line, match);
+                    line << cast(u8) ' ';
+                    pos = line.count;
+                }
+            }
+            case 16, 14 {
+                if key == 16 {
+                    if index == 0 do continue;
+                    if index == db.history.count do draft = str.copy(line, context.temp_allocator);
+                    index -= 1;
+                } else {
+                    if index == db.history.count do continue;
+                    index += 1;
+                }
+                Array.clear(&line);
+                Array.concat(&line, draft if index == db.history.count else db.history[index]);
+                pos = line.count;
+            }
+            case 1 do pos = 0;
+            case 5 do pos = line.count;
+            case 6 {
+                if pos < line.count do pos += 1;
+                while pos < line.count && line[pos] & 0xc0 == 0x80 do pos += 1;
+            }
+            case 2 {
+                if pos > 0 do pos -= 1;
+                while pos > 0 && line[pos] & 0xc0 == 0x80 do pos -= 1;
+            }
+            case 8, 127 {
+                if pos == 0 do continue;
+                while pos > 0 {
+                    pos -= 1;
+                    if Array.remove_at(&line, pos) & 0xc0 != 0x80 do break;
+                }
+            }
+            case 4 {
+                if pos < line.count do Array.remove_at(&line, pos);
+                while pos < line.count && line[pos] & 0xc0 == 0x80 do Array.remove_at(&line, pos);
+            }
+            case 3, 21 {
+                Array.clear(&line);
+                pos = 0;
+                index = db.history.count;
+            }
+            case 11 do line.count = pos;
+            case _ {
+                if key < 32 do continue;
+                Array.insert(&line, pos, key);
+                pos += 1;
+                if pos == line.count && pos <= width {
+                    print(line[pos-1 .. pos]);
+                    previous = pos;
+                    io.Stream.flush(&stdio.stream);
+                    continue;
+                }
+            }
+        }
+        start := math.max(0, pos - width);
+        end := math.min(cast(i32) line.count, start + width);
+        print("\r");
+        prompt();
+        print(line[start .. end]);
+        for math.max(0, previous - (end - start)) do print(" ");
+        previous = end - start;
+        print("\r");
+        prompt();
+        print(line[start .. pos]);
+        io.Stream.flush(&stdio.stream);
+    }
+    return "";
+}

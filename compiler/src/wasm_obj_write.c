@@ -1246,8 +1246,36 @@ static void write_global_as_data(ObjImage *img, WasmFunc *func, i32 symi, b32 is
     buf_uleb(body, 0);
 }
 
+#ifdef ENABLE_DEBUG_INFO
+// One global access may become several instructions in a relocatable body.
+// Replicate the source location without modifying the compiler's op stream.
+static void object_debug_ops(ObjImage *img, DebugFuncContext *f, bh_buffer *ops) {
+    WasmFunc *fn = &img->module->funcs[f->func_index];
+    u8 *data = img->module->debug_context->op_buffer.data;
+    i32 pos = f->op_offset, index = 0;
+    f->op_offset = ops->length;
+    for (;;) {
+        i32 start = pos;
+        u8 op = data[pos++];
+        if (op == DOT_SET || op == DOT_SYM) uleb128_to_uint(data, &pos);
+        if (op == DOT_SET) uleb128_to_uint(data, &pos);
+        bh_buffer_append(ops, data + start, pos - start);
+        if (op == DOT_END) break;
+        if (op < DOT_INC) continue;
+        i32 count = op >= DOT_REP ? (op & 63) + 1 : 1;
+        for (; count > 0 && index < bh_arr_length(fn->code); count--, index++) {
+            WasmInstruction *ins = &fn->code[index];
+            if (ins->type != WI_GLOBAL_GET && ins->type != WI_GLOBAL_SET) continue;
+            i32 sym = symbol_for_global(img, (u64) ins->data.l);
+            if (sym >= 0 && img->syms[sym].kind == SYM_DATA)
+                bh_buffer_write_byte(ops, DOT_REP | (ins->type == WI_GLOBAL_SET ? 2 : 0));
+        }
+    }
+}
+#endif
+
 static void write_instr(ObjImage *img, WasmFunc *func, i32 func_idx, WasmInstruction *instr, i32 instr_index, bh_buffer *body, bh_arr(OutRel) *body_relocs) {
-    if (instr->type == WI_NOP) return;
+    if (instr->type == WI_NOP && !(img->dylib && img->module->context->options.debug_info_enabled)) return;
 
     if ((instr->type == WI_GLOBAL_GET || instr->type == WI_GLOBAL_SET) && img->dylib) {
         i32 symi = symbol_for_global(img, (u64) instr->data.l);
@@ -1669,7 +1697,49 @@ static void encode_object(ObjImage *img, bh_buffer *out) {
         write_wasm_name(&features, feature_names[i]);
     }
 
+    static const u8 magic[] = { 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00 };
+    bh_buffer_append(out, magic, 8);
     u32 next = 0;
+#ifdef ENABLE_DEBUG_INFO
+    if (module->context->options.emit_wasm_dylib && module->context->options.debug_info_enabled) {
+        // Dead functions and unused imports have been removed by the object writer.
+        i32 *indices = bh_alloc_array(alloc, i32, img->nfuncs);
+        for (i32 i = 0; i < img->nfuncs; i++) {
+            i32 sym = img->sym_of_func[i];
+            indices[i] = sym < 0 ? -1 : (i32) img->syms[sym].index;
+        }
+        DebugContext *ctx = module->debug_context;
+        DebugContext copy = *ctx;
+        if (bh_arr_length(img->lowered)) {
+            bh_buffer_init(&copy.op_buffer, alloc, 256);
+            copy.funcs = NULL;
+            bh_arr_new(alloc, copy.funcs, 8);
+            bh_arr_each(DebugFuncContext, f, ctx->funcs) {
+                if (indices[f->func_index] < 0) continue;
+                DebugFuncContext body = *f;
+                object_debug_ops(img, &body, &copy.op_buffer);
+                bh_arr_push(copy.funcs, body);
+            }
+        }
+        debug_collect_globals(module, &copy, img->sym_of_datum, img->sym_of_global);
+        // Imported thread-locals have no reservation in the plugin's TLS image.
+        bh_arr_each(TlsImport, imp, img->tls_imports) {
+            DebugSymInfo sym = {0};
+            sym.name = img->syms[imp->sym].name;
+            sym.location_type = DSL_GLOBAL;
+            sym.location_num = imp->sym;
+            sym.type = imp->memres->type->id;
+            bh_arr_push(copy.globals, sym);
+        }
+        next += output_ovm_debug_sections(module, out, &copy, indices, bh_arr_length(img->lowered) > 0);
+        bh_arr_free(copy.globals);
+        if (bh_arr_length(img->lowered)) {
+            bh_buffer_free(&copy.op_buffer);
+            bh_arr_free(copy.funcs);
+        }
+        bh_free(alloc, indices);
+    }
+#endif
     next++;
     if (has_import) next++;
     next++;
@@ -1678,8 +1748,6 @@ static void encode_object(ObjImage *img, bh_buffer *out) {
     u32 data_sec = 0;
     if (nsegments) data_sec = next++;
 
-    static const u8 magic[] = { 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00 };
-    bh_buffer_append(out, magic, 8);
     append_section(out, 1, &types);
     if (has_import) append_section(out, 2, &imports);
     append_section(out, 3, &funcs);

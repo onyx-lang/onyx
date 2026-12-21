@@ -177,7 +177,7 @@ struct wasm_module_t {
 
     Table(struct wasm_custom_section_t) custom_sections;
 
-    debug_info_t debug_info;
+    debug_info_t *debug_info;
 };
 
 void ovm_load_dynsym(wasm_module_t *module);

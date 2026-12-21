@@ -4,7 +4,9 @@
 void debug_info_init(debug_info_t *info) {
     memset(info, 0, sizeof(*info));
 
-    info->alloc = bh_heap_allocator();
+    bh_managed_heap_init(&info->heap);
+    info->alloc = bh_managed_heap_allocator(&info->heap);
+    bh_arr_new(info->alloc, info->types, 128);
     info->has_debug_info = false;
     bh_arr_new(info->alloc, info->funcs, 16);
     bh_arr_new(info->alloc, info->line_info, 1024);
@@ -12,18 +14,20 @@ void debug_info_init(debug_info_t *info) {
     bh_arr_new(info->alloc, info->files, 16);
     bh_arr_new(info->alloc, info->line_to_instruction, 1024);
     bh_arr_new(info->alloc, info->symbols, 128);
+    bh_arr_new(info->alloc, info->globals.symbols, 16);
+    info->globals.parent = -1;
     bh_arr_new(info->alloc, info->symbol_scopes, 128);
 }
 
 void debug_info_free(debug_info_t *info) {
-    bh_arr_free(info->funcs);
-    bh_arr_free(info->line_info);
-    bh_arr_free(info->instruction_reducer);
+    bh_managed_heap_free(&info->heap);
+}
 
-    bh_arr_each(debug_file_info_t, file, info->files) {
-        bh_free(info->alloc, file->name);
-    }
-    bh_arr_free(info->files);
+// Modules retain their own file, type, symbol and scope number spaces.
+debug_info_t *debug_info_at(debug_info_t *root, u32 pc) {
+    for (debug_info_t *m = root; m; m = m->next)
+        if (pc - m->code_base < (u32) bh_arr_length(m->instruction_reducer)) return m;
+    return NULL;
 }
 
 void debug_info_import_file_info(debug_info_t *info, u8 *data, u32 len) {
@@ -57,7 +61,7 @@ void debug_info_import_func_info(debug_info_t *info, u8 *data, u32 len) {
 
     i32 count = uleb128_to_uint(data, &offset);
     fori (i, 0, (i32) count) {
-        debug_func_info_t func_info;
+        debug_func_info_t func_info = {0};
         func_info.func_id = uleb128_to_uint(data, &offset);
         func_info.file_id = uleb128_to_uint(data, &offset);
         func_info.line    = uleb128_to_uint(data, &offset);
@@ -108,6 +112,8 @@ void debug_info_import_sym_info(debug_info_t *info, u8 *data, u32 len) {
         sym_info.type = uleb128_to_uint(data, &offset);
 
         bh_arr_set_at(info->symbols, sym_info.sym_id, sym_info);
+        if (sym_info.loc_kind >= debug_sym_loc_global && sym_info.name)
+            bh_arr_push(info->globals.symbols, sym_info.sym_id);
     }
 
     assert(offset == len);
@@ -233,6 +239,7 @@ void debug_info_import_type_info(debug_info_t *info, u8 *data, u32 len) {
 bool debug_info_lookup_location(debug_info_t *info, u32 instruction, debug_loc_info_t *out) {
     if (!info || !info->has_debug_info) return false;
 
+    instruction -= info->code_base;
     if (instruction >= (u32) bh_arr_length(info->instruction_reducer)) return false;
     i32 loc = (i32) info->instruction_reducer[instruction];
     if (loc < 0 || loc >= bh_arr_length(info->line_info)) return false;
@@ -251,7 +258,7 @@ bool debug_info_lookup_file(debug_info_t *info, u32 file_id, debug_file_info_t *
 }
 
 i32 debug_info_lookup_instr_by_file_line(debug_info_t *info, char *filename, u32 line) {
-    if (!info || !info->has_debug_info) return 0;
+    if (!line || !info || !info->has_debug_info) return -1;
 
     debug_file_info_t file_info;
     bool file_found = debug_info_lookup_file_by_name(info, filename, &file_info);
@@ -268,7 +275,7 @@ i32 debug_info_lookup_instr_by_file_line(debug_info_t *info, char *filename, u32
         if (slot < 0 || slot >= bh_arr_capacity(info->line_to_instruction)) return -1;
 
         u32 instr = info->line_to_instruction[slot];
-        if (instr != 0) return (i32) instr - 1;
+        if (instr != 0) return info->code_base + instr - 1;
 
         line += 1;
         if (line > file_info.line_count) return -1;
@@ -288,25 +295,72 @@ char *debug_info_type_enum_find_name(debug_info_t *info, u32 enum_type, u64 valu
     return NULL;
 }
 
-//
-// For now, this is going to compare the strings exactly. In the future, it might be a good
-// to do a levenschtein distance or something, so the full path isn't needed.
+// Accept a unique suffix only at a directory boundary.
 bool debug_info_lookup_file_by_name(debug_info_t *info, char *name, debug_file_info_t *out) {
     if (!info || !info->has_debug_info) return false;
 
+    debug_file_info_t *match = NULL;
+    bool ambiguous = false;
     bh_arr_each(debug_file_info_t, file, info->files) {
-        if (bh_str_ends_with(file->name, name)) {
-            *out = *file;
-            return true;
+        if (file->name && *name && bh_str_ends_with(file->name, name)) {
+            if (!strcmp(file->name, name)) { *out = *file; return true; }
+            size_t prefix = strlen(file->name) - strlen(name);
+            if (prefix && file->name[prefix-1] != '/') continue;
+            if (match) ambiguous = true;
+            match = file;
         }
     }
 
-    return false;
+    if (ambiguous) return false;
+    if (match) *out = *match;
+    return match != NULL;
+}
+
+// Source requests outlive the code ranges. Rebuild bindings for every
+// loaded copy, including distinct specializations of the same source.
+void debug_rebind(debug_state_t *debug) {
+    bh_arr_each(debug_breakpoint_t, bp, debug->breakpoints) {
+        bh_arr_clear(bp->pcs);
+        bp->line = 0;
+        for (debug_info_t *m = debug->info; m; m = m->next) {
+            debug_loc_info_t loc;
+            if (!bp->requested_line) {
+                bh_arr_each(debug_func_info_t, f, m->funcs) {
+                    if (!f->internal || !f->name || strcmp(f->name, bp->path)) continue;
+                    u32 pc = m->code_base + f->first_pc;
+                    if (!debug_info_lookup_location(m, pc, &loc)) continue;
+                    bh_arr_push(bp->pcs, pc);
+                    if (!bp->line) bp->line = loc.line;
+                }
+                continue;
+            }
+
+            i32 pc = debug_info_lookup_instr_by_file_line(m, bp->path, bp->requested_line);
+            if (pc < 0 || !debug_info_lookup_location(m, pc, &loc)) continue;
+            if (!bp->line) bp->line = loc.line;
+            // Function records are indexed by Wasm id, in code order.
+            u32 end = bh_arr_length(m->instruction_reducer);
+            for (i32 i = bh_arr_length(m->funcs); i-- > 0;) {
+                debug_func_info_t *f = &m->funcs[i];
+                if (!f->internal) continue;
+                for (u32 j = f->first_pc; j < end; j++) {
+                    debug_loc_info_t here;
+                    if (!debug_info_lookup_location(m, m->code_base + j, &here)) continue;
+                    if (here.file_id == loc.file_id && here.line == loc.line) {
+                        bh_arr_push(bp->pcs, m->code_base + j);
+                        break;
+                    }
+                }
+                end = f->first_pc;
+            }
+        }
+    }
 }
 
 bool debug_info_lookup_func(debug_info_t *info, u32 func_id, debug_func_info_t *out) {
     if (!info || !info->has_debug_info) return false;
 
+    func_id -= info->func_bias;
     if (func_id >= (u32) bh_arr_length(info->funcs)) return false;
     if (!info->funcs[func_id].internal) return false;
     *out = info->funcs[func_id];

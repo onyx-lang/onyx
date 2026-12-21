@@ -179,6 +179,11 @@ package_all() {
     copy_required ./scripts/default.json "$DIST_DIR/tools/pkg_templates"
     copy_required ./scripts/lsp.wasm "$DIST_DIR/tools"
 
+    if [ "$ONYX_RUNTIME_LIBRARY" = "ovmwasm" ]; then
+        echo "Compiling debug CLI"
+        ONYX_PATH="$(pwd)" invoke_built_onyx build -r onyx -o "$DIST_DIR/tools/debug.wasm" scripts/debug_cli/debug_cli.onyx || exit 1
+    fi
+
     echo "Compiling wit-bindgen"
     ONYX_PATH="$(pwd)" invoke_built_onyx build -r onyx -o "$DIST_DIR/tools/wit-bindgen.wasm" scripts/wit-bindgen.onyx
     if [ ! -f "$DIST_DIR/tools/wit-bindgen.wasm" ]; then

@@ -1259,6 +1259,48 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
         bh_arr_push(dy.exports, ex);
     }
 
+    // Publish before running initializers. Both rollback and dlclose destroy
+    // the same record before the function and instruction ranges are reused.
+    if (mod->debug_info && mod->debug_info->has_debug_info) {
+        dy.debug = state->engine->debug;
+        dy.debug_info = mod->debug_info;
+        mod->debug_info = NULL;
+        // Resolve module-local debug locations using the same bindings as code.
+        bh_arr_each(u32, id, dy.debug_info->globals.symbols) {
+            debug_sym_info_t *var = &dy.debug_info->symbols[*id];
+            if (var->loc_kind == debug_sym_loc_tls) {
+                for (i32 i = 0; i < nsegs; i++) {
+                    if (!(segs[i].flags & SEG_TLS)) continue;
+                    var->loc += segs[i].off;
+                    break;
+                }
+                continue;
+            }
+            if (var->loc >= (u32) nsyms) {
+                var->loc_kind = debug_sym_loc_unknown;
+                continue;
+            }
+            DlSym *sym = &syms[var->loc];
+            if (sym->kind == SYM_GLOBAL && sym->has_resolved) {
+                var->loc = sym->resolved;
+            } else if (sym->kind == SYM_DATA && (sym->flags & SYM_TLS)) {
+                var->loc_kind = dynsym_lookup(parent, sym->name, 4, &var->loc) == 0
+                    ? debug_sym_loc_tls : debug_sym_loc_unknown;
+            } else if (sym->kind == SYM_DATA && !symbol_address(sym, segs, nsegs, load_base, &var->loc)) {
+                // Private Wasm globals are lowered to data in a dylib.
+                var->loc_kind = debug_sym_loc_global;
+            } else {
+                var->loc_kind = debug_sym_loc_unknown;
+            }
+        }
+        dy.debug_info->code_base = dy.code.start;
+        dy.debug_info->func_bias = dy.funcs.start - nfunc_imps;
+        debug_lock(dy.debug);
+        dy.debug_info->next = dy.debug->info->next;
+        dy.debug->info->next = dy.debug_info;
+        debug_rebind(dy.debug);
+        debug_unlock(dy.debug);
+    }
     wasm_module_delete(mod);
     mod = NULL;
 

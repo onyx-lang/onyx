@@ -42,7 +42,7 @@ static bool module_build(wasm_module_t *module, const wasm_byte_vec_t *binary) {
     ctx.store   = engine->store;
     ctx.next_external_func_idx = 0;
 
-    debug_info_builder_init(&ctx.debug_builder, &module->debug_info);
+    debug_info_builder_init(&ctx.debug_builder, module->debug_info);
     if (!module->transient) sh_new_arena(module->custom_sections);
 
     if (setjmp(ctx.fail_jmp) != 0) {
@@ -115,13 +115,18 @@ WASM_MODULE_INDEX(global, WASM_EXTERN_GLOBAL)
 // ever be needed for a module.
 
 
-// Dylibs only need parsed instructions and data. Debug information and
-// native code belong to the host, which compiles the relocated functions.
+// The loader transfers the decoded debug tables to the live library before
+// disposing of this temporary program.
 wasm_module_t *ovm_parse_dylib(wasm_store_t *store, const wasm_byte_vec_t *binary) {
     wasm_module_t *module = calloc(1, sizeof(*module));
     if (!module) return NULL;
     module->store = store;
     module->transient = true;
+    if (store->engine->engine->debug) {
+        module->debug_info = calloc(1, sizeof(debug_info_t));
+        if (!module->debug_info) { free(module); return NULL; }
+        debug_info_init(module->debug_info);
+    }
     if (module_build(module, binary)) return module;
     wasm_module_delete(module);
     return NULL;
@@ -134,18 +139,21 @@ wasm_module_t *wasm_module_new(wasm_store_t *store, const wasm_byte_vec_t *binar
     memset(module, 0, sizeof(*module));
     module->store = store;
 
-    debug_info_init(&module->debug_info);
+    module->debug_info = calloc(1, sizeof(debug_info_t));
+    if (!module->debug_info) return NULL;
+    debug_info_init(module->debug_info);
 
     if (store->engine->engine->debug) {
         assert(store->engine->engine->debug->info == NULL);
-        store->engine->engine->debug->info = &module->debug_info;
+        store->engine->engine->debug->info = module->debug_info;
     }
 
     bool success = module_build(module, binary);
     if (!success) {
-        if (store->engine->engine->debug && store->engine->engine->debug->info == &module->debug_info) {
+        if (store->engine->engine->debug && store->engine->engine->debug->info == module->debug_info) {
             store->engine->engine->debug->info = NULL;
         }
+        wasm_module_delete(module);
         return NULL;
     }
     return module;
@@ -153,7 +161,15 @@ wasm_module_t *wasm_module_new(wasm_store_t *store, const wasm_byte_vec_t *binar
 
 void wasm_module_delete(wasm_module_t *module) {
     if (!module) return;
+    if (!module->transient && module->store->engine->engine->debug)
+        debug_host_stop(module->store->engine->engine->debug);
     if (module->program) ovm_program_delete(module->program);
+    if (module->debug_info) {
+        debug_state_t *debug = module->store->engine->engine->debug;
+        if (debug && debug->info == module->debug_info) debug->info = NULL;
+        debug_info_free(module->debug_info);
+        free(module->debug_info);
+    }
     if (module->data_entries) {
         for (unsigned int i = 0; i < module->data_count; i++) {
             free(module->data_entries[i].data);

@@ -6,15 +6,15 @@
 
 #define MAX_SLICE_LENGTH 64
 
-static char write_buf[4096];
+
 
 #define WRITE(str) do {    \
         bh_buffer_write_string(&builder->output, str); \
     } while (0);
 
 #define WRITE_FORMAT(format, ...) do {    \
-        u32 len = snprintf(write_buf, 4096, format, __VA_ARGS__); \
-        bh_buffer_append(&builder->output, write_buf, len); \
+        char write_buf[4096]; int len = snprintf(write_buf, sizeof(write_buf), format, __VA_ARGS__); \
+        if (len > 0) bh_buffer_append(&builder->output, write_buf, bh_min(len, 4095)); \
     } while (0);
 
 static bool lookup_register_in_frame(ovm_state_t *state, ovm_stack_frame_t *frame, u32 reg, ovm_value_t *out) {
@@ -26,6 +26,8 @@ static bool lookup_register_in_frame(ovm_state_t *state, ovm_stack_frame_t *fram
         val_num_base = frame->value_number_base;
     }
 
+    if (reg >= (u32) frame->value_number_count ||
+        (u64) val_num_base + reg >= (u32) bh_arr_length(state->numbered_values)) return false;
     out->u64 = state->numbered_values[val_num_base + reg].u64;
     out->type = 0;
     return true;
@@ -46,6 +48,19 @@ static void append_slice_from_memory(debug_runtime_value_builder_t *builder, voi
 static void append_value_from_memory_with_type(debug_runtime_value_builder_t *builder, void *base, u32 type_id) {
     debug_type_info_t *type = &builder->info->types[type_id];
 
+    ovm_engine_t *engine = builder->state->ovm_engine;
+    u64 offset = (uintptr_t) base - (uintptr_t) engine->memory;
+    if (offset > (u64) engine->memory_size || type->size > (u64) engine->memory_size - offset) {
+        WRITE("(unavailable)");
+        return;
+    }
+    if (builder->output.length > 8192) return;
+    // Slices can point back to an enclosing structure.
+    if (builder->preview_depth >= 12) {
+        WRITE("...");
+        return;
+    }
+    builder->preview_depth++;
     switch (type->kind) {
         case debug_type_kind_primitive:
             switch (type->primitive.primitive_kind) {
@@ -143,12 +158,13 @@ static void append_value_from_memory_with_type(debug_runtime_value_builder_t *bu
             WRITE("[");
 
             debug_type_info_t *elem_type = &builder->info->types[type->array.type];
-            fori (i, 0, (i32) type->array.count) {
+            fori (i, 0, (i32) bh_min(type->array.count, MAX_SLICE_LENGTH)) {
                 if (i != 0) WRITE(", ");
 
                 append_value_from_memory_with_type(builder, bh_pointer_add(base, i * elem_type->size), elem_type->id);
             }
 
+            if (type->array.count > MAX_SLICE_LENGTH) WRITE("...");
             WRITE("]");
             break;
         }
@@ -200,6 +216,7 @@ static void append_value_from_memory_with_type(debug_runtime_value_builder_t *bu
 
         default: WRITE("(unknown)"); break;
     }
+    builder->preview_depth--;
 }
 
 static void append_slice_from_memory(debug_runtime_value_builder_t *builder, void *elem_data, u32 count, u32 type_id) {
@@ -314,7 +331,7 @@ static void append_ovm_value_with_type(debug_runtime_value_builder_t *builder, o
         // TODO: Should this output all of the members?
         // Is this guaranteed to only have 1 member?
         case debug_type_kind_structure: {
-            append_ovm_value_with_type(builder, value, type->structure.members[0].type);
+            if (type->structure.member_count) append_ovm_value_with_type(builder, value, type->structure.members[0].type);
             break;
         }
 
@@ -351,7 +368,7 @@ static void append_value_from_register(debug_runtime_value_builder_t *builder, u
     debug_type_info_t *type = &builder->info->types[type_id];
     if (type->kind == debug_type_kind_structure) {
         if (!type->structure.simple) {
-            if (lookup_register_in_frame(builder->ovm_state, builder->ovm_frame, builder->base_loc, &value)) {
+            if (lookup_register_in_frame(builder->ovm_state, builder->ovm_frame, reg, &value)) {
                 void *base = bh_pointer_add(builder->state->ovm_engine->memory, value.u32);
                 append_value_from_memory_with_type(builder, base, type_id);
             }
@@ -400,356 +417,182 @@ static void append_value_from_register(debug_runtime_value_builder_t *builder, u
     append_ovm_value_with_type(builder, value, type_id);
 }
 
-static u32 get_subvalues_for_type(debug_runtime_value_builder_t *builder, u32 type) {
-    debug_type_info_t *t = &builder->info->types[type];
-    switch (t->kind) {
-        case debug_type_kind_primitive: return 0;
-        case debug_type_kind_function:  return 0;
-        case debug_type_kind_enum:      return 0;
+// Keep one location calculation for both enumerating and descending into a
+// child. In particular, a slice nested in a struct has its own count field.
+static bool read_location_word(debug_runtime_value_builder_t *b, u32 index, u32 *out) {
+    if (b->base_loc_kind == debug_sym_loc_wasm_global) {
+        if (index) return false;
+        *out = b->ovm_state->registers[b->base_loc].u32;
+        return true;
+    }
+    if (b->base_loc_kind == debug_sym_loc_register) {
+        ovm_value_t v;
+        if (!lookup_register_in_frame(b->ovm_state, b->ovm_frame, b->base_loc + index, &v)) return false;
+        *out = v.u32;
+        return true;
+    }
+    u32 stack = 0;
+    if (b->base_loc_kind == debug_sym_loc_stack && !lookup_stack_pointer(b, &stack)) return false;
+    u64 addr = (u64) stack + b->base_loc + 4 * index;
+    ovm_engine_t *engine = b->state->ovm_engine;
+    if (addr + 4 > (u64) engine->memory_size) return false;
+    memcpy(out, bh_pointer_add(engine->memory, addr), 4);
+    return true;
+}
 
+// [..] T is recorded as a structure. Its first member is the typed data
+// pointer. Append indexed children after the existing named members so their
+// paths stay stable, even when the array is empty or grows between stops.
+static u32 dynamic_elements(debug_runtime_value_builder_t *b, debug_type_info_t *type) {
+    if (!type->name || strncmp(type->name, "[..] ", 5) || type->structure.member_count != 4) return 0;
+    u32 ptr = type->structure.members[0].type;
+    if (ptr >= (u32) bh_arr_length(b->info->types)) return 0;
+    debug_type_info_t *data = &b->info->types[ptr];
+    if (data->kind != debug_type_kind_modifier || data->modifier.modifier_kind != debug_type_modifier_kind_pointer) return 0;
+    u32 elem = data->modifier.modified_type;
+    if (elem >= (u32) bh_arr_length(b->info->types)) return 0;
+
+    // A dynamic array parameter is passed indirectly, unlike a slice.
+    debug_runtime_value_builder_t header = *b;
+    if (header.base_loc_kind == debug_sym_loc_register) {
+        if (!read_location_word(b, 0, &header.base_loc) || !header.base_loc) return 0;
+        header.base_loc_kind = debug_sym_loc_global;
+    }
+    u32 n, capacity;
+    if (!read_location_word(&header, 0, &b->array_data) || !b->array_data ||
+        !read_location_word(&header, 1, &n) || !read_location_word(&header, 2, &capacity) ||
+        n > capacity || n > INT32_MAX) return 0;
+    u64 end = (u64) b->array_data + (u64) n * b->info->types[elem].size;
+    if (end > (u64) b->state->ovm_engine->memory_size) return 0;
+    b->array_element = elem;
+    return n;
+}
+
+static u32 child_count(debug_runtime_value_builder_t *b) {
+    debug_type_info_t *type = &b->info->types[b->base_type];
+    u32 n;
+    switch (type->kind) {
         case debug_type_kind_modifier:
-            if (t->modifier.modifier_kind == debug_type_modifier_kind_pointer) return 1;
-            return 0;
-
-        case debug_type_kind_alias:
-            return get_subvalues_for_type(builder, t->alias.aliased_type);
-
+            return type->modifier.modifier_kind == debug_type_modifier_kind_pointer &&
+                   read_location_word(b, 0, &n) && n != 0;
         case debug_type_kind_structure:
-            return t->structure.member_count;
-
-        case debug_type_kind_array: return t->array.count;
-
-        case debug_type_kind_slice: {
-            // :Refactor
-            u32 count = 0;
-            if (builder->base_loc_kind == debug_sym_loc_register) {
-                ovm_value_t value;
-                if (!lookup_register_in_frame(builder->ovm_state, builder->ovm_frame, builder->base_loc + 1, &value)) {
-                    return 0;
-                }
-
-                count = value.u32;
-            }
-
-            else if (builder->base_loc_kind == debug_sym_loc_stack) {
-                u32 stack_ptr;
-                if (!lookup_stack_pointer(builder, &stack_ptr)) {
-                    return 0;
-                }
-
-                u32 *ptr_loc = bh_pointer_add(builder->state->ovm_engine->memory, stack_ptr + builder->base_loc + 4);
-                count = *ptr_loc;
-            }
-
-            else if (builder->base_loc_kind == debug_sym_loc_global) {
-                u32 *ptr_loc = bh_pointer_add(builder->state->ovm_engine->memory, builder->base_loc + 4);
-                count = *ptr_loc;
-            }
-
-            if (count > MAX_SLICE_LENGTH) {
-                count = MAX_SLICE_LENGTH;
-            }
-
-            return count;
-        }
-
+            return type->structure.member_count + dynamic_elements(b, type);
+        case debug_type_kind_array: return type->array.count;
+        case debug_type_kind_slice:
+            return read_location_word(b, 1, &n) ? n : 0;
         default: return 0;
     }
 }
-
-
-
 
 void debug_runtime_value_build_init(debug_runtime_value_builder_t *builder, bh_allocator alloc) {
     bh_buffer_init(&builder->output, alloc, 1024);
 }
 
-void debug_runtime_value_build_set_location(debug_runtime_value_builder_t *builder,
-    debug_sym_loc_kind_t loc_kind, u32 loc, u32 type, char *name) {
-    builder->base_loc_kind = loc_kind;
-    builder->base_loc = loc;
-    builder->base_type = type;
-
-    builder->max_index = get_subvalues_for_type(builder, type);
-    builder->it_index = 0;
-    builder->it_name = name;
-    builder->it_loc = loc;
-    builder->it_type = type;
-    builder->it_loc_kind = loc_kind;
-    builder->it_has_children = builder->max_index > 0;
+void debug_runtime_value_build_set_location(debug_runtime_value_builder_t *b,
+    debug_sym_loc_kind_t kind, u32 loc, u32 type, char *name) {
+    b->base_loc_kind = b->it_loc_kind = kind;
+    b->base_loc = b->it_loc = loc;
+    b->it_type = type;
+    while (b->info->types[type].kind == debug_type_kind_alias)
+        type = b->info->types[type].alias.aliased_type;
+    b->base_type = type;
+    b->max_index = child_count(b);
+    b->preview_end = b->max_index;
+    debug_type_info_t *base = &b->info->types[type];
+    if (base->kind == debug_type_kind_slice)
+        b->preview_end = bh_min(b->max_index, MAX_SLICE_LENGTH);
+    if (base->kind == debug_type_kind_structure)
+        b->preview_end = bh_min(b->max_index, base->structure.member_count + MAX_SLICE_LENGTH);
+    b->it_index = 0;
+    b->it_name = name;
+    b->it_has_children = b->max_index > 0;
 }
 
-void debug_runtime_value_build_descend(debug_runtime_value_builder_t *builder, u32 index) {
-    debug_type_info_t *type = &builder->info->types[builder->base_type];
-
-    if (type->kind == debug_type_kind_modifier && type->modifier.modifier_kind == debug_type_modifier_kind_pointer) {
-        if (index > 0) {
-            goto bad_case;
-        }
-
-        builder->base_type = type->modifier.modified_type;
-
-        if (builder->base_loc_kind == debug_sym_loc_register) {
-            ovm_value_t value;
-            if (!lookup_register_in_frame(builder->ovm_state, builder->ovm_frame, builder->base_loc, &value)) {
-                goto bad_case;
+void debug_runtime_value_build_descend(debug_runtime_value_builder_t *b, u32 index) {
+    debug_type_info_t *type = &b->info->types[b->base_type];
+    debug_sym_loc_kind_t kind = b->base_loc_kind;
+    u32 loc = b->base_loc, child;
+    u64 offset = 0;
+    char *name = b->name_buffer;
+    if (index >= b->max_index) goto invalid;
+    switch (type->kind) {
+        case debug_type_kind_modifier:
+            if (!read_location_word(b, 0, &loc)) goto invalid;
+            kind = debug_sym_loc_global;
+            child = type->modifier.modified_type;
+            // Child names are relative to the parent, as in foo.*.x.
+            name = "*";
+            break;
+        case debug_type_kind_structure: {
+            if (index >= type->structure.member_count) {
+                index -= type->structure.member_count;
+                kind = debug_sym_loc_global;
+                loc = b->array_data;
+                child = b->array_element;
+                offset = (u64) index * b->info->types[child].size;
+                snprintf(name, sizeof(b->name_buffer), "[%u]", index);
+                break;
             }
-
-            builder->base_loc_kind = debug_sym_loc_global;
-            builder->base_loc = value.u32;
-        }
-
-        else if (builder->base_loc_kind == debug_sym_loc_stack) {
-            u32 stack_ptr;
-            if (!lookup_stack_pointer(builder, &stack_ptr)) {
-                goto bad_case;
-            }
-
-            u32 *ptr_loc = bh_pointer_add(builder->state->ovm_engine->memory, stack_ptr + builder->base_loc);
-            builder->base_loc = *ptr_loc;
-            builder->base_loc_kind = debug_sym_loc_global;
-        }
-
-        else if (builder->base_loc_kind == debug_sym_loc_global) {
-            u32 *ptr_loc = bh_pointer_add(builder->state->ovm_engine->memory, builder->base_loc);
-            builder->base_loc = *ptr_loc;
-        }
-    }
-
-    if (type->kind == debug_type_kind_structure) {
-        if (index >= type->structure.member_count) {
-            goto bad_case;
-        }
-
-        debug_type_structure_member_t *mem = &type->structure.members[index];
-        builder->base_type = mem->type;
-        builder->it_name = mem->name;
-
-        if (builder->base_loc_kind == debug_sym_loc_register) {
-            if (type->structure.simple) {
-                builder->base_loc += index;
-
-            } else {
-                ovm_value_t value;
-                if (!lookup_register_in_frame(builder->ovm_state, builder->ovm_frame, builder->base_loc, &value)) {
-                    goto bad_case;
+            debug_type_structure_member_t *member = &type->structure.members[index];
+            name = member->name;
+            child = member->type;
+            offset = member->offset;
+            if (kind == debug_sym_loc_register) {
+                if (type->structure.simple) offset = index;
+                else {
+                    if (!read_location_word(b, 0, &loc)) goto invalid;
+                    kind = debug_sym_loc_global;
                 }
-
-                builder->base_loc_kind = debug_sym_loc_global;
-                builder->base_loc = value.u32 + mem->offset;
             }
+            break;
         }
-
-        else if (builder->base_loc_kind == debug_sym_loc_stack || builder->base_loc_kind == debug_sym_loc_global) {
-            builder->base_loc += mem->offset;
-        }
+        case debug_type_kind_array:
+        case debug_type_kind_slice:
+            if (type->kind == debug_type_kind_slice || kind == debug_sym_loc_register) {
+                if (!read_location_word(b, 0, &loc)) goto invalid;
+                kind = debug_sym_loc_global;
+            }
+            child = type->kind == debug_type_kind_slice ? type->slice.type : type->array.type;
+            offset = (u64) index * b->info->types[child].size;
+            snprintf(name, sizeof(b->name_buffer), "[%u]", index);
+            break;
+        default: goto invalid;
     }
-
-    if (type->kind == debug_type_kind_array) {
-        builder->base_type = type->array.type;
-
-        debug_type_info_t *sub_type = &builder->info->types[builder->base_type];
-
-        if (builder->base_loc_kind == debug_sym_loc_register) {
-            ovm_value_t value;
-            if (!lookup_register_in_frame(builder->ovm_state, builder->ovm_frame, builder->base_loc, &value)) {
-                goto bad_case;
-            }
-
-            builder->base_loc_kind = debug_sym_loc_global;
-            builder->base_loc = value.u32 + sub_type->size * index;
-        }
-
-        else if (builder->base_loc_kind == debug_sym_loc_stack || builder->base_loc_kind == debug_sym_loc_global) {
-            builder->base_loc += sub_type->size * index;
-        }
-    }
-
-    if (type->kind == debug_type_kind_slice) {
-        builder->base_type = type->slice.type;
-        debug_type_info_t *sub_type = &builder->info->types[builder->base_type];
-
-        if (builder->base_loc_kind == debug_sym_loc_register) {
-            ovm_value_t value;
-            if (!lookup_register_in_frame(builder->ovm_state, builder->ovm_frame, builder->base_loc, &value)) {
-                goto bad_case;
-            }
-
-            builder->base_loc_kind = debug_sym_loc_global;
-            builder->base_loc = value.u32 + sub_type->size * index;
-        }
-
-        else if (builder->base_loc_kind == debug_sym_loc_stack) {
-            u32 stack_ptr;
-            if (!lookup_stack_pointer(builder, &stack_ptr)) {
-                goto bad_case;
-            }
-
-            u32 *data_loc = bh_pointer_add(builder->state->ovm_engine->memory, stack_ptr + builder->base_loc);
-
-            builder->base_loc_kind = debug_sym_loc_global;
-            builder->base_loc = *data_loc + index * sub_type->size;
-        }
-
-        else if (builder->base_loc_kind == debug_sym_loc_global) {
-            u32 *data_loc = bh_pointer_add(builder->state->ovm_engine->memory, builder->base_loc);
-            builder->base_loc = *data_loc + index * sub_type->size;
-        }
-    }
-
-    builder->max_index = get_subvalues_for_type(builder, builder->base_type);
-    builder->it_index = 0;
+    if (offset + loc > UINT32_MAX) goto invalid;
+    debug_runtime_value_build_set_location(b, kind, loc + offset, child, name);
     return;
-
-  bad_case:
-    builder->base_loc_kind = debug_sym_loc_unknown;
-    return;
+invalid:
+    b->max_index = b->preview_end = 0;
+    b->base_loc_kind = debug_sym_loc_unknown;
 }
 
-bool debug_runtime_value_build_step(debug_runtime_value_builder_t *builder) {
-    if (builder->it_index >= builder->max_index) return false;
+// Select one subscript without enumerating all preceding children.
+void debug_runtime_value_select_index(debug_runtime_value_builder_t *b, u32 index) {
+    debug_type_info_t *type = &b->info->types[b->base_type];
+    b->preview_end = 0;
+    u32 first = 0;
+    if (type->kind == debug_type_kind_structure) first = type->structure.member_count;
+    else if (type->kind != debug_type_kind_array && type->kind != debug_type_kind_slice) return;
+    if (first >= b->max_index || index >= b->max_index - first) return;
+    b->it_index = first + index;
+    b->preview_end = b->it_index + 1;
+}
 
-    debug_type_info_t *type = &builder->info->types[builder->base_type];
-    static char name_buffer[2048];
-    static char tmp_buffer[2048];
-
-    if (type->kind == debug_type_kind_modifier && type->modifier.modifier_kind == debug_type_modifier_kind_pointer) {
-        // Double buffering here so if there are multiple
-        // pointer descentions, the names don't get mangled.
-        snprintf(tmp_buffer, 2048, "*%s", builder->it_name);
-        strncpy(name_buffer, tmp_buffer, 2048);
-
-        builder->it_name = name_buffer;
-        builder->it_type = type->modifier.modified_type;
-        builder->it_has_children = get_subvalues_for_type(builder, builder->it_type) > 0;
-
-        if (builder->base_loc_kind == debug_sym_loc_register) {
-            ovm_value_t value;
-            if (lookup_register_in_frame(builder->ovm_state, builder->ovm_frame, builder->base_loc, &value)) {
-                builder->it_loc_kind = debug_sym_loc_global;
-                builder->it_loc = value.u32;
-            }
-        }
-
-        if (builder->base_loc_kind == debug_sym_loc_stack) {
-            u32 stack_ptr;
-            if (!lookup_stack_pointer(builder, &stack_ptr)) {
-                return false;
-            }
-
-            u32 *data_loc = bh_pointer_add(builder->state->ovm_engine->memory, stack_ptr + builder->base_loc);
-
-            builder->it_loc_kind = debug_sym_loc_global;
-            builder->it_loc = *data_loc;
-        }
-
-        if (builder->base_loc_kind == debug_sym_loc_global) {
-            u32 *data_loc = bh_pointer_add(builder->state->ovm_engine->memory, builder->base_loc);
-
-            builder->it_loc_kind = debug_sym_loc_global;
-            builder->it_loc = *data_loc;
-        }
+bool debug_runtime_value_build_step(debug_runtime_value_builder_t *b) {
+    if (b->it_index >= b->preview_end) return false;
+    debug_runtime_value_builder_t child = *b;
+    debug_runtime_value_build_descend(&child, b->it_index++);
+    if (child.base_loc_kind == debug_sym_loc_unknown) return false;
+    b->it_loc = child.it_loc;
+    b->it_loc_kind = child.it_loc_kind;
+    b->it_type = child.it_type;
+    b->it_has_children = child.it_has_children;
+    if (child.it_name == child.name_buffer) {
+        memcpy(b->name_buffer, child.name_buffer, sizeof(b->name_buffer));
+        b->it_name = b->name_buffer;
+    } else {
+        b->it_name = child.it_name;
     }
-
-    if (type->kind == debug_type_kind_structure) {
-        debug_type_structure_member_t *mem = &type->structure.members[builder->it_index];
-        builder->it_name = mem->name;
-        builder->it_has_children = get_subvalues_for_type(builder, mem->type) > 0;
-        builder->it_type = mem->type;
-
-        if (builder->base_loc_kind == debug_sym_loc_register) {
-            if (type->structure.simple) {
-                builder->it_loc_kind = debug_sym_loc_register;
-                builder->it_loc = builder->base_loc + builder->it_index;
-
-            } else {
-                ovm_value_t value;
-                if (!lookup_register_in_frame(builder->ovm_state, builder->ovm_frame, builder->base_loc, &value)) {
-                    return false;
-                }
-
-                builder->it_loc_kind = debug_sym_loc_global;
-                builder->it_loc = value.u32 + mem->offset;
-            }
-        }
-
-        if (builder->base_loc_kind == debug_sym_loc_stack) {
-            builder->it_loc_kind = debug_sym_loc_stack;
-            builder->it_loc = builder->base_loc + mem->offset;
-        }
-
-        if (builder->base_loc_kind == debug_sym_loc_global) {
-            builder->it_loc_kind = debug_sym_loc_global;
-            builder->it_loc = builder->base_loc + mem->offset;
-        }
-    }
-
-    if (type->kind == debug_type_kind_array) {
-        snprintf(tmp_buffer, 2048, "[%d]", builder->it_index);
-        strncpy(name_buffer, tmp_buffer, 2048);
-        builder->it_name = name_buffer;
-        builder->it_type = type->array.type;
-        builder->it_has_children = get_subvalues_for_type(builder, builder->it_type) > 0;
-
-        debug_type_info_t *sub_type = &builder->info->types[builder->it_type];
-
-        if (builder->base_loc_kind == debug_sym_loc_register) {
-            ovm_value_t value;
-            if (lookup_register_in_frame(builder->ovm_state, builder->ovm_frame, builder->base_loc, &value)) {
-                builder->base_loc_kind = debug_sym_loc_global;
-                builder->base_loc = value.u32 + sub_type->size * builder->it_index;
-            }
-        }
-
-        if (builder->base_loc_kind == debug_sym_loc_stack) {
-            builder->it_loc_kind = debug_sym_loc_stack;
-            builder->it_loc = builder->base_loc + sub_type->size * builder->it_index;
-        }
-
-        if (builder->base_loc_kind == debug_sym_loc_global) {
-            builder->it_loc_kind = debug_sym_loc_global;
-            builder->it_loc = builder->base_loc + sub_type->size * builder->it_index;
-        }
-    }
-
-    if (type->kind == debug_type_kind_slice) {
-        snprintf(tmp_buffer, 2048, "[%d]", builder->it_index);
-        strncpy(name_buffer, tmp_buffer, 2048);
-        builder->it_name = name_buffer;
-        builder->it_type = type->slice.type;
-        builder->it_has_children = get_subvalues_for_type(builder, builder->it_type) > 0;
-
-        debug_type_info_t *sub_type = &builder->info->types[builder->it_type];
-
-        if (builder->base_loc_kind == debug_sym_loc_register) {
-            ovm_value_t value;
-            if (lookup_register_in_frame(builder->ovm_state, builder->ovm_frame, builder->base_loc, &value)) {
-                builder->it_loc_kind = debug_sym_loc_global;
-                builder->it_loc = value.u32 + sub_type->size * builder->it_index;
-            }
-        }
-
-        if (builder->base_loc_kind == debug_sym_loc_stack) {
-            u32 stack_ptr;
-            if (!lookup_stack_pointer(builder, &stack_ptr)) {
-                return false;
-            }
-
-            u32 *data_loc = bh_pointer_add(builder->state->ovm_engine->memory, stack_ptr + builder->base_loc);
-
-            builder->it_loc_kind = debug_sym_loc_global;
-            builder->it_loc = *data_loc + sub_type->size * builder->it_index;
-        }
-
-        if (builder->base_loc_kind == debug_sym_loc_global) {
-            u32 *data_loc = bh_pointer_add(builder->state->ovm_engine->memory, builder->base_loc);
-
-            builder->it_loc_kind = debug_sym_loc_global;
-            builder->it_loc = *data_loc + sub_type->size * builder->it_index;
-        }
-    }
-
-    builder->it_index++;
     return true;
 }
 
@@ -784,6 +627,11 @@ u32 debug_runtime_value_get_it_addr(debug_runtime_value_builder_t *builder) {
 }
 
 void debug_runtime_value_build_string(debug_runtime_value_builder_t *builder) {
+    if (builder->it_loc_kind == debug_sym_loc_wasm_global) {
+        append_ovm_value_with_type(builder, builder->ovm_state->registers[builder->it_loc], builder->it_type);
+        return;
+    }
+
     if (builder->it_loc_kind == debug_sym_loc_register) {
         append_value_from_register(builder, builder->it_loc, builder->it_type);
         return;

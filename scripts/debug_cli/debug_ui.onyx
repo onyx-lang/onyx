@@ -1,0 +1,282 @@
+package main
+
+use core {*}
+use onyx.ovm.debug
+
+// Only emit control sequences on a capable TTY.
+Terminal :: struct {
+    interactive: bool;
+    color: bool;
+    edit: bool;
+    layout: bool;
+    source_radius: i32;
+    divider: i32;
+    cols: i32;
+    rows: i32;
+    radius: i32;
+    cwd: str;
+}
+
+ui: Terminal;
+
+resize :: () {
+    tty := os.tty_get();
+    ui.cols = tty.cols if ui.interactive && tty.cols > 0 else 100;
+    ui.rows = tty.rows if ui.interactive && tty.rows > 0 else 24;
+}
+
+Style :: enum { Normal; Dim; Bold; Accent; Stop; Error; String; Keyword; Number; Current; }
+
+style :: (kind: Style) -> str {
+    if !ui.color do return "";
+    return switch kind {
+        case .Dim => "\x1b[0;2m";
+        case .Bold => "\x1b[0;1m";
+        case .Accent => "\x1b[0;1;36m";
+        case .Stop => "\x1b[0;1;33m";
+        case .Error => "\x1b[0;1;31m";
+        case .String => "\x1b[0;32m";
+        case .Keyword => "\x1b[0;35m";
+        case .Number => "\x1b[0;36m";
+        case .Current => "\x1b[0;1;7m";
+        case _ => "\x1b[0m";
+    };
+}
+
+// Treat source and debuggee text as data, including embedded terminal escapes.
+clean :: (text: str) -> str {
+    for c in text {
+        if c >= 32 && c != 127 do continue;
+        copy := str.copy(text, context.temp_allocator);
+        for &ch in copy {
+            if *ch == '\t' do *ch = ' ';
+            elseif *ch < 32 || *ch == 127 do *ch = '?';
+        }
+        return copy;
+    }
+    return text;
+}
+
+clip :: (text: str, limit: i32) -> str {
+    if !ui.interactive || cast(i32) text.count <= limit do return text;
+    if limit < 4 do return "...";
+    end := limit - 3;
+    while end > 0 && text[end] & 0xc0 == 0x80 do end -= 1;
+    return tprintf("{}...", text[0 .. end]);
+}
+
+show_help :: () {
+    for row in str.split_iter(help, '\n') {
+        if !row { print("\n"); continue; }
+        if !str.starts_with(row, "  ") {
+            printf("{}{}{}\n", style(.Bold), row, style(.Normal));
+            continue;
+        }
+        commands := row[0 .. 41];
+        description := row[41 .. row.count];
+        if ui.cols < cast(i32) row.count {
+            str.strip_whitespace(&commands);
+            printf("  {}{}{}\n    {}\n", style(.Accent), commands, style(.Normal), description);
+        } else {
+            printf("{}{}{}{}\n", style(.Accent), commands, style(.Normal), description);
+        }
+    }
+}
+
+show_frame :: (f: debug.Frame, index: u32, selected := true) {
+    file := f.file;
+    if str.starts_with(file, ui.cwd) do str.advance(&file, ui.cwd.count);
+    if ui.interactive && cast(i32) (file.count + f.name.count) + 24 > ui.cols do file = os.Path.basename(file);
+    printf("{}{}#{} {}{}", style(.Accent) if selected else style(.Dim),
+           "> " if selected else "  ", index, clean(f.name), style(.Normal));
+    if f.line > 0 do printf("  {}:{}{}{}", clean(file), style(.Stop), f.line, style(.Normal));
+    if !ui.interactive || ui.cols >= 64 || f.line == 0 do printf("{}  pc {}{}", style(.Dim), f.pc, style(.Normal));
+    print("\n");
+}
+
+// A lightweight line lexer keeps source display independent of the compiler.
+highlight :: (text: str) {
+    if !ui.color { print(text); return; }
+    i := 0;
+    while i < text.count {
+        start := i;
+        c := text[i];
+        i += 1;
+        kind := Style.Normal;
+        if c == '/' && i < text.count && text[i] == '/' {
+            kind = .Dim;
+            i = text.count;
+        } elseif c == '"' || c == '\'' {
+            kind = .String;
+            while i < text.count {
+                ch := text[i];
+                i += 1;
+                if ch == c do break;
+                if ch == '\\' && i < text.count do i += 1;
+            }
+        } elseif c->is_num() {
+            kind = .Number;
+            while i < text.count && (text[i]->is_alphanum() || text[i] == '_') do i += 1;
+        } elseif c->is_alpha() || c == '_' || c == '#' {
+            while i < text.count && (text[i]->is_alphanum() || text[i] == '_') do i += 1;
+            switch text[start .. i] {
+                case "if", "else", "elseif", "for", "while", "do", "return", "defer", "switch",
+                     "case", "break", "continue", "in", "use", "package", "struct", "enum", "union",
+                     "cast", "as", "where", "macro" do kind = .Keyword;
+                case "true", "false", "null", "void", "str", "bool", "i32", "u32", "f32", "i64", "u64", "f64" do kind = .Number;
+            }
+            if c == '#' do kind = .Keyword;
+            if i < text.count && text[i] == '(' do kind = .Accent;
+        }
+        if kind != .Normal do print(style(kind));
+        print(text[start .. i]);
+        if kind != .Normal do print(style(.Normal));
+    }
+}
+
+has_break :: (bps: [] debug.Breakpoint, f: debug.Frame, line: u32) -> bool {
+    for bp in bps {
+        if bp.line != line do continue;
+        if bp.requested == 0 {
+            if bp.file == f.name do return true;
+            continue;
+        }
+        if bp.file == f.file do return true;
+        if str.ends_with(f.file, bp.file) && f.file[f.file.count - bp.file.count - 1] == '/' do return true;
+    }
+    return false;
+}
+
+source :: (db: &Debugger, f: debug.Frame, line: u32, radius: i32, paging := false, expand := false) {
+    if !f.file || line == 0 { println("No source location. Use dis to see instructions."); return; }
+    contents := os.get_contents(f.file);
+    if !contents {
+        printf("Source unavailable for {}\n", clean(f.file));
+        return;
+    }
+    defer str.free(contents);
+    lines := str.split(contents, '\n', context.temp_allocator);
+    if !lines[lines.count - 1] do lines.count -= 1;
+    if paging && lines.count > 0 do line = math.min(line, cast(u32) lines.count);
+    if line > lines.count { printf("Last source line is {}\n", lines.count); return; }
+
+    // Shift the window at the beginning and end to keep the full context.
+    count := math.min(cast(i32) lines.count, 2 * radius + 1);
+    first := math.clamp(cast(i32) line - radius, 1, cast(i32) lines.count - count + 1);
+    db.list_start = first;
+    db.list_end = first + count - 1;
+    width := tprintf("{}", db.list_end).count;
+    bps := db.session->breakpoints();
+    for i in first .. first + count {
+        current := cast(u32) i == f.line;
+        marked := has_break(bps, f, i);
+        label := tprintf("{}", i);
+        printf("{}{}{}{} ", style(.Error) if marked else "", "*" if marked else " ",
+               style(.Stop) if current else style(.Normal), ">" if current else " ");
+        print(style(.Current) if current else style(.Dim));
+        for width - label.count do print(" ");
+        printf("{}{} | {}", label, style(.Dim), style(.Normal));
+        text := lines[i - 1];
+        if str.ends_with(text, "\r") do text.count -= 1;
+        tabs := str.contains(text, "\t");
+        if tabs do text = str.replace(text, "\t", "    ");
+        defer if tabs do str.free(text);
+        safe := clean(text);
+        if !expand || cast(u32) i != line do safe = clip(safe, ui.cols - cast(i32) width - 7);
+        highlight(safe);
+        print("\r\n" if ui.layout else "\n");
+    }
+}
+
+show_break :: (bp: debug.Breakpoint) {
+    target := clean(bp.file);
+    if bp.requested > 0 do target = tprintf("{}:{}", target, bp.requested);
+    printf("{}Breakpoint {}{} ", style(.Error), bp.id, style(.Normal));
+    if bp.line == 0 do printf("{}pending{} at {}\n", style(.Stop), style(.Normal), target);
+    else do printf("at {}{} (line {}){}\n", target, style(.Dim), bp.line, style(.Normal));
+}
+
+// OVM renders character slices as quoted strings, including when the type is [] u8.
+is_string :: (v: debug.Variable) -> bool {
+    return str.starts_with(v.value, "\"");
+}
+
+show_value :: (v: debug.Variable, child := false, full := false) {
+    prefix := "    " if child else "  ";
+    value := clean(v.value);
+    name := clean(v.name);
+    ty := clean(v.type_name);
+    if !full {
+        ty = clip(ty, math.max(12, ui.cols / 3));
+        value = clip(value, math.max(12, ui.cols - cast(i32) (prefix.count + name.count + ty.count) - 20));
+    }
+    printf("{}{}{}{}: {}{} = {}{}{}", prefix, style(.Accent), name, style(.Dim), ty, style(.Normal),
+           style(.String) if is_string(v) else style(.Number), value, style(.Normal));
+    if v.address > 0 do printf("{}  @0x{b16}{}", style(.Dim), v.address, style(.Normal));
+    print("\n");
+}
+
+show_memory :: (address: u32, data: [] u8) {
+    if !data { println("Memory unavailable"); return; }
+    width := 16 if ui.cols >= 79 else 8 if ui.cols >= 46 else 4;
+    offset := 0;
+    while offset < data.count {
+        printf("{}0x{b16w8}{}  ", style(.Accent), address + offset, style(.Normal));
+        ascii: [16] u8;
+        n := math.min(width, cast(i32) data.count - offset);
+        for i in 0 .. width {
+            if i == 8 do print(" ");
+            if i >= n { print("   "); continue; }
+            byte := data[offset + i];
+            printf("{b16w2} ", cast(u32) byte);
+            ascii[i] = byte if byte >= 32 && byte < 127 else '.';
+        }
+        printf("{}|{}|{}\n", style(.Dim), ascii[0 .. n], style(.Normal));
+        offset += n;
+    }
+}
+
+disassemble :: (db: &Debugger, pc, count: u32) {
+    for op in db.session->disassemble(pc, count) {
+        printf("{}{} {}{}  {}", style(.Accent) if op.pc == pc else style(.Dim),
+               ">" if op.pc == pc else " ", op.pc, style(.Normal), clean(op.text));
+        if op.line > 0 do printf("{}  {}:{}{}", style(.Dim), clean(os.Path.basename(op.file)), op.line, style(.Normal));
+        print("\n");
+    }
+}
+
+Watch :: struct {
+    id: u32;
+    expr: str;
+    last: str;
+    changed: bool;
+    available: bool;
+}
+
+free_watch :: (w: Watch) {
+    str.free(w.expr);
+    if w.last do str.free(w.last);
+}
+
+refresh_watches :: (db: &Debugger) {
+    for &w in db.watches {
+        result := db.session->inspect(db.thread, db.frame, w.expr);
+        w.available = true if result else false;
+        value := clean(result->unwrap().variable.value) if result else "<out of scope>";
+        w.changed = w.last.count > 0 && w.last != value;
+        if w.last != value {
+            if w.last do str.free(w.last);
+            w.last = str.copy(value);
+        }
+    }
+}
+
+show_watches :: (db: &Debugger) {
+    refresh_watches(db);
+    for w in db.watches {
+        color := Style.Stop if w.changed else Style.Accent;
+        printf("{}{}[{}]{} {} = ", style(color), "*" if w.changed else " ", w.id, style(.Normal), clean(w.expr));
+        printf("{}{}{}\n", style(color) if w.available else style(.Dim),
+               clip(w.last, math.max(12, ui.cols - cast(i32) w.expr.count - 10)), style(.Normal));
+    }
+}
