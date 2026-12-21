@@ -1,3 +1,15 @@
+static wasm_val_t to_wasm(onyx_val_t value) {
+    wasm_val_t w = {.kind = value.kind};
+    memcpy(&w.of, &value.of, sizeof(value.of));
+    return w;
+}
+
+static onyx_val_t from_wasm(wasm_val_t w) {
+    onyx_val_t v = {.kind = w.kind};
+    memcpy(&v.of, &w.of, sizeof(v.of));
+    return v;
+}
+
 // Packed values have no padding. Slices carry an element count followed by
 // their elements. Never return a borrowed pointer into the guest heap.
 typedef struct {
@@ -32,7 +44,7 @@ static bool convert(marshal *m, reader *layout, enum direction dir, uint8_t *ptr
     if (depth > 32 || !layout_size(*layout, &size, &align) || size > capacity) return false;
     layout->p += 8;
     if (!consume(layout, &kind, 1)) return false;
-    if (kind == 'v') {
+    if (kind && strchr("viufbp", kind)) {
         if (size > 8) return false;
         if (dir == TO_GUEST) return consume(&m->input, ptr, size);
         return dir == SKIP || append(&m->output, ptr, size);
@@ -56,9 +68,10 @@ static bool convert(marshal *m, reader *layout, enum direction dir, uint8_t *ptr
             memcpy(&count, ptr + 4, 4);
             if (!append(&m->output, &count, 4)) return false;
         }
-    } else
-        return false;
+    } else return false;
     if (!layout_size(*layout, &stride, &elem_align) || !stride || count > INT32_MAX / stride) return false;
+    // A hidden return pointer may refer to reused guest stack storage.
+    if (dir == TO_GUEST && kind == 's' && !count) memset(ptr, 0, 8);
     if (dir == SKIP || !count) return convert(m, layout, SKIP, NULL, stride, depth + 1);
     if (kind == 's') {
         uint32_t base;
@@ -66,18 +79,22 @@ static bool convert(marshal *m, reader *layout, enum direction dir, uint8_t *ptr
             if (count > m->input.end - m->input.p || !(base = guest_alloc(m, stride * count, elem_align))) return false;
             memcpy(ptr, &base, 4);
             memcpy(ptr + 4, &count, 4);
-        } else
-            memcpy(&base, ptr, 4);
+        } else memcpy(&base, ptr, 4);
         ptr = address(m->vm, base, stride * count);
         if (!ptr) return false;
-    } else if (stride * count != size)
-        return false;
+    } else if (stride * count != size) return false;
     reader elem = *layout;
     for (uint32_t i = 0; i < count; i++) {
         *layout = elem;
         if (!convert(m, layout, dir, ptr + i * stride, stride, depth + 1)) return false;
     }
     return true;
+}
+
+static void extend_signed(wasm_val_t *value, uint8_t kind, uint32_t size) {
+    if (kind != 'i' || value->kind != WASM_I32) return;
+    if (size == 1) value->of.i32 = (int8_t)value->of.i32;
+    if (size == 2) value->of.i32 = (int16_t)value->of.i32;
 }
 
 static void invoke_packed(onyx_execution_t *x) {
@@ -104,7 +121,7 @@ static void invoke_packed(onyx_execution_t *x) {
         uint32_t slots, size, align;
         if (!consume(&layout, &slots, 4) || slots > b->sig.count - idx || idx == b->sig.count) goto done;
         reader fields = layout;
-        if (!consume(&layout, NULL, slots * 8) || !layout_size(layout, &size, &align)) goto done;
+        if (!consume(&layout, NULL, slots * 9) || !layout_size(layout, &size, &align)) goto done;
         local = calloc(1, size);
         if (!local || !convert(&m, &layout, TO_GUEST, local, size, 0)) goto done;
         if (!slots) {
@@ -114,10 +131,13 @@ static void invoke_packed(onyx_execution_t *x) {
         }
         for (uint32_t j = 0; j < slots; j++) {
             uint32_t off, len;
-            if (!consume(&fields, &off, 4) || !consume(&fields, &len, 4) || off > size || len > size - off || len > 8)
+            uint8_t kind;
+            if (!consume(&fields, &off, 4) || !consume(&fields, &len, 4) || !consume(&fields, &kind, 1) || off > size ||
+                len > size - off || len > 8)
                 goto done;
             args[idx].kind = b->sig.params[idx];
-            memcpy(&args[idx++].of, local + off, len);
+            memcpy(&args[idx].of, local + off, len);
+            extend_signed(&args[idx++], kind, len);
         }
         free(local);
         local = NULL;
@@ -165,13 +185,13 @@ static bool pack_import(binding *b, const wasm_val_vec_t *args, onyx_bytes_t *ou
         uint32_t slots, size, align;
         if (!consume(&layout, &slots, 4) || idx >= args->size || slots > args->size - idx) goto done;
         reader fields = layout;
-        if (!consume(&layout, NULL, slots * 8) || !layout_size(layout, &size, &align)) goto done;
+        if (!consume(&layout, NULL, slots * 9) || !layout_size(layout, &size, &align)) goto done;
         uint8_t *data = slots ? calloc(1, size) : address(b->vm, args->data[idx++].of.i32, size);
         if (!data) goto done;
         for (uint32_t j = 0; j < slots; j++) {
             uint32_t offset, len;
-            if (!consume(&fields, &offset, 4) || !consume(&fields, &len, 4) || offset > size || len > size - offset ||
-                len > 8) {
+            if (!consume(&fields, &offset, 4) || !consume(&fields, &len, 4) || !consume(&fields, NULL, 1) ||
+                offset > size || len > size - offset || len > 8) {
                 free(data);
                 goto done;
             }
@@ -198,10 +218,16 @@ static bool unpack_reply(binding *b, const wasm_val_vec_t *args, wasm_val_vec_t 
     if (!bytes.data) bytes.data = (uint8_t *)"";
     marshal m = {.vm = b->vm, .input = {bytes.data, bytes.data + bytes.length}};
     wasm_val_t value = {.kind = b->sig.result};
+    // layout starts with the result size and alignment, then its scalar kind.
+    if (layout.end - layout.p < 9) return false;
+    uint8_t result_kind = layout.p[8];
     uint8_t *result = hidden ? address(b->vm, args->data[0].of.i32, size) : (uint8_t *)&value.of;
     bool ok = result && convert(&m, &layout, TO_GUEST, result, hidden ? size : sizeof(value.of), 0) &&
               m.input.p == m.input.end;
-    if (ok && out->size) out->data[0] = value;
+    if (ok && out->size) {
+        extend_signed(&value, result_kind, size);
+        out->data[0] = value;
+    }
     // Slice payloads in an import result transfer to the guest.
     free(m.allocations.data);
     return ok;

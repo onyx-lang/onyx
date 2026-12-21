@@ -25,6 +25,7 @@ void debug_host_init(debug_state_t *debug, struct ovm_engine_t *ovm_engine) {
     debug->client_fd = 0;
 
 #if !defined(_BH_WINDOWS)
+    pthread_mutex_init(&debug->threads_lock, NULL);
     debug->state_change_pipes[0] = debug->state_change_pipes[1] = -1;
     int *pipes = (int *)debug->state_change_pipes;
     if (pipe(pipes) != 0) {
@@ -82,6 +83,9 @@ u32 debug_host_register_thread(debug_state_t *debug, ovm_state_t *ovm_state) {
     new_thread->ovm_state = ovm_state;
     new_thread->run_count = 0;                    // Start threads in stopped state.
 
+#if !defined(_BH_WINDOWS)
+    pthread_mutex_lock(&debug->threads_lock);
+#endif
     u32 id = debug->next_thread_id++;
     new_thread->id = id;
 
@@ -92,6 +96,10 @@ u32 debug_host_register_thread(debug_state_t *debug, ovm_state_t *ovm_state) {
     new_thread->state_change_write_fd = debug->state_change_pipes[1];
 
     bh_arr_push(debug->threads, new_thread);
+    ovm_state->debug = new_thread;
+#if !defined(_BH_WINDOWS)
+    pthread_mutex_unlock(&debug->threads_lock);
+#endif
     return id;
 }
 
@@ -103,6 +111,25 @@ debug_thread_state_t *debug_host_lookup_thread(debug_state_t *debug, u32 id) {
 }
 
 
+void debug_host_unregister_thread(debug_state_t *debug, debug_thread_state_t *thread) {
+#if !defined(_BH_WINDOWS)
+    pthread_mutex_lock(&debug->threads_lock);
+    fori (i, 0, bh_arr_length(debug->threads)) {
+        if (debug->threads[i] != thread) continue;
+        bh_arr_deleten(debug->threads, i, 1);
+        break;
+    }
+    pthread_mutex_unlock(&debug->threads_lock);
+#if defined(_BH_LINUX)
+    sem_destroy(thread->wait_semaphore);
+#else
+    dispatch_release(*thread->wait_semaphore);
+#endif
+    bh_free(debug->alloc, thread->wait_semaphore);
+    bh_free(debug->alloc, thread);
+#endif
+}
+
 void debug_host_destroy(debug_state_t *debug) {
     debug_host_stop(debug);
 #if !defined(_BH_WINDOWS)
@@ -110,15 +137,9 @@ void debug_host_destroy(debug_state_t *debug) {
         close(debug->state_change_pipes[0]);
         close(debug->state_change_pipes[1]);
     }
-    bh_arr_each(debug_thread_state_t *, t, debug->threads) {
-#if defined(_BH_LINUX)
-        sem_destroy((*t)->wait_semaphore);
-#else
-        dispatch_release(*(*t)->wait_semaphore);
-#endif
-        bh_free(debug->alloc, (*t)->wait_semaphore);
-        bh_free(debug->alloc, *t);
-    }
+    while (bh_arr_length(debug->threads))
+        debug_host_unregister_thread(debug, bh_arr_last(debug->threads));
+    pthread_mutex_destroy(&debug->threads_lock);
 #endif
     bh_arr_free(debug->threads);
     bh_arr_free(debug->breakpoints);

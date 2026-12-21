@@ -280,7 +280,7 @@ struct ovm_state_t {
     const char *trap_message;
 };
 
-ovm_state_t *ovm_state_new(ovm_engine_t *engine, ovm_program_t *program);
+ovm_state_t *ovm_state_new(ovm_engine_t *engine, ovm_program_t *program, bh_allocator alloc);
 void         ovm_state_delete(ovm_state_t *state);
 void ovm_state_link_external_funcs(ovm_program_t *program, ovm_state_t *state, ovm_linkable_func_t *funcs);
 void ovm_state_register_external_func(ovm_state_t *state, i32 idx, void (*func)(void *, ovm_value_t *, ovm_value_t *), void *data);

@@ -96,6 +96,24 @@ static int embed_define(int64_t handle, void *module, uint32_t ml, void *name, u
     return rc;
 }
 
+static int embed_define_event(int64_t handle, void *mod, uint32_t ml, void *name, uint32_t nl) {
+    char *m = embed_string(mod, ml), *n = embed_string(name, nl);
+    int rc = onyx_vm_define_event(HANDLE->vm, m, n);
+    free(m);
+    free(n);
+    return rc;
+}
+
+static void embed_abort(int64_t handle) {
+    onyx_execution_destroy(HANDLE->exec);
+    HANDLE->exec = NULL;
+    HANDLE->event = (onyx_exec_event_t){0};
+}
+
+static void embed_io_error(int64_t handle) {
+    if (HANDLE->exec) onyx_execution_io_error(HANDLE->exec);
+}
+
 static int embed_signature(int64_t handle, int imports, uint32_t idx, int *kind) {
     HANDLE->signature = onyx_vm_signature(HANDLE->vm, imports, idx);
     if (!HANDLE->signature) return 0;
@@ -177,54 +195,72 @@ static int embed_memory(int64_t handle, int write, uint32_t offset, void *bytes,
                  : onyx_vm_read_memory(HANDLE->vm, offset, bytes, n);
 }
 
+typedef enum {
+    EMBED_STDOUT,
+    EMBED_STDERR,
+    EMBED_MESSAGE,
+    EMBED_TRACE,
+    EMBED_PACKED,
+    EMBED_EVENT_BYTES,
+    EMBED_EVENT_MODULE,
+    EMBED_EVENT_NAME,
+    EMBED_EVENT_ARGS,
+    EMBED_ERROR,
+    EMBED_SIGNATURE_MODULE,
+    EMBED_SIGNATURE_NAME,
+    EMBED_METADATA,
+    EMBED_PARAMS,
+    EMBED_SOCKET,
+} EmbedField;
+
 static uint32_t embed_buffer(int64_t handle, int field, void *dst, uint32_t capacity) {
     EmbedHandle *h = HANDLE;
     onyx_bytes_t bytes = {0};
     const char *text = NULL;
     switch (field) {
-    case 0:
+    case EMBED_STDOUT:
         bytes = h->result.out;
         break;
-    case 1:
+    case EMBED_STDERR:
         bytes = h->result.err;
         break;
-    case 2:
+    case EMBED_MESSAGE:
         text = h->result.message;
         break;
-    case 3:
+    case EMBED_TRACE:
         text = h->result.trace;
         break;
-    case 4:
+    case EMBED_PACKED:
         bytes = h->result.packed;
         break;
-    case 5:
+    case EMBED_EVENT_BYTES:
         bytes = h->event.bytes;
         break;
-    case 6:
+    case EMBED_EVENT_MODULE:
         text = h->event.module;
         break;
-    case 7:
+    case EMBED_EVENT_NAME:
         text = h->event.name;
         break;
-    case 8:
+    case EMBED_EVENT_ARGS:
         bytes = (onyx_bytes_t){(void *)h->event.args, h->event.argc * sizeof(onyx_val_t)};
         break;
-    case 9:
+    case EMBED_ERROR:
         text = onyx_vm_error(h->vm);
         break;
-    case 14:
+    case EMBED_SOCKET:
         text = onyx_vm_debug_socket(h->vm);
         break;
-    case 10:
+    case EMBED_SIGNATURE_MODULE:
         text = h->signature->module;
         break;
-    case 11:
+    case EMBED_SIGNATURE_NAME:
         text = h->signature->name;
         break;
-    case 12:
+    case EMBED_METADATA:
         bytes = h->signature->metadata;
         break;
-    case 13:
+    case EMBED_PARAMS:
         bytes = (onyx_bytes_t){(void *)h->signature->params, h->signature->count * sizeof(onyx_valkind_t)};
         break;
     }

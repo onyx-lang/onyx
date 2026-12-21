@@ -130,6 +130,9 @@ onyx_context_t :: #distinct u64
     embed_destroy :: (handle: i64) -> void ---
     embed_load :: (handle: i64, wasm: str) -> i32 ---
     embed_define :: (handle: i64, module: str, name: str, kinds: rawptr, count: u32, result: i32) -> i32 ---
+    embed_define_event :: (handle: i64, module: str, name: str) -> i32 ---
+    embed_abort :: (handle: i64) -> void ---
+    embed_io_error :: (handle: i64) -> void ---
     embed_signature :: (handle: i64, imports: bool, index: u32, result: &i32) -> bool ---
     embed_start :: (handle: i64, name: str, args: rawptr, count: u32) -> i32 ---
     embed_wait :: (handle: i64, timeout: i32, event: rawptr) -> bool ---

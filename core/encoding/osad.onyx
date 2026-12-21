@@ -114,6 +114,7 @@ serialize :: (v: any, w: &io.Writer) -> bool {
             if elem_info.kind == .Basic && elem_info.size == 1 {
                 // Fast path for writing `[] u8`
                 io.Writer.write_str(w, str.{ base, count });
+                break;
             }
 
             elem_size := type_info.size_of(s_info.of);
@@ -190,6 +191,7 @@ deserialize :: #match #local {}
 deserialize :: ($T: type_expr, s: str, allocator := context.allocator) -> ?T {
     reader, stream := io.Reader.from_string(s);
     defer cfree(stream);
+    defer reader->free();
 
     target: T;
     if !deserialize(&target, T, &reader, allocator) {

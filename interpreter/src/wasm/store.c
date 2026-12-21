@@ -5,6 +5,7 @@
 wasm_store_t *wasm_store_new(wasm_engine_t *engine) {
     wasm_store_t *store = bh_alloc(engine->store->arena_allocator, sizeof(wasm_store_t));
     store->engine = engine;
+    store->object_allocator = engine->store->arena_allocator;
     store->instance = NULL;
 
     // The first store runs on the engine created with this config, so onyx

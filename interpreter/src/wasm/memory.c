@@ -3,7 +3,7 @@
 #include "vm.h"
 
 wasm_memory_t *wasm_memory_new(wasm_store_t *store, const wasm_memorytype_t *type) {
-    wasm_memory_t *memory = bh_alloc(store->engine->store->arena_allocator, sizeof(*memory));
+    wasm_memory_t *memory = bh_alloc(store->object_allocator, sizeof(*memory));
     memory->inner.type = wasm_memorytype_as_externtype_const(type);
     memory->inner.memory.type = type;
     memory->inner.memory.engine = NULL;

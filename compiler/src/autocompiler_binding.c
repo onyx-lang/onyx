@@ -217,6 +217,21 @@ ONYX_DEF(embed_define, (WASM_I64, WASM_I32,WASM_I32, WASM_I32,WASM_I32, WASM_I32
     return NULL;
 }
 
+ONYX_DEF(embed_define_event, (WASM_I64, WASM_I32,WASM_I32, WASM_I32,WASM_I32), (WASM_I32)) {
+    results->data[0] = WASM_I32_VAL(embed_define_event(P(0, i64), ONYX_PTR(P(1, i32)), P(2, i32), ONYX_PTR(P(3, i32)), P(4, i32)));
+    return NULL;
+}
+
+ONYX_DEF(embed_abort, (WASM_I64), ()) {
+    embed_abort(P(0, i64));
+    return NULL;
+}
+
+ONYX_DEF(embed_io_error, (WASM_I64), ()) {
+    embed_io_error(P(0, i64));
+    return NULL;
+}
+
 ONYX_DEF(embed_signature, (WASM_I64, WASM_I32, WASM_I32, WASM_I32), (WASM_I32)) {
     results->data[0] = WASM_I32_VAL(embed_signature(P(0, i64), P(1, i32), P(2, i32), ONYX_PTR(P(3, i32))));
     return NULL;
@@ -341,6 +356,9 @@ ONYX_LIBRARY {
     ONYX_FUNC(embed_destroy)
     ONYX_FUNC(embed_load)
     ONYX_FUNC(embed_define)
+    ONYX_FUNC(embed_define_event)
+    ONYX_FUNC(embed_abort)
+    ONYX_FUNC(embed_io_error)
     ONYX_FUNC(embed_signature)
     ONYX_FUNC(embed_start)
     ONYX_FUNC(embed_wait)

@@ -1,0 +1,208 @@
+//+optional-semicolons
+package onyx.toolchain
+
+use core {memory, io, Result, tprintf}
+use core.encoding.osad
+use runtime.info
+
+// Typed calls use the raw ABI only for full-width Wasm scalars. Check the
+// original Onyx layout when available, even when two types lower identically.
+#package scalar :: (t: type_expr) -> ValueKind {
+    switch t {
+        case i32, u32 do return .I32
+        case i64, u64 do return .I64
+        case f32 do return .F32
+        case f64 do return .F64
+        case _ do return .Void
+    }
+}
+
+#local word :: (data: &str) -> u32 {
+    if data.count < 4 do return 0xffffffff
+    n: u32
+    memory.copy(&n, data.data, 4)
+    *data = (*data)[4 .. data.count]
+    return n
+}
+
+// v2 descriptor emitted by embed_layout. Compare field order and types,
+// ignoring offsets and alignment because OSAD has no padding.
+#local matches_layout :: (data: &str, t: type_expr, depth := 0) -> bool {
+    if depth > 32 || data.count < 9 do return false
+    size := word(data)
+    word(data)
+    kind := (*data)[0]
+    *data = (*data)[1 .. data.count]
+    ti := t->info()
+    while ti.kind == .Distinct || ti.kind == .Enum {
+        if ti.kind == .Distinct do t = ti->as_distinct().base_type
+        else do t = ti->as_enum().backing_type
+        ti = t->info()
+    }
+    switch ti.kind {
+        case .Basic {
+            if ti.size != size do return false
+            switch t {
+                case void do return kind == #char "v"
+                case bool do return kind == #char "b"
+                case i8, i16, i32, i64 do return kind == #char "i"
+                case u8, u16, u32, u64 do return kind == #char "u"
+                case f32, f64 do return kind == #char "f"
+                case _ do return false
+            }
+        }
+        case .Slice do return kind == #char "s" && matches_layout(data, ti->as_slice().of, depth+1)
+        case .Array {
+            a := ti->as_array()
+            return kind == #char "a" && word(data) == a.count && matches_layout(data, a.of, depth+1)
+        }
+        case .Struct {
+            fields := ti->as_struct().members
+            if kind != #char "r" || word(data) != fields.count do return false
+            for field in fields {
+                word(data)
+                if !matches_layout(data, field.type, depth+1) do return false
+            }
+            return true
+        }
+        case _ do return false
+    }
+}
+
+#local raw_types :: (sig: &Signature, result: type_expr, params: [] type_expr) -> bool {
+    if result != void && scalar(result) == .Void do return false
+    if sig.result != scalar(result) || params.count != sig.params.count do return false
+    for t, i in params do if scalar(t) != sig.params[i] do return false
+    return true
+}
+
+#local matches :: (sig: &Signature, result: type_expr, params: [] type_expr) -> bool {
+    data := sig.metadata
+    if data.count == 0 do return raw_types(sig, result, params)
+    if word(&data) != params.count || data.count == 0 do return false
+    data = data[1 .. data.count]
+    if !matches_layout(&data, result) do return false
+    for t in params {
+        slots := word(&data)
+        if slots > data.count / 9 do return false
+        data = data[slots*9 .. data.count]
+        if !matches_layout(&data, t) do return false
+    }
+    return data.count == 0
+}
+
+#package matches_function :: (sig: &Signature, t: type_expr) -> bool {
+    f := t->info()->as_function()
+    return matches(sig, f.return_type, f.parameter_types)
+}
+#package raw_signature :: (sig: &Signature, t: type_expr) -> bool {
+    f := t->info()->as_function()
+    return raw_types(sig, f.return_type, f.parameter_types)
+}
+
+#local find_export :: (vm: &VM, name: str) -> i32 {
+    if !vm.loaded do return -1
+    for &sig, i in vm.exports do if sig.name == name do return i
+    while vm->signature(false, vm.exports.count) as sig {
+        vm.exports << sig
+        if sig.name == name do return vm.exports.count - 1
+    }
+    return -1
+}
+
+#local run_typed :: (vm: &VM, name: str, raw: bool, args: [] any) -> RunResult {
+    if raw {
+        values := make([] Value, args.count)
+        defer delete(&values)
+        for arg, i in args {
+            values[i].kind = scalar(arg.type)
+            memory.copy(&values[i].bits, arg.data, arg.type->info().size)
+        }
+        return vm->call_raw(name, values)
+    }
+    writer, stream := io.Writer.string_builder()
+    defer cfree(stream)
+    defer delete(stream)
+    for arg in args {
+        if !osad.serialize(any.{arg.data, arg.type}, &writer) do return .{status=.Host_Error}
+    }
+    return vm->call_packed(name, str.as_str(stream))
+}
+
+#local typed_result :: ($R: type_expr, raw: bool, result: RunResult) -> Result(R, VMError) {
+    r := result
+    defer r->free()
+    if r.status != .Completed {
+        err := VMError.{r.status, r.message, r.trace, r.exit_code}
+        r.message = ""
+        r.trace = ""
+        return .{Err=err}
+    }
+    #if R == void {
+        return .{Ok=.{}}
+    } else {
+        value: R
+        if raw {
+            memory.copy(&value, &r.value.bits, sizeof R)
+            return .{Ok=value}
+        }
+        if r->unpack(R) as decoded do return .{Ok=decoded}
+        return .{Err=failure(.Host_Error, "Cannot decode guest result")}
+    }
+}
+
+/// Call an export, initializing the guest on first use. Slice results belong
+/// to the caller. Use call_raw or call_packed to retain output and statistics.
+VM.call :: (self: &VM, name: str, $R: type_expr, args: ..any) -> Result(R, VMError) {
+    if !self.loaded do return .{Err=failure(.Init_Error, "Load a module first")}
+    index := find_export(self, name)
+    if index < 0 do return .{Err=failure(.Link_Error, tprintf("Unknown export {}", name))}
+    sig := &self.exports[index]
+    types := make([] type_expr, args.count)
+    defer delete(&types)
+    for arg, i in args do types[i] = arg.type
+    if !matches(sig, R, types) do return .{Err=failure(.Link_Error, tprintf("Signature mismatch for {} (complex values need --embed-info)", name))}
+    raw := raw_types(sig, R, types)
+    return typed_result(R, raw, run_typed(self, sig.name, raw, ~~args))
+}
+
+/// A checked export borrowed from a VM. Reload invalidates the handle.
+Function :: struct (R: type_expr) {
+    vm: &VM
+    generation: u64
+    index: u32
+    params: [] type_expr
+    raw: bool
+}
+
+Function.call :: (self: &Function($R), args: ..any) -> Result(R, VMError) {
+    if !self.vm.loaded || self.generation != self.vm.generation do return .{Err=failure(.Init_Error, "Stale function")}
+    if args.count != self.params.count do return .{Err=failure(.Link_Error, "Argument count mismatch")}
+    for arg, i in args do if arg.type != self.params[i] do return .{Err=failure(.Link_Error, "Argument type mismatch")}
+    return typed_result(R, self.raw, run_typed(self.vm, self.vm.exports[self.index].name, self.raw, ~~args))
+}
+
+#local bind_export :: (vm: &VM, name: str, $F: type_expr, $R: type_expr) -> Result(Function(R), VMError) {
+    index := find_export(vm, name)
+    if index < 0 do return .{Err=failure(.Link_Error, tprintf("Unknown export {}", name))}
+    sig := &vm.exports[index]
+    if !matches_function(sig, F) do return .{Err=failure(.Link_Error, "Export signature mismatch")}
+    return .{Ok=.{vm, vm.generation, ~~index, info.get_type_info(F)->as_function().parameter_types, raw_signature(sig, F)}}
+}
+
+VM.function :: (self: &VM, name: str, $F: type_expr) => {
+    f: F
+    return bind_signature(self, name, f)
+}
+
+// Procedure arity is resolved at compile time. Only the selected adapter
+// is instantiated. Larger signatures can use a record or the raw event API.
+#local bind_signature :: #match {
+    (vm: &VM, name: str, f: () -> $R) => { return bind_export(vm, name, typeof f, R); },
+    (vm: &VM, name: str, f: ($A) -> $R) => { return bind_export(vm, name, typeof f, R); },
+    (vm: &VM, name: str, f: ($A, $B) -> $R) => { return bind_export(vm, name, typeof f, R); },
+    (vm: &VM, name: str, f: ($A, $B, $C) -> $R) => { return bind_export(vm, name, typeof f, R); },
+    (vm: &VM, name: str, f: ($A, $B, $C, $D) -> $R) => { return bind_export(vm, name, typeof f, R); },
+    (vm: &VM, name: str, f: ($A, $B, $C, $D, $E) -> $R) => { return bind_export(vm, name, typeof f, R); },
+    (vm: &VM, name: str, f: ($A, $B, $C, $D, $E, $F) -> $R) => { return bind_export(vm, name, typeof f, R); }
+}

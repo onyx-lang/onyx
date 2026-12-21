@@ -4750,8 +4750,26 @@ static void encode_type_as_dyncall_symbol(char *out, Type *t) {
 static void dynsym_put_name(bh_buffer *, const char *);
 static void dynsym_put_u32(bh_buffer *, u32);
 
-// v1 describes both the memory layout and the actual lowering into Wasm
+// v2 describes both the memory layout and the actual lowering into Wasm
 // slots. Unsupported shapes still have an ordinary raw Wasm signature.
+static u8 embed_scalar(Type *t) {
+    while (t->kind == Type_Kind_Distinct) t = t->Distinct.base_type;
+    if (t->kind == Type_Kind_Enum) return embed_scalar(t->Enum.backing);
+    if (t->kind == Type_Kind_Struct && t->Struct.mem_count == 1)
+        return embed_scalar(t->Struct.memarr[0]->type);
+    if (t->kind != Type_Kind_Basic) return 'p';
+    if (t->Basic.flags & Basic_Flag_Boolean) return 'b';
+    if (t->Basic.flags & Basic_Flag_Float) return 'f';
+    if (t->Basic.flags & Basic_Flag_Integer) return (t->Basic.flags & Basic_Flag_Unsigned) ? 'u' : 'i';
+    return type_size_of(t) ? 'p' : 'v';
+}
+
+static void embed_slot(bh_buffer *b, u32 offset, Type *t) {
+    dynsym_put_u32(b, offset);
+    dynsym_put_u32(b, type_size_of(t));
+    bh_buffer_write_byte(b, embed_scalar(t));
+}
+
 static b32 embed_layout(bh_buffer *b, Type *t, u32 depth) {
     if (depth > 32) return 0;
     while (t->kind == Type_Kind_Distinct) t = t->Distinct.base_type;
@@ -4778,7 +4796,7 @@ static b32 embed_layout(bh_buffer *b, Type *t, u32 depth) {
         case Type_Kind_Enum:
         case Type_Kind_MultiPointer:
         case Type_Kind_Pointer:
-            bh_buffer_write_byte(b, 'v');
+            bh_buffer_write_byte(b, embed_scalar(t));
             return type_size_of(t) <= 8;
         default: return 0;
     }
@@ -4789,7 +4807,7 @@ static void embed_signature(OnyxWasmModule *mod, char *module, char *name, Type 
     bh_buffer *b = &mod->embed_info;
     if (!b->length) {
         bh_buffer_init(b, mod->allocator, 256);
-        bh_buffer_write_byte(b, 1);
+        bh_buffer_write_byte(b, 2);
     }
     i32 start = b->length;
     dynsym_put_name(b, module);
@@ -4808,15 +4826,13 @@ static void embed_signature(OnyxWasmModule *mod, char *module, char *name, Type 
             fori (j, 0, n) {
                 StructMember m;
                 type_lookup_member_by_idx(mod->context, t, j, &m);
-                dynsym_put_u32(b, m.offset);
-                dynsym_put_u32(b, type_size_of(m.type));
+                embed_slot(b, m.offset, m.type);
             }
         } else if (pass == Param_Pass_By_Implicit_Pointer || t->kind == Type_Kind_Array) {
             dynsym_put_u32(b, 0);
         } else {
             dynsym_put_u32(b, 1);
-            dynsym_put_u32(b, 0);
-            dynsym_put_u32(b, type_size_of(t));
+            embed_slot(b, 0, t);
         }
         if (!embed_layout(b, t, 0)) goto unsupported;
     }

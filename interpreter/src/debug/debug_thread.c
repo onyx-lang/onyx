@@ -609,6 +609,108 @@ static void process_message(debug_state_t *debug, char *msg, unsigned int bytes_
     }
 }
 
+// Hold the thread list stable while inspecting worker frames. Never hold
+// the lock across poll, which waits for those same workers to make progress.
+static bool debug_session_step(debug_state_t *debug) {
+    char command[4096];
+    //
+    // If there are no functions on the main thread,
+    // assume the program has exited and do not continue to
+    // do anything.
+    if (!debug->debug_thread_running) return false;
+    if (!bh_arr_length(debug->threads)) return true;
+    if (!debug->ovm_engine->interrupt && debug->threads[0]->ovm_state->call_depth <= 0) {
+        debug->debug_thread_running = false;
+        return false;
+    }
+
+    //
+    // Try to read commands from the client.
+    // If an error was returned, bail out of this thread.
+    i32 bytes_read = recv(debug->client_fd, command, 4096, 0);
+    if (bytes_read == 0) {
+        printf("[INFO ] OVM Debugger connection closed by peer.\n");
+
+        // Resume all threads when the debugger detaches
+        bh_arr_each(debug_thread_state_t *, pthread, debug->threads) {
+            resume_thread(*pthread);
+        }
+        return false;
+    }
+
+    if (bytes_read == -1) {
+        switch (errno) {
+            case EAGAIN: break;
+
+            case ECONNRESET:
+                printf("[ERROR] OVM Debugger connection closed by peer.\n");
+                return false;
+
+            default:
+                printf("[ERROR] OVM Debugger crashed when reading from UNIX socket.\n");
+                return false;
+        }
+    }
+
+    //
+    // If data was returned, process the commands that are inside of it.
+    if (bytes_read > 0) {
+        process_message(debug, command, bytes_read);
+    }
+
+    //
+    // Check the state of the running program and report any changes.
+
+    char buf;
+    int dummy = read(debug->state_change_pipes[0], &buf, 1);
+
+    bh_arr_each(debug_thread_state_t *, thread, debug->threads) {
+        if ((*thread)->state == debug_state_hit_breakpoint) {
+            (*thread)->state = debug_state_paused;
+
+            i32 instr = -1, bp_id = (*thread)->last_breakpoint_hit;
+            bh_arr_each(debug_breakpoint_t, bp, debug->breakpoints) {
+                if (bp->id == bp_id) {
+                    instr = bp->instr;
+                    break;
+                }
+            }
+
+            if (instr == -1) continue;
+
+            debug_loc_info_t loc_info;
+            debug_info_lookup_location(debug->info, instr, &loc_info);
+
+            debug_file_info_t file_info;
+            debug_info_lookup_file(debug->info, loc_info.file_id, &file_info);
+
+            send_int(debug, EVT_BRK_HIT);
+            send_int(debug, bp_id);
+            send_int(debug, (*thread)->id);
+        }
+
+        if ((*thread)->state == debug_state_pausing) {
+            (*thread)->state = debug_state_paused;
+
+            send_int(debug, EVT_PAUSE);
+            send_int(debug, (*thread)->id);
+            send_int(debug, (*thread)->pause_reason);
+        }
+    }
+
+    if (debug->send_buffer.length > 0) {
+#ifdef MSG_NOSIGNAL
+        send(debug->client_fd, debug->send_buffer.data, debug->send_buffer.length, MSG_NOSIGNAL);
+#else
+        send(debug->client_fd, debug->send_buffer.data, debug->send_buffer.length, 0);
+#endif
+        bh_buffer_clear(&debug->send_buffer);
+    }
+
+    bh_arena_clear(&debug->tmp_arena);
+    return true;
+}
+
 static void debug_session_handler(debug_state_t *debug) {
     // Disable blocking reads and write in the client socket
     // Alternatively, a MSG_DONTWAIT could be used below
@@ -623,105 +725,13 @@ static void debug_session_handler(debug_state_t *debug) {
     poll_fds[1].fd = debug->client_fd;
     poll_fds[1].events = POLLIN;
 
-    char command[4096];
     while (debug->debug_thread_running) {
         poll(poll_fds, 2, 1000);
 
-        //
-        // If there are no functions on the main thread,
-        // assume the program has exited and do not continue to
-        // do anything.
-        if (!debug->debug_thread_running) return;
-        if (!bh_arr_length(debug->threads)) continue;
-        if (debug->threads[0]->ovm_state->call_depth <= 0) {
-            debug->debug_thread_running = false;
-            return;
-        }
-
-        //
-        // Try to read commands from the client.
-        // If an error was returned, bail out of this thread.
-        i32 bytes_read = recv(debug->client_fd, command, 4096, 0);
-        if (bytes_read == 0) {
-            printf("[INFO ] OVM Debugger connection closed by peer.\n");
-
-            // Resume all threads when the debugger detaches
-            bh_arr_each(debug_thread_state_t *, pthread, debug->threads) {
-                resume_thread(*pthread);
-            }
-            return;
-        }
-
-        if (bytes_read == -1) {
-            switch (errno) {
-                case EAGAIN: break;
-
-                case ECONNRESET:
-                    printf("[ERROR] OVM Debugger connection closed by peer.\n");
-                    return;
-
-                default:
-                    printf("[ERROR] OVM Debugger crashed when reading from UNIX socket.\n");
-                    return;
-            }
-        }
-
-        //
-        // If data was returned, process the commands that are inside of it.
-        if (bytes_read > 0) {
-            process_message(debug, command, bytes_read);
-        }
-
-        //
-        // Check the state of the running program and report any changes.
-
-        char buf;
-        int dummy = read(debug->state_change_pipes[0], &buf, 1);
-
-        bh_arr_each(debug_thread_state_t *, thread, debug->threads) {
-            if ((*thread)->state == debug_state_hit_breakpoint) {
-                (*thread)->state = debug_state_paused;
-
-                i32 instr = -1, bp_id = (*thread)->last_breakpoint_hit;
-                bh_arr_each(debug_breakpoint_t, bp, debug->breakpoints) {
-                    if (bp->id == bp_id) {
-                        instr = bp->instr;
-                        break;
-                    }
-                }
-
-                if (instr == -1) continue;
-
-                debug_loc_info_t loc_info;
-                debug_info_lookup_location(debug->info, instr, &loc_info);
-
-                debug_file_info_t file_info;
-                debug_info_lookup_file(debug->info, loc_info.file_id, &file_info);
-
-                send_int(debug, EVT_BRK_HIT);
-                send_int(debug, bp_id);
-                send_int(debug, (*thread)->id);
-            }
-
-            if ((*thread)->state == debug_state_pausing) {
-                (*thread)->state = debug_state_paused;
-
-                send_int(debug, EVT_PAUSE);
-                send_int(debug, (*thread)->id);
-                send_int(debug, (*thread)->pause_reason);
-            }
-        }
-
-        if (debug->send_buffer.length > 0) {
-#ifdef MSG_NOSIGNAL
-            send(debug->client_fd, debug->send_buffer.data, debug->send_buffer.length, MSG_NOSIGNAL);
-#else
-            send(debug->client_fd, debug->send_buffer.data, debug->send_buffer.length, 0);
-#endif
-            bh_buffer_clear(&debug->send_buffer);
-        }
-
-        bh_arena_clear(&debug->tmp_arena);
+        pthread_mutex_lock(&debug->threads_lock);
+        bool keep_running = debug_session_step(debug);
+        pthread_mutex_unlock(&debug->threads_lock);
+        if (!keep_running) return;
     }
 
     printf("[INFO ] Session closed\n");

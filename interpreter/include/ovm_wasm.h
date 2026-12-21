@@ -28,6 +28,7 @@ struct wasm_engine_t {
 };
 
 struct wasm_store_t {
+    bh_allocator object_allocator;
     wasm_engine_t   *engine;
     // Linear memory for every instance in this store. Onyx threads share a
     // store, so they share this engine. A different store does not.
@@ -236,6 +237,7 @@ struct wasm_table_t { wasm_extern_t inner; };
 struct wasm_memory_t { wasm_extern_t inner; };
 
 struct wasm_instance_t {
+    bh_arena worker_arena;
     const wasm_module_t *module;
     wasm_store_t  *store;
 

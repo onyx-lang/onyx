@@ -1,0 +1,176 @@
+//+optional-semicolons
+package onyx.toolchain
+
+use core {alloc, memory, io, Result}
+use core.encoding.osad
+use core.alloc.arena
+use onyx.toolchain.native
+
+#package Definition :: struct {
+    module, name: str
+    signature: type_expr
+    proc_data, closure: rawptr
+    adapter: (ctx: &Invocation) -> void
+    packed: bool
+}
+
+#local Invocation :: struct {
+    execution: &Execution
+    event: &ExecutionEvent
+    definition: &Definition
+    reader: &io.Reader
+    allocator: Allocator
+    next: u32
+    failed: bool
+}
+
+/// Register an ordinary Onyx procedure before load. The VM retains a copy
+/// of the procedure value. Callback arguments are borrowed until it returns.
+VM.define :: (self: &VM, module, name: str, f: $F) -> Result(void, VMError) {
+    if f == null_proc do return .{Err=failure(.Host_Error, "Missing host function")}
+    status: RunStatus = ~~native.embed_define_event(self.handle, module, name)
+    if status != .Completed do return .{Err=failure(status, "Cannot register host function")}
+    storage := new(F)
+    *storage = alloc.copy_closure(f, context.allocator)
+    self.definitions << Definition.{str.copy(module), str.copy(name), F, storage, (*storage).closure, adapter_for(f), false}
+    return .{Ok=.{}}
+}
+
+#package dispatch_typed :: (x: &Execution, e: &ExecutionEvent) -> bool {
+    for &d in x.vm.definitions {
+        if d.module != e.module || d.name != e.name do continue
+        ctx := Invocation.{execution=x, event=e, definition=d}
+        if d.packed {
+            pool := arena.Arena.make(context.allocator, 4096)
+            defer pool->free()
+            reader, stream := io.Reader.from_string(e.bytes)
+            defer cfree(stream)
+            defer reader->free()
+            ctx.reader = &reader
+            ctx.allocator = pool->as_allocator()
+            d.adapter(&ctx)
+        } else do d.adapter(&ctx)
+        if ctx.failed do x->reply(e.request_id, error="Cannot convert callback value")
+        return true
+    }
+    return false
+}
+
+#local argument :: (ctx: &Invocation, $T: type_expr) -> T {
+    value: T
+    if ctx.reader != null {
+        if !osad.deserialize(&value, T, ctx.reader, ctx.allocator) do ctx.failed = true
+    } else {
+        memory.copy(&value, &ctx.event.args[ctx.next].bits, sizeof T)
+        ctx.next += 1
+    }
+    return value
+}
+
+#local respond :: (ctx: &Invocation, v: $R) {
+    if ctx.reader != null {
+        if osad.serialize(v) as bytes {
+            defer delete(&bytes)
+            ctx.execution->reply_packed(ctx.event.request_id, bytes)
+        } else do ctx.failed = true
+    } else {
+        value := Value.{kind=scalar(R)}
+        local := v
+        memory.copy(&value.bits, &local, sizeof R)
+        ctx.execution->reply(ctx.event.request_id, value)
+    }
+}
+
+#local adapter_for :: #match {
+    (f: () -> $R) -> #type (&Invocation) -> void { return #solidify adapt_0 { R=R }; },
+    (f: ($A) -> $R) -> #type (&Invocation) -> void { return #solidify adapt_1 { A=A, R=R }; },
+    (f: ($A, $B) -> $R) -> #type (&Invocation) -> void { return #solidify adapt_2 { A=A, B=B, R=R }; },
+    (f: ($A, $B, $C) -> $R) -> #type (&Invocation) -> void { return #solidify adapt_3 { A=A, B=B, C=C, R=R }; },
+    (f: ($A, $B, $C, $D) -> $R) -> #type (&Invocation) -> void { return #solidify adapt_4 { A=A, B=B, C=C, D=D, R=R }; },
+    (f: ($A, $B, $C, $D, $E) -> $R) -> #type (&Invocation) -> void { return #solidify adapt_5 { A=A, B=B, C=C, D=D, E=E, R=R }; },
+    (f: ($A, $B, $C, $D, $E, $F) -> $R) -> #type (&Invocation) -> void { return #solidify adapt_6 { A=A, B=B, C=C, D=D, E=E, F=F, R=R }; }
+}
+
+#local adapt_0 :: (ctx: &Invocation, $R: type_expr) {
+    fn := *cast(&() -> R) ctx.definition.proc_data
+    if ctx.failed do return
+    #if R == void {
+        fn()
+        ctx.execution->reply(ctx.event.request_id)
+    } else do respond(ctx, fn())
+}
+
+#local adapt_1 :: (ctx: &Invocation, $A: type_expr, $R: type_expr) {
+    fn := *cast(&(A) -> R) ctx.definition.proc_data
+    a := argument(ctx, A)
+    if ctx.failed do return
+    #if R == void {
+        fn(a)
+        ctx.execution->reply(ctx.event.request_id)
+    } else do respond(ctx, fn(a))
+}
+
+#local adapt_2 :: (ctx: &Invocation, $A: type_expr, $B: type_expr, $R: type_expr) {
+    fn := *cast(&(A, B) -> R) ctx.definition.proc_data
+    a := argument(ctx, A)
+    b := argument(ctx, B)
+    if ctx.failed do return
+    #if R == void {
+        fn(a, b)
+        ctx.execution->reply(ctx.event.request_id)
+    } else do respond(ctx, fn(a, b))
+}
+
+#local adapt_3 :: (ctx: &Invocation, $A: type_expr, $B: type_expr, $C: type_expr, $R: type_expr) {
+    fn := *cast(&(A, B, C) -> R) ctx.definition.proc_data
+    a := argument(ctx, A)
+    b := argument(ctx, B)
+    c := argument(ctx, C)
+    if ctx.failed do return
+    #if R == void {
+        fn(a, b, c)
+        ctx.execution->reply(ctx.event.request_id)
+    } else do respond(ctx, fn(a, b, c))
+}
+
+#local adapt_4 :: (ctx: &Invocation, $A: type_expr, $B: type_expr, $C: type_expr, $D: type_expr, $R: type_expr) {
+    fn := *cast(&(A, B, C, D) -> R) ctx.definition.proc_data
+    a := argument(ctx, A)
+    b := argument(ctx, B)
+    c := argument(ctx, C)
+    d := argument(ctx, D)
+    if ctx.failed do return
+    #if R == void {
+        fn(a, b, c, d)
+        ctx.execution->reply(ctx.event.request_id)
+    } else do respond(ctx, fn(a, b, c, d))
+}
+
+#local adapt_5 :: (ctx: &Invocation, $A: type_expr, $B: type_expr, $C: type_expr, $D: type_expr, $E: type_expr, $R: type_expr) {
+    fn := *cast(&(A, B, C, D, E) -> R) ctx.definition.proc_data
+    a := argument(ctx, A)
+    b := argument(ctx, B)
+    c := argument(ctx, C)
+    d := argument(ctx, D)
+    e := argument(ctx, E)
+    if ctx.failed do return
+    #if R == void {
+        fn(a, b, c, d, e)
+        ctx.execution->reply(ctx.event.request_id)
+    } else do respond(ctx, fn(a, b, c, d, e))
+}
+
+#local adapt_6 :: (ctx: &Invocation, $A: type_expr, $B: type_expr, $C: type_expr, $D: type_expr, $E: type_expr, $F: type_expr, $R: type_expr) {
+    fn := *cast(&(A, B, C, D, E, F) -> R) ctx.definition.proc_data
+    a := argument(ctx, A)
+    b := argument(ctx, B)
+    c := argument(ctx, C)
+    d := argument(ctx, D)
+    e := argument(ctx, E)
+    f := argument(ctx, F)
+    if ctx.failed do return
+    #if R == void {
+        fn(a, b, c, d, e, f)
+        ctx.execution->reply(ctx.event.request_id)
+    } else do respond(ctx, fn(a, b, c, d, e, f))
+}

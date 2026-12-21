@@ -431,9 +431,9 @@ void ovm_engine_memory_copy(ovm_engine_t *engine, i64 target, void *data, i64 si
 //
 // This takes in a program because it needs to know how many registers to allocate.
 // Should there be another mechanism for this? or is this the most concise way?
-ovm_state_t *ovm_state_new(ovm_engine_t *engine, ovm_program_t *program) {
+ovm_state_t *ovm_state_new(ovm_engine_t *engine, ovm_program_t *program, bh_allocator alloc) {
     ovm_store_t *store = engine->store;
-    ovm_state_t *state = bh_alloc_item(store->arena_allocator, ovm_state_t);
+    ovm_state_t *state = bh_alloc_item(alloc, ovm_state_t);
 
     state->store = store;
     state->engine = engine;
@@ -452,15 +452,14 @@ ovm_state_t *ovm_state_new(ovm_engine_t *engine, ovm_program_t *program) {
     bh_arr_new(store->heap_allocator, state->registers, program->register_count);
     bh_arr_insert_end(state->registers, program->register_count);
 
-    state->param_buf = bh_alloc_array(store->arena_allocator, ovm_value_t, OVM_MAX_PARAM_COUNT);
+    state->param_buf = bh_alloc_array(alloc, ovm_value_t, OVM_MAX_PARAM_COUNT);
     state->param_count = 0;
 
     state->external_funcs = NULL;
     bh_arr_new(store->heap_allocator, state->external_funcs, 8);
 
     if (engine->debug) {
-        u32 thread_id = debug_host_register_thread(engine->debug, state);
-        state->debug = debug_host_lookup_thread(engine->debug, thread_id);
+        debug_host_register_thread(engine->debug, state);
     }
 
     return state;
@@ -469,6 +468,7 @@ ovm_state_t *ovm_state_new(ovm_engine_t *engine, ovm_program_t *program) {
 void ovm_state_delete(ovm_state_t *state) {
     ovm_store_t *store = state->store;
 
+    if (state->engine->debug) debug_host_unregister_thread(state->engine->debug, state->debug);
     bh_arr_free(state->numbered_values);
     bh_arr_free(state->stack_frames);
     bh_arr_free(state->registers);

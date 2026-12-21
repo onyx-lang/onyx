@@ -308,6 +308,8 @@ API const char *onyx_vm_error(onyx_vm_t *);
 API onyx_run_status_t onyx_vm_load(onyx_vm_t *, const void *, uint32_t);
 // Define before load. A NULL callback is useful for asynchronous event handling.
 API onyx_run_status_t onyx_vm_define_function(onyx_vm_t *, const onyx_signature_t *, onyx_host_fn, void *);
+// Register an event-driven import by name. Inspect its signature after load.
+API onyx_run_status_t onyx_vm_define_event(onyx_vm_t *, const char *module, const char *name);
 // Enumerates functions only. Borrowed until reload or destroy.
 API const onyx_signature_t *onyx_vm_signature(onyx_vm_t *, int32_t imports, uint32_t index);
 API int32_t onyx_vm_read_memory(onyx_vm_t *, uint32_t, void *, uint32_t);
@@ -318,8 +320,8 @@ API onyx_run_status_t onyx_vm_call(onyx_vm_t *, const char *, const onyx_val_t *
 // Requires --embed-info. Integers and floats are little endian, structs have
 // no padding and slices start with a u32 element count. Input is copied.
 API onyx_run_status_t onyx_vm_call_packed(onyx_vm_t *, const char *, onyx_bytes_t, onyx_run_result_t *);
-// _start runs a program, _initialize prepares a reusable VM. Other names call
-// exports on an initialized VM. Only one outstanding execution per VM.
+// _start runs a program, _initialize prepares a reusable VM. Other exports
+// run _initialize automatically on first use when present. Only one outstanding execution per VM.
 API onyx_run_status_t onyx_vm_start(onyx_vm_t *, const char *, const onyx_val_t *, uint32_t, onyx_execution_t **);
 API onyx_run_status_t onyx_vm_start_packed(onyx_vm_t *, const char *, onyx_bytes_t, onyx_execution_t **);
 API int32_t onyx_execution_reply_packed(onyx_execution_t *, uint32_t, onyx_bytes_t);
@@ -330,6 +332,8 @@ API int32_t onyx_execution_poll(onyx_execution_t *, onyx_exec_event_t *);
 API int32_t onyx_execution_send_input(onyx_execution_t *, const void *, uint32_t);
 API void onyx_execution_close_input(onyx_execution_t *);
 API int32_t onyx_execution_reply(onyx_execution_t *, uint32_t, const onyx_val_t *, const char *error);
+// Report an I/O handler failure, including while draining final output.
+API void onyx_execution_io_error(onyx_execution_t *);
 API void onyx_execution_cancel(onyx_execution_t *);
 // After FINISHED take the result once, then destroy the execution to release
 // the VM for its next call. Destroying early cancels and joins guest threads.
