@@ -111,6 +111,58 @@ static void *library_symbol(void *handle, const char *name) {
 #endif
 }
 
+// Only the process runner supports original libraries with a global runtime.
+typedef struct LegacyDefinition {
+    char *module_name;
+    char *import_name;
+    wasm_func_callback_t func;
+    WasmValkindBuffer *params;
+    WasmValkindBuffer *results;
+} LegacyDefinition;
+
+typedef LegacyDefinition **(*LegacyInit)(OnyxRuntime *);
+
+typedef struct NativeBinding {
+    OnyxRuntime *runtime;
+    WasmFuncDefinition def;
+    wasm_func_callback_t legacy;
+} NativeBinding;
+
+// One stable environment per function, owned by the loader until the
+// instance and all of its workers are gone. A null runtime ends the array.
+static NativeBinding *bind_library(OnyxRuntime *rt, WasmFuncDefinition **defs) {
+    if (!defs) return NULL;
+    size_t count = 0;
+    while (defs[count]) count++;
+    NativeBinding *bindings = calloc(count + 1, sizeof(*bindings));
+    if (!bindings) return NULL;
+    for (size_t i = 0; i < count; i++) {
+        bindings[i].runtime = rt;
+        bindings[i].def = *defs[i];
+    }
+    return bindings;
+}
+
+static NativeBinding *bind_legacy_library(OnyxRuntime *rt, LegacyDefinition **defs) {
+    if (!defs) return NULL;
+    size_t count = 0;
+    while (defs[count]) count++;
+    NativeBinding *bindings = calloc(count + 1, sizeof(*bindings));
+    if (!bindings) return NULL;
+    for (size_t i = 0; i < count; i++) {
+        LegacyDefinition *d = defs[i];
+        bindings[i].runtime = rt;
+        bindings[i].def = (WasmFuncDefinition){d->module_name, d->import_name, NULL, d->params, d->results};
+        bindings[i].legacy = d->func;
+    }
+    return bindings;
+}
+
+static wasm_trap_t *invoke_native(void *env, const wasm_val_vec_t *args, wasm_val_vec_t *results) {
+    NativeBinding *b = env;
+    return b->def.func(b->runtime, args, results);
+}
+
 static NativeBinding *onyx_load_library(LinkLibraryContext *ctx, char *name) {
 #if defined(_BH_LINUX)
     char *suffix = ".so";
@@ -135,7 +187,7 @@ static NativeBinding *onyx_load_library(LinkLibraryContext *ctx, char *name) {
 
     OnyxLibraryGetter get = library_symbol(handle, symbol);
     if (get) {
-        NativeBinding *bindings = bind_library(&wasm_runtime, get());
+        NativeBinding *bindings = bind_library(&wasm_runtime, library_functions(get()));
         if (!bindings) fprintf(stderr, "Incompatible native library descriptor for '%s'\n", base);
         return bindings;
     }
@@ -145,7 +197,7 @@ static NativeBinding *onyx_load_library(LinkLibraryContext *ctx, char *name) {
         printf("ERROR RESOLVING '%s'\n", legacy);
         return NULL;
     }
-    return bind_legacy_library(&wasm_runtime, init(&wasm_runtime), NULL);
+    return bind_legacy_library(&wasm_runtime, init(&wasm_runtime));
 }
 
 static void lookup_and_load_custom_libraries(LinkLibraryContext *ctx, bh_arr(NativeBinding *)* p_out) {
@@ -504,6 +556,7 @@ static wasm_func_t *wasm_func_from_definition(NativeBinding *binding) {
     fori (k, 0, cf->results->count) wasm_results.data[k] = wasm_valtype_new(cf->results->types[k]);
 
     wasm_functype_t *wasm_functype = wasm_functype_new(&wasm_params, &wasm_results);
+    if (binding->legacy) return wasm_func_new(wasm_store, wasm_functype, binding->legacy);
     return wasm_func_new_with_env(wasm_store, wasm_functype, invoke_native, binding, NULL);
 }
 

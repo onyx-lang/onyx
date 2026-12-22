@@ -20,7 +20,7 @@ typedef struct binding {
     onyx_signature_t sig;
     wasm_func_t *func;
     wasm_functype_t *owned_type;
-    NativeBinding *native;
+    OnyxNativeFunction native;
     onyx_host_fn host;
     void *data;
     bool event_only;
@@ -29,7 +29,7 @@ typedef struct binding {
 
 typedef struct library {
     void *handle;
-    NativeBinding *bindings;
+    WasmFuncDefinition **functions;
     struct library *next;
 } library;
 
