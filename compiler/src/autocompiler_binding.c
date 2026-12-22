@@ -2,7 +2,6 @@
 // THIS FILE WAS AUTOMATICALLY GENERATED.
 //
 
-#define ONYX_LIBRARY_SCOPED
 #include "onyx.h"
 #include "embedding_binding.h"
 

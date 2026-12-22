@@ -8,12 +8,12 @@ extern i32 onyx_func_body_off[];
 extern u32 onyx_wasm_len;
 extern u8  onyx_wasm[];
 
-void *onyx_library_onyx_runtime(void *in_runtime);
+struct OnyxLibrary;
+extern const struct OnyxLibrary *onyx_library_get_onyx_runtime(void);
 
-/* -O2 deletes `if (onyx_library_onyx_runtime == NULL)`, and the linker then
-   drops onyx_runtime.o from libonyx_native.a. A used address keeps the object. */
+// Keep the static runtime available to the process runner's symbol lookup.
 __attribute__((used))
-static void *(*const onyx_static_runtime)(void *) = onyx_library_onyx_runtime;
+static const struct OnyxLibrary *(*const onyx_static_runtime)(void) = onyx_library_get_onyx_runtime;
 
 int main(int argc, char *argv[]) {
     (void) onyx_static_runtime;

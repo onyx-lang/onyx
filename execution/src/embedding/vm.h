@@ -79,6 +79,7 @@ static void unload(onyx_vm_t *v) {
     while (v->libraries) {
         library *l = v->libraries;
         v->libraries = l->next;
+        free(l->bindings);
         if (l->handle) dlclose(l->handle);
         free(l);
     }

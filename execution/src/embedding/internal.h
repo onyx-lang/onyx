@@ -1,6 +1,5 @@
-#define ONYX_LIBRARY_RUNTIME_EXTERN
 #define ONYX_NO_SHORT_NAMES
-#include "onyx_library.h"
+#include "../native_library.h"
 #include <stdio.h>
 #include <unistd.h>
 #include <time.h>
@@ -14,15 +13,14 @@
 #include "../wasm_runtime.h"
 #include "ovm_wasm_extensions.h"
 
-extern WasmFuncDefinition **onyx_library_v2_ovm(OnyxRuntimeSwap *);
+extern const OnyxLibrary *onyx_library_get_ovm(void);
 
 typedef struct binding {
     onyx_vm_t *vm;
     onyx_signature_t sig;
     wasm_func_t *func;
     wasm_functype_t *owned_type;
-    wasm_func_callback_t native;
-    OnyxRuntimeSwap swap;
+    NativeBinding *native;
     onyx_host_fn host;
     void *data;
     bool event_only;
@@ -31,8 +29,7 @@ typedef struct binding {
 
 typedef struct library {
     void *handle;
-    OnyxRuntimeSwap swap;
-    WasmFuncDefinition **defs;
+    NativeBinding *bindings;
     struct library *next;
 } library;
 

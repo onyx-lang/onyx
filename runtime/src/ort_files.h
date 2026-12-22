@@ -13,7 +13,7 @@
 #define ONYX_OPEN_EXCLUSIVE 0x01
 #define ONYX_OPEN_CREATE    0x02
 
-static void onyx_copy_path512(char *dst, int ptr, int len) {
+static void onyx_copy_path512(OnyxRuntime *runtime, char *dst, int ptr, int len) {
     char *src = ONYX_PTR(ptr);
     if (len > 511) len = 511;
     memcpy(dst, src, len);
@@ -76,7 +76,7 @@ static void onyx_fill_stat(struct stat *s, bh_file_stats *out) {
 
 ONYX_DEF(__file_open_impl, (WASM_I32, WASM_I32, WASM_I32, WASM_I32, WASM_I32), (WASM_I32)) {
     char path[512] = {0};
-    onyx_copy_path512(path, params->data[0].of.i32, params->data[1].of.i32);
+    onyx_copy_path512(runtime, path, params->data[0].of.i32, params->data[1].of.i32);
 
     int mode  = params->data[2].of.i32;
     int flags = params->data[3].of.i32;
@@ -325,7 +325,7 @@ ONYX_DEF(__file_rename, (WASM_I32, WASM_I32, WASM_I32, WASM_I32), (WASM_I32)) {
 
 ONYX_DEF(__file_lstat, (WASM_I32, WASM_I32, WASM_I32), (WASM_I32)) {
     char path[512] = {0};
-    onyx_copy_path512(path, params->data[0].of.i32, params->data[1].of.i32);
+    onyx_copy_path512(runtime, path, params->data[0].of.i32, params->data[1].of.i32);
 
 #if defined(_BH_LINUX) || defined(_BH_DARWIN)
     struct stat s;
@@ -347,8 +347,8 @@ ONYX_DEF(__file_lstat, (WASM_I32, WASM_I32, WASM_I32), (WASM_I32)) {
 ONYX_DEF(__file_symlink, (WASM_I32, WASM_I32, WASM_I32, WASM_I32), (WASM_I32)) {
     char target[512] = {0};
     char linkpath[512] = {0};
-    onyx_copy_path512(target, params->data[0].of.i32, params->data[1].of.i32);
-    onyx_copy_path512(linkpath, params->data[2].of.i32, params->data[3].of.i32);
+    onyx_copy_path512(runtime, target, params->data[0].of.i32, params->data[1].of.i32);
+    onyx_copy_path512(runtime, linkpath, params->data[2].of.i32, params->data[3].of.i32);
 
 #if defined(_BH_LINUX) || defined(_BH_DARWIN)
     results->data[0] = WASM_I32_VAL(symlink(target, linkpath) == 0);
@@ -364,8 +364,8 @@ ONYX_DEF(__file_symlink, (WASM_I32, WASM_I32, WASM_I32, WASM_I32), (WASM_I32)) {
 ONYX_DEF(__file_link, (WASM_I32, WASM_I32, WASM_I32, WASM_I32), (WASM_I32)) {
     char target[512] = {0};
     char linkpath[512] = {0};
-    onyx_copy_path512(target, params->data[0].of.i32, params->data[1].of.i32);
-    onyx_copy_path512(linkpath, params->data[2].of.i32, params->data[3].of.i32);
+    onyx_copy_path512(runtime, target, params->data[0].of.i32, params->data[1].of.i32);
+    onyx_copy_path512(runtime, linkpath, params->data[2].of.i32, params->data[3].of.i32);
 
 #if defined(_BH_LINUX) || defined(_BH_DARWIN)
     results->data[0] = WASM_I32_VAL(link(target, linkpath) == 0);
@@ -380,7 +380,7 @@ ONYX_DEF(__file_link, (WASM_I32, WASM_I32, WASM_I32, WASM_I32), (WASM_I32)) {
 
 ONYX_DEF(__file_readlink, (WASM_I32, WASM_I32, WASM_I32, WASM_I32), (WASM_I32)) {
     char path[512] = {0};
-    onyx_copy_path512(path, params->data[0].of.i32, params->data[1].of.i32);
+    onyx_copy_path512(runtime, path, params->data[0].of.i32, params->data[1].of.i32);
 
     char *out = ONYX_PTR(params->data[2].of.i32);
     int out_len = params->data[3].of.i32;

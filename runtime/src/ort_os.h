@@ -362,11 +362,12 @@ ONYX_DEF(__futex_wake, (WASM_PTR, WASM_I32), (WASM_I32)) {
 
 #if defined(_BH_LINUX)
 static wasm_func_t *wasm_cleanup_func;
+static wasm_trap_t *(*cleanup_call)(const wasm_func_t *, const wasm_val_vec_t *, wasm_val_vec_t *);
 
 static void unix_signal_handler(int signo, siginfo_t *info, void *context) {
     wasm_val_vec_t args = WASM_EMPTY_VEC;
     wasm_val_vec_t results = WASM_EMPTY_VEC;
-    runtime->wasm_func_call(wasm_cleanup_func, &args, &results);
+    cleanup_call(wasm_cleanup_func, &args, &results);
 }
 #endif
 
@@ -383,6 +384,7 @@ ONYX_DEF(__register_cleanup, (WASM_I32, WASM_I32), (WASM_I32)) {
                 runtime->wasm_instance,
                 name);
 
+    cleanup_call = runtime->wasm_func_call;
     wasm_cleanup_func = runtime->wasm_extern_as_func(signal_extern);
     if (!wasm_cleanup_func) {
         results->data[0] = WASM_I32_VAL(0);

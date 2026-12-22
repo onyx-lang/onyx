@@ -18,10 +18,9 @@
 #define OVM_USED
 #endif
 
-struct OnyxRuntime;
-struct WasmFuncDefinition;
-extern struct WasmFuncDefinition **onyx_library_ovm(struct OnyxRuntime *);
-OVM_USED static struct WasmFuncDefinition **(*const ovm_keep_dl_library)(struct OnyxRuntime *) = onyx_library_ovm;
+struct OnyxLibrary;
+extern const struct OnyxLibrary *onyx_library_get_ovm(void);
+OVM_USED static const struct OnyxLibrary *(*const ovm_keep_dl_library)(void) = onyx_library_get_ovm;
 
 static bool module_build(wasm_module_t *module, const wasm_byte_vec_t *binary) {
     if (!binary || !binary->data || binary->size < 8) return false;

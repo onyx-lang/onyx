@@ -1,14 +1,11 @@
 
 #ifndef ONYX_RUNTIME_NO_BH
 #define BH_DEFINE
-#else
-#define ONYX_LIBRARY_RUNTIME_EXTERN
 #endif
 #include "bh.h"
 
 #define ONYX_LIBRARY_NAME onyx_runtime
 #define ONYX_NO_SHORT_NAMES
-#define ONYX_LIBRARY_SCOPED
 #include "onyx_library.h"
 
 #if defined(_BH_LINUX) || defined(_BH_DARWIN)

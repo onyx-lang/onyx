@@ -34,7 +34,7 @@ static char *embed_string(const void *p, uint32_t n) {
     return s;
 }
 
-static char **embed_strings(EmbedSlice list) {
+static char **embed_strings(OnyxRuntime *runtime, EmbedSlice list) {
     EmbedSlice *a = ONYX_PTR(list.data);
     char **r = calloc(list.length + 1, sizeof(char *));
     for (uint32_t i = 0; i < list.length; i++)
@@ -43,7 +43,9 @@ static char **embed_strings(EmbedSlice list) {
 }
 
 #define HANDLE ((EmbedHandle *)(uintptr_t)handle)
-static int64_t embed_create(EmbedOptions *o) {
+// cbindgen supplies only the guest arguments at this call site.
+#define embed_create(options) embed_create_vm(runtime, options)
+static int64_t embed_create_vm(OnyxRuntime *runtime, EmbedOptions *o) {
     onyx_run_options_t options;
     onyx_run_options_init(&options);
     options.jit = o->jit;
@@ -56,7 +58,7 @@ static int64_t embed_create(EmbedOptions *o) {
     options.stderr_limit = o->err_limit;
     options.input = (onyx_bytes_t){ONYX_PTR(o->input.data), o->input.length};
     if (o->socket.length) options.debug_socket = embed_string(ONYX_PTR(o->socket.data), o->socket.length);
-    char **args = embed_strings(o->args), **paths = embed_strings(o->paths);
+    char **args = embed_strings(runtime, o->args), **paths = embed_strings(runtime, o->paths);
     options.argv = (const char *const *)args;
     options.argc = o->args.length;
     options.paths = (const char *const *)paths;

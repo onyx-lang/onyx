@@ -3,6 +3,7 @@
 // THREADS
 //
 typedef struct OnyxThread {
+    OnyxRuntime *runtime;
     i32 id;
     i32 tls_base;
     i32 stack_base;
@@ -91,6 +92,7 @@ static unsigned __stdcall onyx_run_thread(void *data) {
 #endif
     OnyxThread *thread = (OnyxThread *) data;
 
+    OnyxRuntime *runtime = thread->runtime;
     wasm_instance_t *instance = thread->instance;
     i32 thread_id   = thread->id;
     i32 tls_base    = thread->tls_base;
@@ -147,6 +149,7 @@ ONYX_DEF(__spawn_thread, (WASM_I32, WASM_I32, WASM_I32, WASM_I32, WASM_I32, WASM
     OnyxThread *thread = bh_alloc_item(bh_heap_allocator(), OnyxThread);
     memset(thread, 0, sizeof *thread);
 
+    thread->runtime    = runtime;
     thread->id         = params->data[0].of.i32;
     thread->tls_base   = params->data[1].of.i32;
     thread->stack_base = params->data[2].of.i32;

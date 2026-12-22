@@ -849,11 +849,11 @@ static int32_t link_native_executable(CLIArgs *cli_args, onyx_context_t *ctx) {
        two-level namespace, so Darwin only needs the undefined reference. */
 #if defined(_BH_DARWIN)
     snprintf(cmd, sizeof cmd,
-        "cc -o \"%s\" \"%s\" \"%s\" -lpthread -ldl -lm -lffi -framework Security -framework CoreFoundation -framework SystemConfiguration -Wl,-u,_onyx_library_onyx_runtime",
+        "cc -o \"%s\" \"%s\" \"%s\" -lpthread -ldl -lm -lffi -framework Security -framework CoreFoundation -framework SystemConfiguration -Wl,-u,_onyx_library_get_onyx_runtime",
         cli_args->target_file, obj_path, lib);
 #else
     snprintf(cmd, sizeof cmd,
-        "cc -o \"%s\" \"%s\" \"%s\" -lpthread -ldl -lm -Wl,-u,onyx_library_onyx_runtime -Wl,--export-dynamic-symbol='onyx_library_*'",
+        "cc -o \"%s\" \"%s\" \"%s\" -lpthread -ldl -lm -Wl,-u,onyx_library_get_onyx_runtime -Wl,--export-dynamic-symbol='onyx_library_*'",
         cli_args->target_file, obj_path, lib);
 #endif
 

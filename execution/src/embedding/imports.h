@@ -3,8 +3,8 @@ static bool load_library(onyx_vm_t *v, char *name, char **paths) {
     l->next = v->libraries;
     v->libraries = l;
     if (!strcmp(name, "ovm")) {
-        l->defs = onyx_library_v2_ovm(&l->swap);
-        return true;
+        l->bindings = bind_library(&v->rt, onyx_library_get_ovm());
+        return l->bindings != NULL;
     }
 #ifdef __APPLE__
     const char *suffix = ".dylib";
@@ -23,10 +23,26 @@ static bool load_library(onyx_vm_t *v, char *name, char **paths) {
         }
     }
     char *base = strrchr(name, '/');
-    snprintf(path, sizeof(path), "onyx_library_v2_%s", base ? base + 1 : name);
-    WasmFuncDefinition **(*init)(OnyxRuntimeSwap *) = l->handle ? dlsym(l->handle, path) : NULL;
-    if (init && (l->defs = init(&l->swap)) && l->swap) return true;
-    snprintf(v->error, sizeof(v->error), "missing library or scoped entry point for %s", name);
+    base = base ? base + 1 : name;
+    snprintf(path, sizeof(path), "onyx_library_get_%s", base);
+    OnyxLibraryGetter get = l->handle ? dlsym(l->handle, path) : NULL;
+    if (get) {
+        l->bindings = bind_library(&v->rt, get());
+        if (l->bindings) return true;
+        snprintf(v->error, sizeof(v->error), "incompatible native library descriptor for %s", name);
+        return false;
+    }
+
+    // Original process-global libraries cannot be shared by independent VMs.
+    snprintf(path, sizeof(path), "onyx_library_v2_%s", base);
+    LegacyScopedInit init = l->handle ? dlsym(l->handle, path) : NULL;
+    if (init) {
+        LegacySwap swap = NULL;
+        LegacyDefinition **defs = init(&swap);
+        if (swap) l->bindings = bind_legacy_library(&v->rt, defs, swap);
+        if (l->bindings) return true;
+    }
+    snprintf(v->error, sizeof(v->error), "missing library or VM-compatible entry point for %s", name);
     return false;
 }
 
@@ -81,16 +97,15 @@ static bool resolve(binding *b) {
                (!s.count || !memcmp(host->sig.params, s.params, s.count * sizeof(*s.params)));
     }
     for (library *l = b->vm->libraries; l; l = l->next) {
-        for (WasmFuncDefinition **p = l->defs; *p; p++) {
-            WasmFuncDefinition *d = *p;
+        for (NativeBinding *p = l->bindings; p->runtime; p++) {
+            WasmFuncDefinition *d = &p->def;
             if (strcmp(s.module, d->module_name) || strcmp(s.name, d->import_name)) continue;
             if (s.count != d->params->count || d->results->count != (s.result != ONYX_VOID) ||
                 (s.result != ONYX_VOID && s.result != d->results->types[0]))
                 return false;
             for (uint32_t i = 0; i < s.count; i++)
                 if (s.params[i] != d->params->types[i]) return false;
-            b->native = d->func;
-            b->swap = l->swap;
+            b->native = p;
             return true;
         }
     }
@@ -98,12 +113,12 @@ static bool resolve(binding *b) {
 }
 
 // Dynamically linked Wasm can reference native imports the main module did
-// not use. Publish scoped adapters, including the I/O and exit intercepts.
+// not use. Publish dispatch adapters, including the I/O and exit intercepts.
 static void publish_libraries(onyx_vm_t *v) {
     OnyxRuntime *r = &v->rt;
     for (library *l = v->libraries; l; l = l->next) {
-        for (WasmFuncDefinition **p = l->defs; *p; p++) {
-            WasmFuncDefinition *def = *p;
+        for (NativeBinding *p = l->bindings; p->runtime; p++) {
+            WasmFuncDefinition *def = &p->def;
             char qualified[1024];
             int len = snprintf(qualified, sizeof(qualified), "%s.%s", def->module_name, def->import_name);
             if (len < 0 || len >= (int)sizeof(qualified) || ovm_find_named_func(r->wasm_instance, qualified) >= 0)
@@ -117,8 +132,7 @@ static void publish_libraries(onyx_vm_t *v) {
             b->vm = v;
             b->sig.name = strdup(def->import_name);
             b->sig.module = strdup(def->module_name);
-            b->native = def->func;
-            b->swap = l->swap;
+            b->native = p;
             b->owned_type = wasm_functype_new(&params, &results);
             b->func = wasm_func_new_with_env(r->wasm_store, b->owned_type, dispatch, b, NULL);
             b->next = v->published;
@@ -221,11 +235,10 @@ static wasm_trap_t *dispatch(void *env, const wasm_val_vec_t *args, wasm_val_vec
     else if (!handled && system && !strcmp(name, "__sleep")) {
         for (int ms = a[0].of.i32; ms > 0 && !interrupted(v); ms -= 10) poll(NULL, 0, ms > 10 ? 10 : ms);
     } else if (!handled) {
-        OnyxRuntime *old = b->swap(&v->rt);
         // A futex wait may be interrupted spuriously. Bound each wait so
         // guest synchronization loops can observe cancellation.
         if (system && !strcmp(name, "__futex_wait") && (a[2].of.i32 < 0 || a[2].of.i32 > 50)) a[2].of.i32 = 50;
-        wasm_trap_t *trap = b->native(args, out);
+        wasm_trap_t *trap = invoke_native(b->native, args, out);
         if (system && !strcmp(name, "__tty_get")) {
             uint8_t *flags = address(v, a[0].of.i32, 14);
             if (flags) {
@@ -234,7 +247,6 @@ static wasm_trap_t *dispatch(void *env, const wasm_val_vec_t *args, wasm_val_vec
                 if (v->options.err) flags[10] = 0;
             }
         }
-        b->swap(old);
         return trap;
     }
     if (!x->stopped) return NULL;

@@ -49,13 +49,10 @@ typedef struct OnyxRuntime {
     int loader_ready;
 } OnyxRuntime;
 
-typedef OnyxRuntime *(*OnyxRuntimeSwap)(OnyxRuntime *);
-
-#ifdef ONYX_LIBRARY_RUNTIME_EXTERN
-extern OnyxRuntime* runtime;
-#else
-OnyxRuntime* runtime;
-#endif
+// The runtime belongs to the caller. Helpers accessing guest memory should
+// receive it explicitly from their ONYX_DEF callback.
+typedef wasm_trap_t *(*OnyxNativeFunction)(OnyxRuntime *runtime,
+    const wasm_val_vec_t *params, wasm_val_vec_t *results);
 
 typedef struct WasmValkindBuffer {
     unsigned int count;
@@ -65,18 +62,29 @@ typedef struct WasmValkindBuffer {
 typedef struct WasmFuncDefinition {
     char* module_name;
     char* import_name;
-    wasm_func_callback_t func;
+    OnyxNativeFunction func;
 
     WasmValkindBuffer *params;
     WasmValkindBuffer *results;
 } WasmFuncDefinition;
+
+// Keep this prefix stable. Append optional fields and check struct_size
+// before reading them. Incompatible changes require a new ABI version.
+#define ONYX_LIBRARY_ABI_VERSION 2
+typedef struct OnyxLibrary {
+    uint32_t abi_version;
+    uint32_t struct_size;
+    WasmFuncDefinition **functions;
+} OnyxLibrary;
+
+typedef const OnyxLibrary *(*OnyxLibraryGetter)(void);
 
 #define STRINGIFY1(a) #a
 #define STRINGIFY2(a) STRINGIFY1(a)
 #define CONCAT2(a, b) a ## _ ## b
 #define CONCAT3(a, b, c) a ## _ ## b ## _ ## c
 #define ONYX_MODULE_NAME_GEN(m) CONCAT2(__onyx_library, m)
-#define ONYX_LINK_NAME_GEN(m) CONCAT2(onyx_library, m)
+#define ONYX_LINK_NAME_GEN(m) CONCAT2(onyx_library_get, m)
 #define ONYX_FUNC_NAME(m, n) CONCAT3(__onyx_internal, m, n)
 #define ONYX_DEF_NAME(m, n) CONCAT3(__onyx_internal_def, m, n)
 #define ONYX_PARAM_NAME(m, n) CONCAT3(__onyx_internal_param_buffer, m, n)
@@ -87,41 +95,21 @@ typedef struct WasmFuncDefinition {
 #define _VALS(...) { NUM_VALS(__VA_ARGS__) - 1, __VA_ARGS__ }
 
 #define ONYX_DEF(name, params_types, result_types) \
-    static wasm_trap_t* ONYX_FUNC_NAME(ONYX_LIBRARY_NAME, name)(const wasm_val_vec_t* params, wasm_val_vec_t* results); \
+    static wasm_trap_t* ONYX_FUNC_NAME(ONYX_LIBRARY_NAME, name)(OnyxRuntime *runtime, const wasm_val_vec_t* params, wasm_val_vec_t* results); \
     static struct WasmValkindBuffer  ONYX_PARAM_NAME(ONYX_LIBRARY_NAME, name) = _VALS params_types; \
     static struct WasmValkindBuffer  ONYX_RESULT_NAME(ONYX_LIBRARY_NAME, name) = _VALS result_types; \
     static struct WasmFuncDefinition ONYX_DEF_NAME(ONYX_LIBRARY_NAME, name) = { STRINGIFY2(ONYX_LIBRARY_NAME), #name, ONYX_FUNC_NAME(ONYX_LIBRARY_NAME, name), & ONYX_PARAM_NAME(ONYX_LIBRARY_NAME, name), & ONYX_RESULT_NAME(ONYX_LIBRARY_NAME, name) }; \
     \
-    static wasm_trap_t* ONYX_FUNC_NAME(ONYX_LIBRARY_NAME, name)(const wasm_val_vec_t* params, wasm_val_vec_t* results)
+    static wasm_trap_t* ONYX_FUNC_NAME(ONYX_LIBRARY_NAME, name)(OnyxRuntime *runtime, const wasm_val_vec_t* params, wasm_val_vec_t* results)
 
 #define ONYX_FUNC(name) & ONYX_DEF_NAME(ONYX_LIBRARY_NAME, name),
-// Libraries opting in must keep all guest-specific state in the runtime
-// and use the current binding only for the duration of a native call.
-#if defined(ONYX_LIBRARY_SCOPED) && !defined(_WIN32)
-static _Thread_local OnyxRuntime *onyx_current_runtime;
-static OnyxRuntime *onyx_swap_runtime(OnyxRuntime *next) {
-    OnyxRuntime *old = onyx_current_runtime;
-    onyx_current_runtime = next;
-    return old;
-}
-static void onyx_set_legacy(OnyxRuntime *rt) { runtime = rt; }
-#define runtime (onyx_current_runtime ? onyx_current_runtime : runtime)
-#define ONYX_SCOPED_NAME(m) CONCAT2(onyx_library_v2, m)
-#define ONYX_LINK_SCOPED \
-    ONYX_EXPORT WasmFuncDefinition **ONYX_SCOPED_NAME(ONYX_LIBRARY_NAME)(OnyxRuntimeSwap *swap) { \
-        *swap = onyx_swap_runtime; \
-        return ONYX_MODULE_NAME_GEN(ONYX_LIBRARY_NAME); \
-    }
-#else
-#define onyx_set_legacy(rt) (runtime = (rt))
-#define ONYX_LINK_SCOPED
-#endif
 #define ONYX_LIBRARY \
     extern struct WasmFuncDefinition *ONYX_MODULE_NAME_GEN(ONYX_LIBRARY_NAME)[]; \
-    ONYX_LINK_SCOPED \
-    ONYX_EXPORT WasmFuncDefinition** ONYX_LINK_NAME_GEN(ONYX_LIBRARY_NAME)(OnyxRuntime* in_runtime) { \
-        onyx_set_legacy(in_runtime); \
-        return ONYX_MODULE_NAME_GEN(ONYX_LIBRARY_NAME); \
+    ONYX_EXPORT const OnyxLibrary *ONYX_LINK_NAME_GEN(ONYX_LIBRARY_NAME)(void) { \
+        static const OnyxLibrary library = { \
+            ONYX_LIBRARY_ABI_VERSION, sizeof(OnyxLibrary), ONYX_MODULE_NAME_GEN(ONYX_LIBRARY_NAME) \
+        }; \
+        return &library; \
     } \
     struct WasmFuncDefinition *ONYX_MODULE_NAME_GEN(ONYX_LIBRARY_NAME)[] =
 
