@@ -19,3 +19,15 @@ in [ovm_wasm_extensions.h](../interpreter/include/ovm_wasm_extensions.h).
 
 C hosts can include [onyx_execution.h](../shared/include/onyx_execution.h)
 directly or through `onyx.h` and link with `-lonyx`.
+
+## Distributing native executables
+
+On macOS and Linux, programs built with `onyx build-exe` can run without
+`ONYX_PATH`. When it is unset or empty, the runtime looks for bundled native
+libraries in `lib/` next to the executable, independent of the working directory.
+A nonempty `ONYX_PATH` selects `$ONYX_PATH/lib` instead.
+
+For a host using `onyx.toolchain.VM` with a standard Onyx guest, copy
+`onyx_autocompiler`, `libonyx` and `onyx_runtime` from the same toolchain into
+that directory, keeping the platform suffix (`.dylib` or `.so`). Include any
+additional native libraries your program imports.

@@ -4,6 +4,9 @@
 #ifdef ONYX_RUNTIME_LIBRARY
 #include "wasm_runtime.h"
 #include "native_library.h"
+#ifdef _BH_DARWIN
+    #include <mach-o/dyld.h>
+#endif
 
 #ifdef USE_DYNCALL
     #include "dyncall.h"
@@ -237,13 +240,41 @@ static NativeBinding *onyx_load_library(LinkLibraryContext *ctx, char *name) {
     return bind_legacy_library(&wasm_runtime, init(&wasm_runtime));
 }
 
+// A distributed executable can carry its libraries in a sibling lib/.
+// Resolve the actual executable, independent of cwd and argv[0].
+b32 onyx_library_directory(char *dir, size_t capacity) {
+    const char *root = getenv("ONYX_PATH");
+    if (root && *root) {
+        int n = snprintf(dir, capacity, "%s/lib", root);
+        return n > 0 && (size_t)n < capacity;
+    }
+
+#if defined(_BH_DARWIN) || defined(_BH_LINUX)
+    #ifdef _BH_DARWIN
+        char path[4096];
+        uint32_t size = sizeof(path);
+        if (_NSGetExecutablePath(path, &size)) return 0;
+        char *exe = realpath(path, NULL);
+    #else
+        char *exe = realpath("/proc/self/exe", NULL);
+    #endif
+    if (!exe) return 0;
+    char *slash = strrchr(exe, '/');
+    if (slash) *slash = 0;
+    int n = slash ? snprintf(dir, capacity, "%s/lib", exe) : -1;
+    free(exe);
+    return n > 0 && (size_t)n < capacity;
+#else
+    return 0;
+#endif
+}
+
 static void lookup_and_load_custom_libraries(LinkLibraryContext *ctx, bh_arr(NativeBinding *)* p_out) {
     bh_arr(NativeBinding *) out = *p_out;
 
-    char *onyx_path = getenv("ONYX_PATH");
-    if (onyx_path) {
-        bh_arr_push(ctx->library_paths, bh_aprintf(bh_heap_allocator(), "%s/lib", onyx_path));
-    }
+    char dir[4096];
+    if (onyx_library_directory(dir, sizeof(dir)))
+        bh_arr_push(ctx->library_paths, bh_strdup(bh_heap_allocator(), dir));
 
     bh_buffer wasm_bytes = ctx->wasm_bytes;
 
@@ -760,19 +791,15 @@ void onyx_run_initialize(b32 debug_enabled, const char *debug_socket, b32 jit_en
     }
 
     #if defined(_BH_LINUX) || defined(_BH_DARWIN)
-        i32 getpid();
-        i32 pid = getpid();
-
-        const char *socket_path = NULL;
-        if (debug_socket != NULL) {
-            socket_path = debug_socket;
-
-        } else {
-            char *env_path = getenv("ONYX_PATH");
-            socket_path = bh_aprintf(bh_heap_allocator(), "%s/debug.%d", env_path, pid);
+        if (debug_enabled) {
+            static char default_socket[4096];
+            if (!debug_socket) {
+                const char *root = getenv("ONYX_PATH");
+                snprintf(default_socket, sizeof(default_socket), "%s/debug.%d", root && *root ? root : "/tmp", getpid());
+                debug_socket = default_socket;
+            }
+            wasm_config_set_listen_path(wasm_config, debug_socket);
         }
-
-        wasm_config_set_listen_path(wasm_config, socket_path);
     #endif
 #endif
 

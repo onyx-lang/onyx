@@ -12,8 +12,12 @@ static bool load_library(onyx_vm_t *v, char *name, char **paths) {
     const char *suffix = ".so";
 #endif
     char path[4096], root[4096];
-    snprintf(root, sizeof(root), "%s/lib", getenv("ONYX_PATH") ? getenv("ONYX_PATH") : ".");
-    const char *defaults[] = {root, ".", NULL};
+    const char *env = getenv("ONYX_PATH");
+    const char *defaults[4] = {0};
+    int n = 0;
+    if (onyx_library_directory(root, sizeof(root))) defaults[n++] = root;
+    if (!env || !*env) defaults[n++] = "./lib";
+    defaults[n] = ".";
     const char *const *groups[] = {v->options.paths, (const char *const *)paths, defaults};
     for (int i = 0; i < 3 && !l->handle; i++) {
         for (const char *const *dir = groups[i]; *dir && !l->handle; dir++) {
