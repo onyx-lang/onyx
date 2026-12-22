@@ -88,7 +88,7 @@ case "$ONYX_ARCH" in
         LIBRARY_BUILD_ARGS=""
         AUTOCOMPILER_BUILD_ARGS="-Wl,-rpath,\$ORIGIN"
         # ELF executables do not export globals to dlsym(NULL) unless asked.
-        # onyx_library_get_ovm has no ovm.so; `onyx run` resolves it from this binary.
+        # Allow the process runner to find statically linked native libraries.
         # Export only this prefix. -rdynamic also exports the wasm engine, and a
         # later dlopen of libonyx.so then interposes those symbols and crashes.
         EXE_LINK_ARGS="-Wl,--export-dynamic-symbol=onyx_library_*"

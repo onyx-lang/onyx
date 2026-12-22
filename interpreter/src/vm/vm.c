@@ -274,9 +274,22 @@ ovm_engine_t *ovm_engine_new_ex(ovm_store_t *store, bool reserve_large) {
     // this. Extra embedder stores skip the reservation and grow on demand.
     if (reserve_large) {
         i64 attempt_to_allocate = 1ull << 32;
+#if defined(_BH_WINDOWS)
+        // Reserve a stable address range without charging the system's
+        // commit limit for every byte of every VM before it starts.
+        while (attempt_to_allocate) {
+            engine->memory = VirtualAlloc(NULL, (size_t)attempt_to_allocate, MEM_RESERVE, PAGE_READWRITE);
+            if (engine->memory) {
+                engine->memory_capacity = attempt_to_allocate;
+                break;
+            }
+            attempt_to_allocate /= 2;
+        }
+#else
         while (!ovm_engine_memory_ensure_capacity(engine, attempt_to_allocate)) {
             attempt_to_allocate /= 2;
         }
+#endif
     }
 
     // Capacity is the mmap; WASM memory.size starts at the module minimum.
@@ -363,14 +376,23 @@ i32 ovm_engine_grow(ovm_engine_t *engine, u32 pages) {
     i64 size = engine->memory_size;
     i64 next = size + (i64)pages * 65536;
     // Embedded VMs may have other live threads with pinned memory pointers.
-    bool ok = engine->interrupt ? next <= engine->memory_capacity : ovm_engine_memory_ensure_capacity(engine, next);
+    bool ok = (!engine->interrupt || next <= engine->memory_capacity) &&
+              ovm_engine_memory_ensure_capacity(engine, next);
     if (ok) engine->memory_size = next;
     ovm_mutex_unlock(&engine->atomic_mutex);
     return ok ? (i32)(size / 65536) : -1;
 }
 
 bool ovm_engine_memory_ensure_capacity(ovm_engine_t *engine, i64 minimum_size) {
+#if defined(_BH_WINDOWS)
+    if (minimum_size <= engine->memory_size) return true;
+    if (minimum_size <= engine->memory_capacity) {
+        return VirtualAlloc((u8 *)engine->memory + engine->memory_size,
+                            (size_t)(minimum_size - engine->memory_size), MEM_COMMIT, PAGE_READWRITE) != NULL;
+    }
+#else
     if (engine->memory_capacity >= minimum_size) return true;
+#endif
 
     void *new_addr;
 
@@ -386,7 +408,7 @@ bool ovm_engine_memory_ensure_capacity(ovm_engine_t *engine, i64 minimum_size) {
         #elif defined(_BH_WINDOWS)
             new_addr = VirtualAlloc(NULL, (size_t)minimum_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
             if (new_addr == NULL) return false;
-            memcpy(new_addr, engine->memory, (size_t)engine->memory_capacity);
+            memcpy(new_addr, engine->memory, (size_t)engine->memory_size);
             VirtualFree(engine->memory, 0, MEM_RELEASE);
         #else
             // Darwin has no mremap. Map a new region, copy, then release the old one.

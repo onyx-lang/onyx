@@ -133,6 +133,8 @@ if "%DO_DIST%"=="1" (
     mkdir dist\include
     copy shared\include\onyx.h dist\include\onyx.h
     copy shared\include\onyx_execution.h dist\include\onyx_execution.h
+    copy shared\include\onyx_library.h dist\include\onyx_library.h
+    copy shared\include\wasm.h dist\include\wasm.h
 
     mkdir dist\lib
     copy onyx_runtime.dll dist\lib\onyx_runtime.dll

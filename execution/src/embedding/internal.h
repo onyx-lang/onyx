@@ -13,8 +13,6 @@
 #include "../wasm_runtime.h"
 #include "ovm_wasm_extensions.h"
 
-extern const OnyxLibrary *onyx_library_get_ovm(void);
-
 typedef struct binding {
     onyx_vm_t *vm;
     onyx_signature_t sig;

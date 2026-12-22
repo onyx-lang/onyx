@@ -5,6 +5,10 @@
 #include <stddef.h>
 #include <stdlib.h>
 
+#ifdef ONYX_USE_OVM
+extern const OnyxLibrary *onyx_library_get_ovm(void);
+#endif
+
 // The function table is borrowed for the lifetime of the loaded library.
 static WasmFuncDefinition **library_functions(const OnyxLibrary *lib) {
     const size_t required = offsetof(OnyxLibrary, functions) + sizeof(lib->functions);

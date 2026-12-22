@@ -52,6 +52,26 @@ b32 wasm_name_starts_with(const wasm_name_t* name, const char *prefix) {
     return !strncmp(name->data, prefix, prefix_size);
 }
 
+#ifndef ONYX_USE_OVM
+// The process runner creates one Wasmer instance per thread. Borrow its
+// exports until that instance is destroyed, including on worker threads.
+static BH_THREAD_LOCAL wasm_extern_vec_t wasmer_exports;
+static BH_THREAD_LOCAL wasm_instance_t *wasmer_owner;
+
+static void delete_wasmer_instance(wasm_instance_t *instance) {
+    if (wasmer_owner == instance) {
+        wasm_extern_vec_delete(&wasmer_exports);
+        wasmer_owner = NULL;
+    }
+    wasm_instance_delete(instance);
+}
+
+static wasm_trap_t *wasmer_ready(const wasm_val_vec_t *args, wasm_val_vec_t *results) {
+    // Only OVM needs notification that its dynamic loader can call guest code.
+    return NULL;
+}
+#endif
+
 wasm_extern_t* wasm_extern_lookup_by_name(wasm_module_t* module, wasm_instance_t* instance, const char* name) {
     i32 name_len = strlen(name);
 
@@ -70,10 +90,19 @@ wasm_extern_t* wasm_extern_lookup_by_name(wasm_module_t* module, wasm_instance_t
 
     wasm_extern_t *result = NULL;
     if (idx != -1) {
+#ifndef ONYX_USE_OVM
+        if (!wasmer_owner) {
+            wasm_instance_exports(instance, &wasmer_exports);
+            wasmer_owner = instance;
+        }
+        if (wasmer_owner == instance && idx < (i32)wasmer_exports.size)
+            result = wasmer_exports.data[idx];
+#else
         wasm_extern_vec_t exports;
         wasm_instance_exports(instance, &exports);
         if (idx < (i32) exports.size) result = exports.data[idx];
         wasm_extern_vec_delete(&exports);
+#endif
     }
     wasm_exporttype_vec_delete(&export_types);
     return result;
@@ -176,6 +205,14 @@ static NativeBinding *onyx_load_library(LinkLibraryContext *ctx, char *name) {
     if (!base) base = strrchr(name, '\\');
 #endif
     base = base ? base + 1 : name;
+    // OVM is linked into both the CLI and libonyx. There is no ovm.dll.
+    if (!strcmp(name, "ovm")) {
+#ifdef ONYX_USE_OVM
+        return bind_library(&wasm_runtime, library_functions(onyx_library_get_ovm()));
+#else
+        return NULL;
+#endif
+    }
     char symbol[sizeof("onyx_library_get_") + 256], legacy[sizeof("onyx_library_") + 256];
     snprintf(symbol, sizeof(symbol), "onyx_library_get_%s", base);
     snprintf(legacy, sizeof(legacy), "onyx_library_%s", base);
@@ -226,7 +263,7 @@ static void lookup_and_load_custom_libraries(LinkLibraryContext *ctx, bh_arr(Nat
                     u64 lib_path_length = uleb128_to_uint(wasm_bytes.data, &cursor);
                     lib_path_length = bh_min(lib_path_length, 512);
 
-                    char *lib_path = malloc(lib_path_length + 1);
+                    char *lib_path = bh_alloc(bh_heap_allocator(), lib_path_length + 1);
                     strncpy(lib_path, (const char *) wasm_bytes.data + cursor, lib_path_length);
                     lib_path[lib_path_length] = '\0';
                     bh_path_convert_separators(lib_path);
@@ -522,7 +559,7 @@ static void onyx_print_trap(wasm_trap_t* trap) {
 }
 
 static void cleanup_wasm_objects() {
-    if (wasm_instance) wasm_instance_delete(wasm_instance);
+    if (wasm_instance) wasm_runtime.wasm_instance_delete(wasm_instance);
     if (wasm_module) wasm_module_delete(wasm_module);
     if (wasm_store)  wasm_store_delete(wasm_store);
     if (wasm_engine) wasm_engine_delete(wasm_engine);
@@ -606,6 +643,13 @@ static b32 link_wasm_imports(
 
         wasm_extern_t* import = NULL;
 
+#ifndef ONYX_USE_OVM
+        if (wasm_name_equals_string(module_name, "ovm") && wasm_name_equals_string(import_name, "__ovm_mark_ready")) {
+            const wasm_functype_t *type = wasm_externtype_as_functype_const(wasm_importtype_type(module_imports.data[i]));
+            import = wasm_func_as_extern(wasm_func_new(wasm_store, type, wasmer_ready));
+            goto import_found;
+        }
+#endif
         if (wasm_name_equals_string(module_name, "onyx")) {
             if (wasm_name_equals_string(import_name, "memory")) {
                 if (wasm_memory == NULL) {
@@ -750,7 +794,11 @@ void onyx_run_initialize(b32 debug_enabled, const char *debug_socket, b32 jit_en
     wasm_runtime.wasm_extern_as_func = &wasm_extern_as_func;
     wasm_runtime.wasm_func_call = &wasm_func_call;
     wasm_runtime.wasm_instance_new = &wasm_instance_new;
+#ifdef ONYX_USE_OVM
     wasm_runtime.wasm_instance_delete = &wasm_instance_delete;
+#else
+    wasm_runtime.wasm_instance_delete = &delete_wasmer_instance;
+#endif
     wasm_runtime.wasm_store_new = &wasm_store_new;
     wasm_runtime.wasm_store_delete = &wasm_store_delete;
     wasm_runtime.onyx_print_trap = &onyx_print_trap;
