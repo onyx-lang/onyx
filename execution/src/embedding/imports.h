@@ -1,58 +1,14 @@
 static bool load_library(onyx_vm_t *v, char *name, char **paths) {
-    library *l = calloc(1, sizeof(*l));
-    l->next = v->libraries;
+    NativeLibrary lib;
+    const char *error = load_native_library(&lib, name, paths, &v->options);
+    if (error) {
+        snprintf(v->error, sizeof(v->error), "%s for %s", error, name);
+        if (lib.handle) close_native_library(lib.handle);
+        return false;
+    }
+    library *l = malloc(sizeof(*l));
+    *l = (library){lib.handle, lib.functions, v->libraries};
     v->libraries = l;
-    if (!strcmp(name, "ovm")) {
-        l->functions = library_functions(onyx_library_get_ovm());
-        return l->functions != NULL;
-    }
-#ifdef _WIN32
-    const char *suffix = ".dll";
-#elif defined(__APPLE__)
-    const char *suffix = ".dylib";
-#else
-    const char *suffix = ".so";
-#endif
-    char path[4096], root[4096];
-    const char *env = getenv("ONYX_PATH");
-    const char *defaults[4] = {0};
-    int n = 0;
-    if (onyx_library_directory(root, sizeof(root))) defaults[n++] = root;
-    if (!env || !*env) defaults[n++] = "./lib";
-    defaults[n] = ".";
-    const char *const *groups[] = {v->options.paths, (const char *const *)paths, defaults};
-    for (int i = 0; i < 3 && !l->handle; i++) {
-        for (const char *const *dir = groups[i]; *dir && !l->handle; dir++) {
-            if (*name == '/' || *name == '\\' || (name[0] && name[1] == ':')) snprintf(path, sizeof(path), "%s%s", name, suffix);
-            else snprintf(path, sizeof(path), "%s/%s%s", *dir, name, suffix);
-#ifdef _WIN32
-            l->handle = onyx_load_dll(path);
-#else
-            l->handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-#endif
-        }
-    }
-    char *base = strrchr(name, '/');
-#ifdef _WIN32
-    char *backslash = strrchr(name, '\\');
-    if (backslash && (!base || backslash > base)) base = backslash;
-#endif
-    base = base ? base + 1 : name;
-    snprintf(path, sizeof(path), "onyx_library_get_%s", base);
-#ifdef _WIN32
-    OnyxLibraryGetter get = l->handle ? (OnyxLibraryGetter)GetProcAddress(l->handle, path) : NULL;
-#else
-    OnyxLibraryGetter get = l->handle ? dlsym(l->handle, path) : NULL;
-#endif
-    if (!get) {
-        snprintf(v->error, sizeof(v->error), "missing library or VM-compatible entry point for %s", name);
-        return false;
-    }
-    l->functions = library_functions(get());
-    if (!l->functions) {
-        snprintf(v->error, sizeof(v->error), "incompatible native library descriptor for %s", name);
-        return false;
-    }
     return true;
 }
 

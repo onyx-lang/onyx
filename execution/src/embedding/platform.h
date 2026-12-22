@@ -23,7 +23,6 @@ typedef volatile LONG vm_flag;
 #define cond_wait(c,m) SleepConditionVariableSRW(c, m, INFINITE, 0)
 #define thread_is_self(t) (GetThreadId(t) == GetCurrentThreadId())
 #define sleep_ms Sleep
-#define close_library FreeLibrary
 
 static int launch(vm_thread *t, unsigned (__stdcall *fn)(void *), void *arg) {
     *t = (HANDLE)_beginthreadex(NULL, VM_STACK_SIZE, fn, arg, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
@@ -60,7 +59,6 @@ static char *strndup(const char *p, size_t len) {
 #include <unistd.h>
 #include <time.h>
 #include <fcntl.h>
-#include <dlfcn.h>
 #include <pthread.h>
 #include <poll.h>
 #include <errno.h>
@@ -83,7 +81,6 @@ typedef atomic_bool vm_flag;
 #define thread_is_self(t) pthread_equal(t, pthread_self())
 #define thread_join(t) pthread_join(t, NULL)
 #define sleep_ms(ms) poll(NULL, 0, ms)
-#define close_library dlclose
 
 static int launch(vm_thread *t, void *(*fn)(void *), void *arg) {
     pthread_attr_t attr;

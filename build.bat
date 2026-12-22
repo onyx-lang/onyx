@@ -8,7 +8,7 @@ REM   wasmer         Link shared\lib\windows_x86_64\lib\wasmer.lib.
 REM   1              Debug compile (/Od /MTd).
 REM   dist           Copy a release tree to dist\ and zip it.
 
-set EXECUTION_FILES=execution/src/embedding.c execution/src/wasm_runtime.c
+set EXECUTION_FILES=execution/src/embedding.c execution/src/wasm_runtime.c execution/src/native_library.c
 set COMPILER_FILES=compiler/src/library_main.c compiler/src/astnodes.c compiler/src/builtins.c compiler/src/checker.c compiler/src/clone.c compiler/src/doc.c compiler/src/entities.c compiler/src/errors.c compiler/src/lex.c compiler/src/parser.c compiler/src/types.c compiler/src/utils.c compiler/src/wasm_emit.c compiler/src/wasm_obj.c compiler/src/wasm_obj_write.c compiler/src/extensions.c compiler/src/pb.c compiler/src/compilation_data.c
 set OVM_FILES=interpreter/src/vm/vm.c interpreter/src/vm/program_loader.c interpreter/src/vm/disasm.c interpreter/src/vm/code_builder.c interpreter/src/wasm/instance.c interpreter/src/wasm/module.c interpreter/src/wasm/store.c interpreter/src/wasm/engine.c interpreter/src/wasm/func.c interpreter/src/wasm/trap.c interpreter/src/wasm/memory.c interpreter/src/wasm/config.c interpreter/src/wasm/value.c interpreter/src/wasm/type.c interpreter/src/wasm/table.c interpreter/src/wasm/ref.c interpreter/src/wasm/global.c interpreter/src/wasm/frame.c interpreter/src/wasm/extern.c interpreter/src/wasm/dylink.c interpreter/src/debug/debug_thread.c interpreter/src/debug/debug_info_builder.c interpreter/src/debug/debug_info.c interpreter/src/debug/debug_runtime_values.c interpreter/src/debug/debug_host.c interpreter/src/jit/x86_64.c interpreter/src/jit/jit.c interpreter/src/jit/emit.c interpreter/src/jit/arm64.c interpreter/src/jit/aot.c
 
@@ -117,7 +117,7 @@ if %ERRORLEVEL% neq 0 (
 if /I "%RUNTIME%"=="wasmer" goto native_done
 cl %FLAGS% /std:c17 /TC /c execution/src/native_main.c || exit /b 1
 (for %%f in (%OVM_FILES%) do @echo %%~nf.obj) > onyx_native.rsp
-lib.exe /nologo /OUT:onyx_native.lib native_main.obj wasm_runtime.obj onyx_runtime.obj @onyx_native.rsp || exit /b 1
+lib.exe /nologo /OUT:onyx_native.lib native_main.obj wasm_runtime.obj native_library.obj onyx_runtime.obj @onyx_native.rsp || exit /b 1
 del onyx_native.rsp
 :native_done
 del *.obj > NUL 2> NUL

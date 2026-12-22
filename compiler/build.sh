@@ -114,7 +114,7 @@ for unit in $C_FILES; do
     OBJECTS="$OBJECTS $unit.c.o"
 done
 
-for unit in embedding wasm_runtime; do
+for unit in embedding wasm_runtime native_library; do
     invoke_cc "$FLAGS" -I../shared/include -I../shared/include/dyncall -I../interpreter/include \
         -fPIC -o "$unit.c.o" -c "../execution/src/$unit.c"
     OBJECTS="$OBJECTS $unit.c.o"

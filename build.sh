@@ -47,9 +47,11 @@ build_native_archive() {
         set -- "$@" -DUSE_DYNCALL
     fi
 
-    "$ONYX_CC" "$@" -c execution/src/wasm_runtime.c \
-        -Iinterpreter/include -Ishared/include -Ishared/include/dyncall \
-        -o "$TMP/wasm_runtime.o"
+    for unit in wasm_runtime native_library; do
+        "$ONYX_CC" "$@" -c "execution/src/$unit.c" \
+            -Iinterpreter/include -Ishared/include -Ishared/include/dyncall \
+            -o "$TMP/$unit.o"
+    done
 
     if [ -f runtime/libonyx_runtime.a ]; then
         (cd "$TMP" && ar x "../runtime/libonyx_runtime.a")

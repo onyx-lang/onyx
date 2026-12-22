@@ -6,6 +6,8 @@ platform services.
 
 - `src/embedding.c` and `src/embedding/` manage independent VMs, imports,
   streams, calls and events. The full embedding API uses OVM on macOS, Linux and Windows x64.
+- `src/native_library.c` finds native libraries and validates their function
+  tables for both runners. Only the process runner accepts legacy libraries.
 - `src/wasm_runtime.c` runs programs for the CLI and legacy C entry points.
   It also provides Wasm helpers shared with the embedding API.
 - `src/native_main.c` starts a native executable with its precompiled OVM image.

@@ -85,7 +85,7 @@ static void unload(onyx_vm_t *v) {
     while (v->libraries) {
         library *l = v->libraries;
         v->libraries = l->next;
-        if (l->handle) close_library(l->handle);
+        if (l->handle) close_native_library(l->handle);
         free(l);
     }
     v->last_export = NULL;

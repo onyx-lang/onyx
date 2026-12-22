@@ -9,9 +9,6 @@
 #endif
 #include "wasm_runtime.h"
 #include "native_library.h"
-#ifdef _BH_DARWIN
-    #include <mach-o/dyld.h>
-#endif
 
 #ifdef USE_DYNCALL
     #include "dyncall.h"
@@ -29,7 +26,6 @@
     #include <pthread.h>
     #include <signal.h>
     #include <sys/wait.h>
-    #include <dlfcn.h>
 #endif
 
 static wasm_config_t*    wasm_config;
@@ -121,45 +117,6 @@ typedef struct LinkLibraryContext {
     bh_arr(char *) library_paths;
 } LinkLibraryContext;
 
-
-#ifdef _BH_WINDOWS
-// Search beside the library for dependencies such as onyx.dll.
-HMODULE onyx_load_dll(const char *path) {
-    char full[4096];
-    DWORD len = path ? GetFullPathNameA(path, sizeof(full), full, NULL) : 0;
-    if (!len || len >= sizeof(full)) return NULL;
-    return LoadLibraryExA(full, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
-}
-#endif
-
-// The CLI and native executables also contain statically linked libraries.
-// Resolve both entry points against the same handle, opening a DSO only once.
-static void *open_library(char *path, const char *symbol, const char *fallback) {
-#ifdef _BH_WINDOWS
-    HMODULE self = GetModuleHandleA(NULL);
-    if (GetProcAddress(self, symbol) || (fallback && GetProcAddress(self, fallback))) return self;
-    return onyx_load_dll(path);
-#else
-    void *self = dlopen(NULL, RTLD_LAZY);
-    if (self) {
-        if (dlsym(self, symbol) || (fallback && dlsym(self, fallback))) return self;
-        dlclose(self);
-    }
-    void *handle = dlopen(path, RTLD_LAZY);
-    if (!handle) printf("dlopen(): %s\n", dlerror());
-    return handle;
-#endif
-}
-
-static void *library_symbol(void *handle, const char *name) {
-    if (!handle) return NULL;
-#ifdef _BH_WINDOWS
-    return GetProcAddress(handle, name);
-#else
-    return dlsym(handle, name);
-#endif
-}
-
 // Only the process runner supports original libraries with a global runtime.
 typedef struct LegacyDefinition {
     char *module_name;
@@ -169,43 +126,11 @@ typedef struct LegacyDefinition {
     WasmValkindBuffer *results;
 } LegacyDefinition;
 
-typedef LegacyDefinition **(*LegacyInit)(OnyxRuntime *);
-
 typedef struct NativeBinding {
     OnyxRuntime *runtime;
     WasmFuncDefinition def;
     wasm_func_callback_t legacy;
 } NativeBinding;
-
-// One stable environment per function, owned by the loader until the
-// instance and all of its workers are gone. A null runtime ends the array.
-static NativeBinding *bind_library(OnyxRuntime *rt, WasmFuncDefinition **defs) {
-    if (!defs) return NULL;
-    size_t count = 0;
-    while (defs[count]) count++;
-    NativeBinding *bindings = calloc(count + 1, sizeof(*bindings));
-    if (!bindings) return NULL;
-    for (size_t i = 0; i < count; i++) {
-        bindings[i].runtime = rt;
-        bindings[i].def = *defs[i];
-    }
-    return bindings;
-}
-
-static NativeBinding *bind_legacy_library(OnyxRuntime *rt, LegacyDefinition **defs) {
-    if (!defs) return NULL;
-    size_t count = 0;
-    while (defs[count]) count++;
-    NativeBinding *bindings = calloc(count + 1, sizeof(*bindings));
-    if (!bindings) return NULL;
-    for (size_t i = 0; i < count; i++) {
-        LegacyDefinition *d = defs[i];
-        bindings[i].runtime = rt;
-        bindings[i].def = (WasmFuncDefinition){d->module_name, d->import_name, NULL, d->params, d->results};
-        bindings[i].legacy = d->func;
-    }
-    return bindings;
-}
 
 static wasm_trap_t *invoke_native(void *env, const wasm_val_vec_t *args, wasm_val_vec_t *results) {
     NativeBinding *b = env;
@@ -213,84 +138,32 @@ static wasm_trap_t *invoke_native(void *env, const wasm_val_vec_t *args, wasm_va
 }
 
 static NativeBinding *onyx_load_library(LinkLibraryContext *ctx, char *name) {
-#if defined(_BH_LINUX)
-    char *suffix = ".so";
-#elif defined(_BH_DARWIN)
-    char *suffix = ".dylib";
-#else
-    char *suffix = ".dll";
-#endif
-    const char *base = strrchr(name, '/');
-#ifdef _BH_WINDOWS
-    if (!base) base = strrchr(name, '\\');
-#endif
-    base = base ? base + 1 : name;
-    // OVM is linked into both the CLI and libonyx. There is no ovm.dll.
-    if (!strcmp(name, "ovm")) {
-#ifdef ONYX_USE_OVM
-        return bind_library(&wasm_runtime, library_functions(onyx_library_get_ovm()));
-#else
-        return NULL;
-#endif
-    }
-    char symbol[sizeof("onyx_library_get_") + 256], legacy[sizeof("onyx_library_") + 256];
-    snprintf(symbol, sizeof(symbol), "onyx_library_get_%s", base);
-    snprintf(legacy, sizeof(legacy), "onyx_library_%s", base);
-
-    bh_allocator alloc = bh_heap_allocator();
-    char *path = bh_lookup_file(name, ".", suffix, (const char **)ctx->library_paths, NULL, alloc);
-    void *handle = open_library(path, symbol, legacy);
-    bh_free(alloc, path);
-
-    OnyxLibraryGetter get = library_symbol(handle, symbol);
-    if (get) {
-        NativeBinding *bindings = bind_library(&wasm_runtime, library_functions(get()));
-        if (!bindings) fprintf(stderr, "Incompatible native library descriptor for '%s'\n", base);
-        return bindings;
-    }
-
-    LegacyInit init = library_symbol(handle, legacy);
-    if (!init) {
-        printf("ERROR RESOLVING '%s'\n", legacy);
+    NativeLibrary lib;
+    const char *error = load_native_library(&lib, name, ctx->library_paths, NULL);
+    if (error) {
+        fprintf(stderr, "%s for '%s'\n", error, name);
         return NULL;
     }
-    return bind_legacy_library(&wasm_runtime, init(&wasm_runtime));
-}
 
-// A distributed executable can carry its libraries in a sibling lib/.
-// Resolve the actual executable, independent of cwd and argv[0].
-b32 onyx_library_directory(char *dir, size_t capacity) {
-    const char *root = getenv("ONYX_PATH");
-    if (root && *root) {
-        int n = snprintf(dir, capacity, "%s/lib", root);
-        return n > 0 && (size_t)n < capacity;
+    // Keep one stable environment per function until all workers are gone.
+    // A null runtime terminates the array for both callback layouts.
+    LegacyDefinition **legacy = lib.legacy ? lib.legacy(&wasm_runtime) : NULL;
+    if (!lib.functions && !legacy) return NULL;
+    size_t count = 0;
+    while (legacy ? legacy[count] != NULL : lib.functions[count] != NULL) count++;
+    NativeBinding *bindings = calloc(count + 1, sizeof(*bindings));
+    if (!bindings) return NULL;
+    for (size_t i = 0; i < count; i++) {
+        bindings[i].runtime = &wasm_runtime;
+        if (legacy) {
+            LegacyDefinition *d = legacy[i];
+            bindings[i].def = (WasmFuncDefinition){d->module_name, d->import_name, NULL, d->params, d->results};
+            bindings[i].legacy = d->func;
+        } else {
+            bindings[i].def = *lib.functions[i];
+        }
     }
-
-#ifdef _BH_WINDOWS
-    DWORD len = GetModuleFileNameA(NULL, dir, (DWORD)capacity);
-    if (!len || len >= capacity) return 0;
-    char *slash = strrchr(dir, '\\');
-    if (!slash || slash - dir + 5 > capacity) return 0;
-    strcpy(slash + 1, "lib");
-    return 1;
-#elif defined(_BH_DARWIN) || defined(_BH_LINUX)
-    #ifdef _BH_DARWIN
-        char path[4096];
-        uint32_t size = sizeof(path);
-        if (_NSGetExecutablePath(path, &size)) return 0;
-        char *exe = realpath(path, NULL);
-    #else
-        char *exe = realpath("/proc/self/exe", NULL);
-    #endif
-    if (!exe) return 0;
-    char *slash = strrchr(exe, '/');
-    if (slash) *slash = 0;
-    int n = slash ? snprintf(dir, capacity, "%s/lib", exe) : -1;
-    free(exe);
-    return n > 0 && (size_t)n < capacity;
-#else
-    return 0;
-#endif
+    return bindings;
 }
 
 static void lookup_and_load_custom_libraries(LinkLibraryContext *ctx, bh_arr(NativeBinding *)* p_out) {
@@ -449,7 +322,7 @@ static wasm_func_t *link_and_prepare_dyncall_function(
         dynamic_types[write_index] = function_name.data[index];
     }
 
-    void (*func)() = library_symbol(open_library(lib_name, func_name, NULL), func_name);
+    void (*func)() = load_native_symbol(lib_name, func_name);
     if (!func) return NULL;
 
     wasm_functype_t *functype = wasm_externtype_as_functype(type);

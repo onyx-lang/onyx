@@ -1,6 +1,7 @@
 #ifndef ONYX_NATIVE_LIBRARY_H
 #define ONYX_NATIVE_LIBRARY_H
 
+#include "onyx_execution.h"
 #include "onyx_library.h"
 #include <stddef.h>
 #include <stdlib.h>
@@ -12,19 +13,25 @@ wasm_functype_t *native_function_type(WasmFuncDefinition *def);
 void print_embedded_trap(wasm_trap_t *trap);
 typedef wasm_func_t *(*NativeFactory)(void *, WasmFuncDefinition *);
 void publish_native_func(wasm_instance_t *, WasmFuncDefinition *, NativeFactory, void *);
-extern const OnyxLibrary *onyx_library_get_ovm(void);
 #endif
 
-// The function table is borrowed for the lifetime of the loaded library.
-static WasmFuncDefinition **library_functions(const OnyxLibrary *lib) {
-    const size_t required = offsetof(OnyxLibrary, functions) + sizeof(lib->functions);
-    if (!lib || lib->abi_version != ONYX_LIBRARY_ABI_VERSION ||
-        lib->struct_size < required || !lib->functions) return NULL;
+typedef struct LegacyDefinition **(*LegacyInit)(OnyxRuntime *);
 
-    for (WasmFuncDefinition **p = lib->functions; *p; p++) {
-        if (!(*p)->func) return NULL;
-    }
-    return lib->functions;
-}
+// Definitions are borrowed until the library is closed. Only the process
+// runner may receive a legacy initializer instead of a function table.
+typedef struct NativeLibrary {
+    void *handle;
+    WasmFuncDefinition **functions;
+    LegacyInit legacy;
+} NativeLibrary;
+
+// Returns NULL on success. For a process, paths is a bh_arr and vm is NULL.
+// A VM supplies a null-terminated path list and owns the resulting handle.
+const char *load_native_library(NativeLibrary *lib, char *name, char **paths, const onyx_run_options_t *vm);
+void close_native_library(void *handle);
+int onyx_library_directory(char *dir, size_t capacity);
+#ifdef USE_DYNCALL
+void *load_native_symbol(char *path, const char *name);
+#endif
 
 #endif
