@@ -43,18 +43,35 @@ static void stream_io(onyx_execution_t *x, int fd, bool writing, wasm_val_t *a, 
     } else if (writing) {
         capture(x, fd, buf, n);
     } else if (n) {
-        while (!x->input.length && !x->eof && !x->stopped) {
+        while (x->input_offset == x->input.length && !x->eof && !x->stopped) {
             request_input(x);
             wait_changed(x);
         }
-        if (n > x->input.length) n = x->input.length;
+        uint32_t available = x->input.length - x->input_offset;
+        if (n > available) n = available;
         if (n) {
-            memcpy(buf, x->input.data, n);
-            x->input.length -= n;
-            memmove(x->input.data, x->input.data + n, x->input.length);
+            memcpy(buf, x->input.data + x->input_offset, n);
+            x->input_offset += n;
         } else *out = WASM_I32_VAL(2);
     }
     if (a[3].of.i32) onyx_vm_write_memory(x->vm, a[3].of.i32, &n, sizeof(n));
+}
+
+static void read_stdin(onyx_vm_t *v, wasm_val_t *a, wasm_val_t *out) {
+    struct pollfd fd = {STDIN_FILENO, POLLIN, 0};
+    uint32_t n = a[2].of.i32;
+    void *buf = address(v, a[1].of.i32, n);
+    ssize_t bytes = 0;
+    while (buf && n && !interrupted(v)) {
+        int rc = poll(&fd, 1, 10);
+        if (rc < 0 && errno != EINTR) break;
+        if (rc <= 0) continue;
+        bytes = read(fd.fd, buf, n);
+        if (bytes >= 0 || (errno != EINTR && errno != EAGAIN)) break;
+    }
+    uint64_t count = bytes > 0 ? (uint64_t)bytes : 0;
+    if (a[3].of.i32) onyx_vm_write_memory(v, a[3].of.i32, &count, 8);
+    *out = WASM_I32_VAL(bytes < 0 ? 2 : 0);
 }
 
 static void guest_poll(onyx_execution_t *x, wasm_val_t *a) {
@@ -78,7 +95,7 @@ static void guest_poll(onyx_execution_t *x, wasm_val_t *a) {
             if (d[i].fd >= STREAM_BASE && d[i].fd <= STREAM_BASE + 2) {
                 fds[i].fd = -1;
                 if (d[i].fd != STREAM_BASE) d[i].out = 2;
-                else if (x->input.length) d[i].out = 1;
+                else if (x->input_offset < x->input.length) d[i].out = 1;
                 else if (x->eof) d[i].out = 3;
                 else request_input(x);
                 ready |= d[i].out != 0;

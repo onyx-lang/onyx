@@ -13,6 +13,12 @@
 #include "../wasm_runtime.h"
 #include "ovm_wasm_extensions.h"
 
+typedef enum {
+    IMPORT_MISSING, IMPORT_HOST, IMPORT_NATIVE, IMPORT_EXIT, IMPORT_IGNORE,
+    IMPORT_SPAWN, IMPORT_JOIN, IMPORT_STANDARD, IMPORT_READ, IMPORT_WRITE,
+    IMPORT_FILE, IMPORT_POLL, IMPORT_SLEEP, IMPORT_FUTEX, IMPORT_TTY
+} import_op;
+
 typedef struct binding {
     onyx_vm_t *vm;
     onyx_signature_t sig;
@@ -22,7 +28,7 @@ typedef struct binding {
     onyx_host_fn host;
     void *data;
     bool event_only;
-    struct binding *next;
+    import_op op;
 } binding;
 
 typedef struct library {
@@ -35,7 +41,10 @@ struct onyx_vm_t {
     onyx_run_options_t options;
     OnyxRuntime rt;
     wasm_config_t *config;
-    binding *definitions, *imports, *exports, *published;
+    bh_arr(binding *) definitions;
+    bh_arr(binding *) imports;
+    bh_arr(binding *) exports;
+    bh_arr(binding *) published;
     library *libraries;
     onyx_execution_t *active;
     uint32_t input_offset;
@@ -91,6 +100,7 @@ struct onyx_execution_t {
     pending *requests;
     worker *workers;
     onyx_bytes_t input;
+    uint32_t input_offset;
     onyx_run_result_t result;
 };
 

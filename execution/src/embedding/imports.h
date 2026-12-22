@@ -72,16 +72,37 @@ static binding *signature(onyx_vm_t *v, const wasm_name_t *module, const wasm_na
     onyx_valkind_t *kinds = calloc(p->size, sizeof(*kinds));
     for (size_t i = 0; i < p->size; i++) kinds[i] = wasm_valtype_kind(p->data[i]);
     b->sig.params = kinds;
-    binding **list = module ? &v->imports : &v->exports;
-    b->next = *list;
-    *list = b;
+    if (module) bh_arr_push(v->imports, b);
+    else bh_arr_push(v->exports, b);
     return b;
+}
+
+static void bind_native(binding *b, WasmFuncDefinition *def) {
+    b->native = def->func;
+    b->op = IMPORT_NATIVE;
+    if (strcmp(def->module_name, "onyx_runtime")) return;
+    const char *name = def->import_name;
+    if (!strcmp(name, "__exit")) b->op = IMPORT_EXIT;
+    else if (!strcmp(name, "__register_cleanup")) b->op = IMPORT_IGNORE;
+    else if (!strcmp(name, "__kill_thread")) b->op = IMPORT_IGNORE;
+    else if (!strcmp(name, "__spawn_thread")) b->op = IMPORT_SPAWN;
+    else if (!strcmp(name, "__join_thread")) b->op = IMPORT_JOIN;
+    else if (!strcmp(name, "__file_get_standard")) b->op = IMPORT_STANDARD;
+    else if (!strcmp(name, "__file_read")) b->op = IMPORT_READ;
+    else if (!strcmp(name, "__file_write")) b->op = IMPORT_WRITE;
+    else if (!strcmp(name, "__poll")) b->op = IMPORT_POLL;
+    else if (!strcmp(name, "__sleep")) b->op = IMPORT_SLEEP;
+    else if (!strcmp(name, "__futex_wait")) b->op = IMPORT_FUTEX;
+    else if (!strcmp(name, "__tty_get")) b->op = IMPORT_TTY;
+    else if (!strncmp(name, "__tty_", 6)) b->op = IMPORT_IGNORE;
+    else if (!strncmp(name, "__file_", 7)) b->op = IMPORT_FILE;
 }
 
 static bool resolve(binding *b) {
     onyx_signature_t s = b->sig;
     binding *host = lookup(b->vm->definitions, s.module, s.name);
     if (host) {
+        b->op = IMPORT_HOST;
         if (host->event_only) return true;
         b->host = host->host;
         b->data = host->data;
@@ -97,48 +118,24 @@ static bool resolve(binding *b) {
                 return false;
             for (uint32_t i = 0; i < s.count; i++)
                 if (s.params[i] != d->params->types[i]) return false;
-            b->native = d->func;
+            bind_native(b, d);
             return true;
         }
     }
     return true; // An unresolved import traps only if called.
 }
 
-// Dynamically linked Wasm can reference native imports the main module did
-// not use. Publish dispatch adapters, including the I/O and exit intercepts.
-static void publish_libraries(onyx_vm_t *v) {
-    OnyxRuntime *r = &v->rt;
-    for (library *l = v->libraries; l; l = l->next) {
-        for (WasmFuncDefinition **p = l->functions; *p; p++) {
-            WasmFuncDefinition *def = *p;
-            char qualified[1024];
-            int len = snprintf(qualified, sizeof(qualified), "%s.%s", def->module_name, def->import_name);
-            if (len < 0 || len >= (int)sizeof(qualified) || ovm_find_named_func(r->wasm_instance, qualified) >= 0)
-                continue;
-            wasm_valtype_vec_t params, results;
-            wasm_valtype_vec_new_uninitialized(&params, def->params->count);
-            wasm_valtype_vec_new_uninitialized(&results, def->results->count);
-            for (size_t i = 0; i < params.size; i++) params.data[i] = wasm_valtype_new(def->params->types[i]);
-            for (size_t i = 0; i < results.size; i++) results.data[i] = wasm_valtype_new(def->results->types[i]);
-            binding *b = calloc(1, sizeof(*b));
-            b->vm = v;
-            b->sig.name = strdup(def->import_name);
-            b->sig.module = strdup(def->module_name);
-            b->native = def->func;
-            b->owned_type = wasm_functype_new(&params, &results);
-            b->func = wasm_func_new_with_env(r->wasm_store, b->owned_type, dispatch, b, NULL);
-            b->next = v->published;
-            v->published = b;
-            ovm_bind_named_host_func(r->wasm_instance, qualified, b->func);
-        }
-    }
+static wasm_func_t *publish_binding(void *data, WasmFuncDefinition *def) {
+    onyx_vm_t *v = data;
+    binding *b = calloc(1, sizeof(*b));
+    b->vm = v;
+    bind_native(b, def);
+    b->owned_type = native_function_type(def);
+    bh_arr_push(v->published, b);
+    return wasm_func_new_with_env(v->rt.wasm_store, b->owned_type, dispatch, b, NULL);
 }
 
 static void host_call(onyx_execution_t *x, binding *b, const wasm_val_vec_t *args, wasm_val_vec_t *out) {
-    if (!lookup(b->vm->definitions, b->sig.module, b->sig.name)) {
-        stop(x, ONYX_RUN_LINK_ERROR, b->sig.name);
-        return;
-    }
     pending p = {.id = ++x->sequence, .next = x->requests, .result.kind = b->sig.result};
     x->requests = &p;
     event *e = calloc(1, sizeof(*e));
@@ -169,77 +166,84 @@ static wasm_trap_t *dispatch(void *env, const wasm_val_vec_t *args, wasm_val_vec
     onyx_vm_t *v = b->vm;
     onyx_execution_t *x = v->active;
     wasm_val_t *a = args->data;
-    const char *name = b->sig.name;
-    bool system = !strcmp(b->sig.module, "onyx_runtime");
-    bool handled = true;
     if (interrupted(v)) goto failed;
-    pthread_mutex_lock(&x->lock);
-    if (!b->native) host_call(x, b, args, out);
-    else if (!system) handled = false;
-    else if (!strcmp(name, "__exit")) {
-        if (!x->stopped) x->result.exit_code = a[0].of.i32;
-        stop(x, ONYX_RUN_EXITED, NULL);
-    } else if (!strcmp(name, "__register_cleanup") || (!strncmp(name, "__tty_", 6) && strcmp(name, "__tty_get"))) {
-        // Signal handlers and terminal modes belong to the host process.
-        if (out->size) out->data[0] = WASM_I32_VAL(0);
-    } else if (!strcmp(name, "__spawn_thread")) {
-        int ok = spawn(x, a);
-        out->data[0] = WASM_I32_VAL(ok);
-    } else if (!strcmp(name, "__join_thread")) {
-        worker *w = x->workers;
-        while (w && w->args[0].of.i32 != a[0].of.i32) w = w->next;
-        int ok = join_worker(x, w);
-        out->data[0] = WASM_I32_VAL(ok);
-    } else if (!strcmp(name, "__kill_thread")) {
-        out->data[0] = WASM_I32_VAL(0);
-    } else if (!strcmp(name, "__file_get_standard")) {
-        int fd = a[0].of.i32;
-        int mode = fd == 0 ? v->options.in : fd == 1 ? v->options.out : v->options.err;
-        if (mode == ONYX_IO_INHERIT) handled = false;
-        else {
-            int64_t value = STREAM_BASE + fd;
-            int ok = onyx_vm_write_memory(v, a[1].of.i32, &value, 8);
-            out->data[0] = WASM_I32_VAL(ok);
-        }
-    } else if (!strncmp(name, "__file_", 7) && args->size && a[0].kind == WASM_I64 && a[0].of.i64 >= STREAM_BASE &&
-               a[0].of.i64 <= STREAM_BASE + 2) {
-        if (!strcmp(name, "__file_write") || !strcmp(name, "__file_read"))
-            stream_io(x, a[0].of.i64 - STREAM_BASE, !strcmp(name, "__file_write"), a, out->data);
-        else out->data[0] = WASM_I32_VAL(0);
-    } else handled = false;
-    pthread_mutex_unlock(&x->lock);
-    if (!handled && system && !strcmp(name, "__file_read") && a[0].of.i64 == STDIN_FILENO) {
-        struct pollfd fd = {STDIN_FILENO, POLLIN, 0};
-        uint32_t n = a[2].of.i32;
-        void *buf = address(v, a[1].of.i32, n);
-        ssize_t bytes = 0;
-        while (buf && n && !interrupted(v)) {
-            int rc = poll(&fd, 1, 10);
-            if (rc < 0 && errno != EINTR) break;
-            if (rc <= 0) continue;
-            bytes = read(fd.fd, buf, n);
-            if (bytes >= 0 || (errno != EINTR && errno != EAGAIN)) break;
-        }
-        uint64_t count = bytes > 0 ? (uint64_t)bytes : 0;
-        if (a[3].of.i32) onyx_vm_write_memory(v, a[3].of.i32, &count, 8);
-        out->data[0] = WASM_I32_VAL(bytes < 0 ? 2 : 0);
-    } else if (!handled && system && !strcmp(name, "__poll")) guest_poll(x, a);
-    else if (!handled && system && !strcmp(name, "__sleep")) {
-        for (int ms = a[0].of.i32; ms > 0 && !interrupted(v); ms -= 10) poll(NULL, 0, ms > 10 ? 10 : ms);
-    } else if (!handled) {
-        // A futex wait may be interrupted spuriously. Bound each wait so
-        // guest synchronization loops can observe cancellation.
-        if (system && !strcmp(name, "__futex_wait") && (a[2].of.i32 < 0 || a[2].of.i32 > 50)) a[2].of.i32 = 50;
+
+    // Never hold the event lock across a native call or a blocking OS operation.
+    switch (b->op) {
+    case IMPORT_NATIVE: return b->native(&v->rt, args, out);
+    case IMPORT_FUTEX:
+        // Bound spurious waits so guest synchronization loops observe cancellation.
+        if (a[2].of.i32 < 0 || a[2].of.i32 > 50) a[2].of.i32 = 50;
+        return b->native(&v->rt, args, out);
+    case IMPORT_TTY: {
         wasm_trap_t *trap = b->native(&v->rt, args, out);
-        if (system && !strcmp(name, "__tty_get")) {
-            uint8_t *flags = address(v, a[0].of.i32, 14);
-            if (flags) {
-                if (v->options.in) flags[8] = 0;
-                if (v->options.out) flags[9] = 0;
-                if (v->options.err) flags[10] = 0;
-            }
+        uint8_t *flags = address(v, a[0].of.i32, 14);
+        if (flags) {
+            if (v->options.in) flags[8] = 0;
+            if (v->options.out) flags[9] = 0;
+            if (v->options.err) flags[10] = 0;
         }
         return trap;
+    }
+    case IMPORT_STANDARD: {
+        int fd = a[0].of.i32;
+        onyx_io_mode_t mode = fd == 0 ? v->options.in : fd == 1 ? v->options.out : v->options.err;
+        if (mode == ONYX_IO_INHERIT) return b->native(&v->rt, args, out);
+        int64_t value = STREAM_BASE + fd;
+        out->data[0] = WASM_I32_VAL(onyx_vm_write_memory(v, a[1].of.i32, &value, 8));
+        break;
+    }
+    case IMPORT_FILE:
+    case IMPORT_READ:
+    case IMPORT_WRITE:
+        if (b->op == IMPORT_READ && args->size && a[0].of.i64 == STDIN_FILENO) {
+            read_stdin(v, a, out->data);
+            break;
+        }
+        if (!args->size || a[0].kind != WASM_I64 || a[0].of.i64 < STREAM_BASE || a[0].of.i64 > STREAM_BASE + 2)
+            return b->native(&v->rt, args, out);
+        if (b->op == IMPORT_FILE) {
+            if (out->size) out->data[0] = WASM_I32_VAL(0);
+            break;
+        }
+        pthread_mutex_lock(&x->lock);
+        stream_io(x, a[0].of.i64 - STREAM_BASE, b->op == IMPORT_WRITE, a, out->data);
+        pthread_mutex_unlock(&x->lock);
+        break;
+    case IMPORT_POLL: guest_poll(x, a); break;
+    case IMPORT_SLEEP:
+        for (int ms = a[0].of.i32; ms > 0 && !interrupted(v); ms -= 10) poll(NULL, 0, ms > 10 ? 10 : ms);
+        break;
+    case IMPORT_IGNORE:
+        // Signal handlers, thread termination and terminal modes belong to the host.
+        if (out->size) out->data[0] = WASM_I32_VAL(0);
+        break;
+    case IMPORT_HOST:
+        pthread_mutex_lock(&x->lock);
+        host_call(x, b, args, out);
+        pthread_mutex_unlock(&x->lock);
+        break;
+    case IMPORT_MISSING:
+    case IMPORT_EXIT:
+        pthread_mutex_lock(&x->lock);
+        if (b->op == IMPORT_MISSING) stop(x, ONYX_RUN_LINK_ERROR, b->sig.name);
+        else {
+            if (!x->stopped) x->result.exit_code = a[0].of.i32;
+            stop(x, ONYX_RUN_EXITED, NULL);
+        }
+        pthread_mutex_unlock(&x->lock);
+        break;
+    case IMPORT_SPAWN:
+    case IMPORT_JOIN:
+        pthread_mutex_lock(&x->lock);
+        if (b->op == IMPORT_SPAWN) out->data[0] = WASM_I32_VAL(spawn(x, a));
+        else {
+            worker *w = x->workers;
+            while (w && w->args[0].of.i32 != a[0].of.i32) w = w->next;
+            out->data[0] = WASM_I32_VAL(join_worker(x, w));
+        }
+        pthread_mutex_unlock(&x->lock);
+        break;
     }
     if (!x->stopped) return NULL;
 failed:;

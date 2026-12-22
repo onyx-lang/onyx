@@ -10,8 +10,5 @@ b32 onyx_run_wasm_code(bh_buffer code, int argc, char **argv);
 
 // Wasm helpers also used by independent VMs.
 wasm_extern_t *wasm_extern_lookup_by_name(wasm_module_t *, wasm_instance_t *, const char *);
-#ifdef USE_DYNCALL
-void (*wasm_func_from_idx(wasm_table_t *, unsigned int, char *))(void);
-#endif
 
 #endif

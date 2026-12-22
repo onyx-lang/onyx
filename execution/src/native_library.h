@@ -5,7 +5,13 @@
 #include <stddef.h>
 #include <stdlib.h>
 
+void init_native_runtime(OnyxRuntime *rt, void (*print_trap)(wasm_trap_t *));
+wasm_functype_t *native_function_type(WasmFuncDefinition *def);
+
 #ifdef ONYX_USE_OVM
+void print_embedded_trap(wasm_trap_t *trap);
+typedef wasm_func_t *(*NativeFactory)(void *, WasmFuncDefinition *);
+void publish_native_func(wasm_instance_t *, WasmFuncDefinition *, NativeFactory, void *);
 extern const OnyxLibrary *onyx_library_get_ovm(void);
 #endif
 

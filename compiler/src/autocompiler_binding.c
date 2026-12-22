@@ -281,6 +281,11 @@ ONYX_DEF(embed_finish, (WASM_I64, WASM_I32), (WASM_I32)) {
     return NULL;
 }
 
+ONYX_DEF(embed_release_result, (WASM_I64), ()) {
+    embed_release_result(P(0, i64));
+    return NULL;
+}
+
 ONYX_DEF(embed_start_packed, (WASM_I64, WASM_I32,WASM_I32, WASM_I32,WASM_I32), (WASM_I32)) {
     results->data[0] = WASM_I32_VAL(embed_start_packed(P(0, i64), ONYX_PTR(P(1, i32)), P(2, i32), ONYX_PTR(P(3, i32)), P(4, i32)));
     return NULL;
@@ -368,6 +373,7 @@ ONYX_LIBRARY {
     ONYX_FUNC(embed_fd)
     ONYX_FUNC(embed_jit)
     ONYX_FUNC(embed_finish)
+    ONYX_FUNC(embed_release_result)
     ONYX_FUNC(embed_start_packed)
     ONYX_FUNC(embed_reply_packed)
     ONYX_FUNC(embed_memory)

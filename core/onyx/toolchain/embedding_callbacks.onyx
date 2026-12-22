@@ -32,7 +32,7 @@ VM.define :: (self: &VM, module, name: str, f: $F) -> Result(void, VMError) {
     if status != .Completed do return .{Err=failure(status, "Cannot register host function")}
     storage := new(F)
     *storage = alloc.copy_closure(f, context.allocator)
-    self.definitions << Definition.{str.copy(module), str.copy(name), F, storage, (*storage).closure, adapter_for(f), false}
+    self.definitions << Definition.{str.copy(module), str.copy(name), F, storage, (*storage).closure, #solidify adapt { F=F }, false}
     return .{Ok=.{}}
 }
 
@@ -81,96 +81,61 @@ VM.define :: (self: &VM, module, name: str, f: $F) -> Result(void, VMError) {
     }
 }
 
-#local adapter_for :: #match {
-    (f: () -> $R) -> #type (&Invocation) -> void { return #solidify adapt_0 { R=R }; },
-    (f: ($A) -> $R) -> #type (&Invocation) -> void { return #solidify adapt_1 { A=A, R=R }; },
-    (f: ($A, $B) -> $R) -> #type (&Invocation) -> void { return #solidify adapt_2 { A=A, B=B, R=R }; },
-    (f: ($A, $B, $C) -> $R) -> #type (&Invocation) -> void { return #solidify adapt_3 { A=A, B=B, C=C, R=R }; },
-    (f: ($A, $B, $C, $D) -> $R) -> #type (&Invocation) -> void { return #solidify adapt_4 { A=A, B=B, C=C, D=D, R=R }; },
-    (f: ($A, $B, $C, $D, $E) -> $R) -> #type (&Invocation) -> void { return #solidify adapt_5 { A=A, B=B, C=C, D=D, E=E, R=R }; },
-    (f: ($A, $B, $C, $D, $E, $F) -> $R) -> #type (&Invocation) -> void { return #solidify adapt_6 { A=A, B=B, C=C, D=D, E=E, F=F, R=R }; }
+#local adapt :: (ctx: &Invocation, $F: type_expr) {
+    call_host(ctx, *cast(&F) ctx.definition.proc_data)
 }
 
-#local adapt_0 :: (ctx: &Invocation, $R: type_expr) {
-    fn := *cast(&() -> R) ctx.definition.proc_data
-    if ctx.failed do return
-    #if R == void {
-        fn()
-        ctx.execution->reply(ctx.event.request_id)
-    } else do respond(ctx, fn())
+#local invoke :: macro (ctx: &Invocation, $R: type_expr, call: Code) {
+    if !ctx.failed {
+        #if R == void {
+            #unquote call
+            ctx.execution->reply(ctx.event.request_id)
+        } else do respond(ctx, #unquote call)
+    }
 }
 
-#local adapt_1 :: (ctx: &Invocation, $A: type_expr, $R: type_expr) {
-    fn := *cast(&(A) -> R) ctx.definition.proc_data
-    a := argument(ctx, A)
-    if ctx.failed do return
-    #if R == void {
-        fn(a)
-        ctx.execution->reply(ctx.event.request_id)
-    } else do respond(ctx, fn(a))
-}
-
-#local adapt_2 :: (ctx: &Invocation, $A: type_expr, $B: type_expr, $R: type_expr) {
-    fn := *cast(&(A, B) -> R) ctx.definition.proc_data
-    a := argument(ctx, A)
-    b := argument(ctx, B)
-    if ctx.failed do return
-    #if R == void {
-        fn(a, b)
-        ctx.execution->reply(ctx.event.request_id)
-    } else do respond(ctx, fn(a, b))
-}
-
-#local adapt_3 :: (ctx: &Invocation, $A: type_expr, $B: type_expr, $C: type_expr, $R: type_expr) {
-    fn := *cast(&(A, B, C) -> R) ctx.definition.proc_data
-    a := argument(ctx, A)
-    b := argument(ctx, B)
-    c := argument(ctx, C)
-    if ctx.failed do return
-    #if R == void {
-        fn(a, b, c)
-        ctx.execution->reply(ctx.event.request_id)
-    } else do respond(ctx, fn(a, b, c))
-}
-
-#local adapt_4 :: (ctx: &Invocation, $A: type_expr, $B: type_expr, $C: type_expr, $D: type_expr, $R: type_expr) {
-    fn := *cast(&(A, B, C, D) -> R) ctx.definition.proc_data
-    a := argument(ctx, A)
-    b := argument(ctx, B)
-    c := argument(ctx, C)
-    d := argument(ctx, D)
-    if ctx.failed do return
-    #if R == void {
-        fn(a, b, c, d)
-        ctx.execution->reply(ctx.event.request_id)
-    } else do respond(ctx, fn(a, b, c, d))
-}
-
-#local adapt_5 :: (ctx: &Invocation, $A: type_expr, $B: type_expr, $C: type_expr, $D: type_expr, $E: type_expr, $R: type_expr) {
-    fn := *cast(&(A, B, C, D, E) -> R) ctx.definition.proc_data
-    a := argument(ctx, A)
-    b := argument(ctx, B)
-    c := argument(ctx, C)
-    d := argument(ctx, D)
-    e := argument(ctx, E)
-    if ctx.failed do return
-    #if R == void {
-        fn(a, b, c, d, e)
-        ctx.execution->reply(ctx.event.request_id)
-    } else do respond(ctx, fn(a, b, c, d, e))
-}
-
-#local adapt_6 :: (ctx: &Invocation, $A: type_expr, $B: type_expr, $C: type_expr, $D: type_expr, $E: type_expr, $F: type_expr, $R: type_expr) {
-    fn := *cast(&(A, B, C, D, E, F) -> R) ctx.definition.proc_data
-    a := argument(ctx, A)
-    b := argument(ctx, B)
-    c := argument(ctx, C)
-    d := argument(ctx, D)
-    e := argument(ctx, E)
-    f := argument(ctx, F)
-    if ctx.failed do return
-    #if R == void {
-        fn(a, b, c, d, e, f)
-        ctx.execution->reply(ctx.event.request_id)
-    } else do respond(ctx, fn(a, b, c, d, e, f))
+// Decode in declaration order and skip the call if any argument failed.
+#local call_host :: #match {
+    (ctx: &Invocation, fn: () -> $R) {
+        invoke(ctx, R, [](fn()))
+    },
+    (ctx: &Invocation, fn: ($A) -> $R) {
+        a := argument(ctx, A)
+        invoke(ctx, R, [](fn(a)))
+    },
+    (ctx: &Invocation, fn: ($A, $B) -> $R) {
+        a := argument(ctx, A)
+        b := argument(ctx, B)
+        invoke(ctx, R, [](fn(a, b)))
+    },
+    (ctx: &Invocation, fn: ($A, $B, $C) -> $R) {
+        a := argument(ctx, A)
+        b := argument(ctx, B)
+        c := argument(ctx, C)
+        invoke(ctx, R, [](fn(a, b, c)))
+    },
+    (ctx: &Invocation, fn: ($A, $B, $C, $D) -> $R) {
+        a := argument(ctx, A)
+        b := argument(ctx, B)
+        c := argument(ctx, C)
+        d := argument(ctx, D)
+        invoke(ctx, R, [](fn(a, b, c, d)))
+    },
+    (ctx: &Invocation, fn: ($A, $B, $C, $D, $E) -> $R) {
+        a := argument(ctx, A)
+        b := argument(ctx, B)
+        c := argument(ctx, C)
+        d := argument(ctx, D)
+        e := argument(ctx, E)
+        invoke(ctx, R, [](fn(a, b, c, d, e)))
+    },
+    (ctx: &Invocation, fn: ($A, $B, $C, $D, $E, $F) -> $R) {
+        a := argument(ctx, A)
+        b := argument(ctx, B)
+        c := argument(ctx, C)
+        d := argument(ctx, D)
+        e := argument(ctx, E)
+        f := argument(ctx, F)
+        invoke(ctx, R, [](fn(a, b, c, d, e, f)))
+    }
 }

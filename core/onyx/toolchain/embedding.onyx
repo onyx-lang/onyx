@@ -19,23 +19,15 @@ Value :: struct {
     bits: u64
 }
 
-Value.of :: (v: $T) -> Value {
-    result: Value;
-    #if T == i32 || T == u32 {
-        result.kind = .I32
-    };
-    #if T == i64 || T == u64 {
-        result.kind = .I64
-    };
-    #if T == f32 {
-        result.kind = .F32
-    };
-    #if T == f64 {
-        result.kind = .F64
-    };
+#local scalar_kind :: ($T: type_expr) -> ValueKind {
     #if T != i32 && T != i64 && T != u32 && T != u64 && T != f32 && T != f64 {
         #error "Expected a Wasm scalar"
     };
+    return scalar(T)
+}
+
+Value.of :: (v: $T) -> Value {
+    result := Value.{kind=scalar_kind(T)}
     tmp := v
     memory.copy(&result.bits, &tmp, sizeof T)
     return result
@@ -43,7 +35,7 @@ Value.of :: (v: $T) -> Value {
 
 Value.get :: (self: Value, $T: type_expr) -> T {
     v: T
-    assert(self.kind == Value.of(v).kind, "Wasm scalar type mismatch")
+    assert(self.kind == scalar_kind(T), "Wasm scalar type mismatch")
     bits := self.bits
     memory.copy(&v, &bits, sizeof T)
     return v
@@ -380,6 +372,7 @@ Execution.take_result :: (self: &Execution) -> ?RunResult {
     if !self->active() do return .None
     r: ResultWire
     if !native.embed_finish(self.vm.handle, &r) do return .None
+    defer native.embed_release_result(self.vm.handle)
     self.vm.busy = false
     return .{Some=collect_result(self.vm.handle, r)}
 }

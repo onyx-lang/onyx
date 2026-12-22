@@ -104,7 +104,7 @@ finish:
         if (!w) break;
         join_worker(x, w);
     }
-    if (v->options.in == ONYX_IO_BYTES) v->input_offset = v->options.input.length - x->input.length;
+    if (v->options.in == ONYX_IO_BYTES) v->input_offset = x->input_offset;
     x->result.elapsed_ns = now_ns() - x->start;
     if (v->rt.wasm_memory) x->result.peak_memory = wasm_memory_data_size(v->rt.wasm_memory);
     if (x->invalid_args && !x->stopped) x->result.status = ONYX_RUN_LINK_ERROR;
@@ -169,8 +169,10 @@ static onyx_run_status_t start_impl(onyx_vm_t *v, const char *name, const onyx_v
     for (uint32_t i = 0; i < n; i++) x->args.data[i] = to_wasm(args[i]);
     x->result.value.kind = ONYX_VOID;
     x->eof = v->options.in != ONYX_IO_INTERACTIVE && v->options.in != ONYX_IO_CALLBACK;
-    if (v->options.in == ONYX_IO_BYTES && v->input_offset < v->options.input.length)
-        append(&x->input, v->options.input.data + v->input_offset, v->options.input.length - v->input_offset);
+    if (v->options.in == ONYX_IO_BYTES) {
+        x->input = v->options.input;
+        x->input_offset = v->input_offset;
+    }
     x->start = now_ns();
     if (v->options.timeout_ms) x->deadline = x->start + (uint64_t)v->options.timeout_ms * 1000000;
     if (v->options.debug && (startup || init)) {
@@ -247,7 +249,7 @@ void onyx_execution_destroy(onyx_execution_t *x) {
     pthread_cond_destroy(&x->changed);
     pthread_mutex_destroy(&x->lock);
     free(x->args.data);
-    free(x->input.data);
+    if (x->vm->options.in != ONYX_IO_BYTES) free(x->input.data);
     free(x->payload.data);
     free(x);
 }

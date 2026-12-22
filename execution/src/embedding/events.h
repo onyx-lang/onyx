@@ -121,7 +121,17 @@ int32_t onyx_execution_poll(onyx_execution_t *x, onyx_exec_event_t *out) { retur
 
 int32_t onyx_execution_send_input(onyx_execution_t *x, const void *data, uint32_t n) {
     pthread_mutex_lock(&x->lock);
-    bool ok = !x->finished && !x->eof && !x->stopped && append(&x->input, data, n);
+    bool ok = !x->finished && !x->eof && !x->stopped;
+    if (ok && n) {
+        // Compact only when refilling and at least half the buffer was consumed.
+        uint32_t left = x->input.length - x->input_offset;
+        if (x->input_offset && x->input_offset >= left) {
+            if (left) memmove(x->input.data, x->input.data + x->input_offset, left);
+            x->input.length = left;
+            x->input_offset = 0;
+        }
+        ok = append(&x->input, data, n);
+    }
     if (ok && n) x->input_requested = false;
     pthread_cond_broadcast(&x->changed);
     pthread_mutex_unlock(&x->lock);

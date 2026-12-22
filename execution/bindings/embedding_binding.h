@@ -164,9 +164,8 @@ static int embed_jit(int64_t handle) {
     return onyx_vm_jit(HANDLE->vm);
 }
 
-static void embed_result(onyx_run_result_t *r, EmbedResult *out) {
-    *out = (EmbedResult){r->status,      r->exit_code, r->stdout_truncated, r->stderr_truncated, r->elapsed_ns,
-                         r->peak_memory, r->value};
+static void embed_release_result(int64_t handle) {
+    onyx_run_result_free(&HANDLE->result);
 }
 
 static int embed_finish(int64_t handle, EmbedResult *out) {
@@ -174,7 +173,9 @@ static int embed_finish(int64_t handle, EmbedResult *out) {
     if (!h->exec) return 0;
     onyx_run_result_free(&h->result);
     if (!onyx_execution_take_result(h->exec, &h->result)) return 0;
-    embed_result(&h->result, out);
+    onyx_run_result_t *r = &h->result;
+    *out = (EmbedResult){r->status, r->exit_code, r->stdout_truncated, r->stderr_truncated,
+                         r->elapsed_ns, r->peak_memory, r->value};
     onyx_execution_destroy(h->exec);
     h->exec = NULL;
     h->event = (onyx_exec_event_t){0};
@@ -198,76 +199,40 @@ static int embed_memory(int64_t handle, int write, uint32_t offset, void *bytes,
                  : onyx_vm_read_memory(HANDLE->vm, offset, bytes, n);
 }
 
+// Field order matches Field in embedding.onyx. All views are borrowed.
 typedef enum {
-    EMBED_STDOUT,
-    EMBED_STDERR,
-    EMBED_MESSAGE,
-    EMBED_TRACE,
-    EMBED_PACKED,
-    EMBED_EVENT_BYTES,
-    EMBED_EVENT_MODULE,
-    EMBED_EVENT_NAME,
-    EMBED_EVENT_ARGS,
-    EMBED_ERROR,
-    EMBED_SIGNATURE_MODULE,
-    EMBED_SIGNATURE_NAME,
-    EMBED_METADATA,
-    EMBED_PARAMS,
-    EMBED_SOCKET,
+    EMBED_STDOUT, EMBED_STDERR, EMBED_MESSAGE, EMBED_TRACE, EMBED_PACKED,
+    EMBED_EVENT_BYTES, EMBED_EVENT_MODULE, EMBED_EVENT_NAME, EMBED_EVENT_ARGS,
+    EMBED_ERROR, EMBED_SIGNATURE_MODULE, EMBED_SIGNATURE_NAME, EMBED_METADATA, EMBED_PARAMS, EMBED_SOCKET
 } EmbedField;
 
-static uint32_t embed_buffer(int64_t handle, int field, void *dst, uint32_t capacity) {
-    EmbedHandle *h = HANDLE;
-    onyx_bytes_t bytes = {0};
-    const char *text = NULL;
+static onyx_bytes_t embed_text(const char *text) {
+    return (onyx_bytes_t){(uint8_t *)text, text ? strlen(text) : 0};
+}
+
+static onyx_bytes_t embed_field(EmbedHandle *h, EmbedField field) {
     switch (field) {
-    case EMBED_STDOUT:
-        bytes = h->result.out;
-        break;
-    case EMBED_STDERR:
-        bytes = h->result.err;
-        break;
-    case EMBED_MESSAGE:
-        text = h->result.message;
-        break;
-    case EMBED_TRACE:
-        text = h->result.trace;
-        break;
-    case EMBED_PACKED:
-        bytes = h->result.packed;
-        break;
-    case EMBED_EVENT_BYTES:
-        bytes = h->event.bytes;
-        break;
-    case EMBED_EVENT_MODULE:
-        text = h->event.module;
-        break;
-    case EMBED_EVENT_NAME:
-        text = h->event.name;
-        break;
-    case EMBED_EVENT_ARGS:
-        bytes = (onyx_bytes_t){(void *)h->event.args, h->event.argc * sizeof(onyx_val_t)};
-        break;
-    case EMBED_ERROR:
-        text = onyx_vm_error(h->vm);
-        break;
-    case EMBED_SOCKET:
-        text = onyx_vm_debug_socket(h->vm);
-        break;
-    case EMBED_SIGNATURE_MODULE:
-        text = h->signature->module;
-        break;
-    case EMBED_SIGNATURE_NAME:
-        text = h->signature->name;
-        break;
-    case EMBED_METADATA:
-        bytes = h->signature->metadata;
-        break;
-    case EMBED_PARAMS:
-        bytes = (onyx_bytes_t){(void *)h->signature->params, h->signature->count * sizeof(onyx_valkind_t)};
-        break;
+    case EMBED_STDOUT: return h->result.out;
+    case EMBED_STDERR: return h->result.err;
+    case EMBED_MESSAGE: return embed_text(h->result.message);
+    case EMBED_TRACE: return embed_text(h->result.trace);
+    case EMBED_PACKED: return h->result.packed;
+    case EMBED_EVENT_BYTES: return h->event.bytes;
+    case EMBED_EVENT_MODULE: return embed_text(h->event.module);
+    case EMBED_EVENT_NAME: return embed_text(h->event.name);
+    case EMBED_EVENT_ARGS: return (onyx_bytes_t){(void *)h->event.args, h->event.argc * sizeof(onyx_val_t)};
+    case EMBED_ERROR: return embed_text(onyx_vm_error(h->vm));
+    case EMBED_SOCKET: return embed_text(onyx_vm_debug_socket(h->vm));
+    case EMBED_SIGNATURE_MODULE: return embed_text(h->signature->module);
+    case EMBED_SIGNATURE_NAME: return embed_text(h->signature->name);
+    case EMBED_METADATA: return h->signature->metadata;
+    case EMBED_PARAMS: return (onyx_bytes_t){(void *)h->signature->params, h->signature->count * sizeof(onyx_valkind_t)};
     }
-    if (text) bytes = (onyx_bytes_t){(void *)text, strlen(text)};
+    return (onyx_bytes_t){0};
+}
+
+static uint32_t embed_buffer(int64_t handle, int field, void *dst, uint32_t capacity) {
+    onyx_bytes_t bytes = embed_field(HANDLE, field);
     if (bytes.length && capacity >= bytes.length) memcpy(dst, bytes.data, bytes.length);
     return bytes.length;
 }

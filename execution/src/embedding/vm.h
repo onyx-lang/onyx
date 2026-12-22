@@ -45,9 +45,9 @@ const char *onyx_vm_debug_socket(onyx_vm_t *v) { return v && v->options.debug ? 
 
 const char *onyx_vm_error(onyx_vm_t *v) { return v ? v->error : "invalid VM"; }
 
-static void free_bindings(binding *b) {
-    while (b) {
-        binding *next = b->next;
+static void free_bindings(binding **list) {
+    while (bh_arr_length(list)) {
+        binding *b = bh_arr_pop(list);
         free((void *)b->sig.module);
         free((void *)b->sig.name);
         free((void *)b->sig.params);
@@ -58,8 +58,8 @@ static void free_bindings(binding *b) {
             wasm_functype_delete(b->owned_type);
         }
         free(b);
-        b = next;
     }
+    bh_arr_free(list);
 }
 
 static void unload(onyx_vm_t *v) {
@@ -108,9 +108,11 @@ void onyx_vm_destroy(onyx_vm_t *v) {
     free(v);
 }
 
-static binding *lookup(binding *b, const char *module, const char *name) {
-    for (; b; b = b->next)
+static binding *lookup(binding **list, const char *module, const char *name) {
+    for (int i = bh_arr_length(list); i > 0; i--) {
+        binding *b = list[i - 1];
         if (!strcmp(b->sig.name, name) && (!module || !strcmp(b->sig.module, module))) return b;
+    }
     return NULL;
 }
 
@@ -126,8 +128,7 @@ onyx_run_status_t onyx_vm_define_function(onyx_vm_t *v, const onyx_signature_t *
                                 s->count,          s->result,       {0}};
     b->host = fn;
     b->data = data;
-    b->next = v->definitions;
-    v->definitions = b;
+    bh_arr_push(v->definitions, b);
     return ONYX_RUN_OK;
 }
 
@@ -136,14 +137,15 @@ onyx_run_status_t onyx_vm_define_function(onyx_vm_t *v, const onyx_signature_t *
 onyx_run_status_t onyx_vm_define_event(onyx_vm_t *v, const char *module, const char *name) {
     onyx_signature_t sig = {.module = module, .name = name, .result = ONYX_VOID};
     onyx_run_status_t status = onyx_vm_define_function(v, &sig, NULL, NULL);
-    if (!status) v->definitions->event_only = true;
+    if (!status) bh_arr_last(v->definitions)->event_only = true;
     return status;
 }
 
 const onyx_signature_t *onyx_vm_signature(onyx_vm_t *v, int32_t imports, uint32_t index) {
-    binding *b = imports ? v->imports : v->exports;
-    while (b && index--) b = b->next;
-    return b ? &b->sig : NULL;
+    binding **list = imports ? v->imports : v->exports;
+    uint32_t count = bh_arr_length(list);
+    // Preserve the original reverse declaration order.
+    return index < count ? &list[count - 1 - index]->sig : NULL;
 }
 
 static void *address(onyx_vm_t *v, uint32_t offset, uint32_t size) {
@@ -215,7 +217,7 @@ static bool attach_metadata(onyx_vm_t *v, reader r) {
 static bool load_libraries(onyx_vm_t *, reader);
 static binding *signature(onyx_vm_t *, const wasm_name_t *, const wasm_name_t *, const wasm_functype_t *);
 static bool resolve(binding *);
-static void publish_libraries(onyx_vm_t *);
+static wasm_func_t *publish_binding(void *, WasmFuncDefinition *);
 
 static onyx_run_status_t load_module(onyx_vm_t *v, const void *bytes, uint32_t n) {
     if (!bytes || n < 8 || memcmp(bytes, "\0asm\1\0\0\0", 8)) return ONYX_RUN_INVALID_MODULE;
@@ -248,17 +250,7 @@ static onyx_run_status_t load_module(onyx_vm_t *v, const void *bytes, uint32_t n
     wasm_byte_vec_t binary = {n, (void *)bytes};
     r->wasm_module = wasm_module_new(r->wasm_store, &binary);
     if (!r->wasm_module) return ONYX_RUN_INVALID_MODULE;
-    r->wasm_extern_lookup_by_name = wasm_extern_lookup_by_name;
-    r->wasm_instance_new = wasm_instance_new;
-    r->wasm_instance_delete = wasm_instance_delete;
-    r->wasm_store_new = wasm_store_new;
-    r->wasm_store_delete = wasm_store_delete;
-    r->wasm_memory_data = wasm_memory_data;
-    r->wasm_func_call = wasm_func_call;
-#ifdef USE_DYNCALL
-    r->wasm_func_from_idx = wasm_func_from_idx;
-#endif
-    r->wasm_extern_as_func = wasm_extern_as_func;
+    init_native_runtime(r, print_embedded_trap);
     r->argc = v->options.argc;
     r->argv = (char **)v->options.argv;
 
@@ -302,7 +294,9 @@ static onyx_run_status_t load_module(onyx_vm_t *v, const void *bytes, uint32_t n
     }
     wasm_exporttype_vec_delete(&types);
     wasm_extern_vec_delete(&exports);
-    publish_libraries(v);
+    for (library *l = v->libraries; l; l = l->next)
+        for (WasmFuncDefinition **p = l->functions; *p; p++)
+            publish_native_func(r->wasm_instance, *p, publish_binding, v);
     v->initialized = !lookup(v->exports, NULL, "_initialize") && !lookup(v->exports, NULL, "_start");
     if (meta.p && !attach_metadata(v, meta)) return ONYX_RUN_INVALID_MODULE;
     return ONYX_RUN_OK;

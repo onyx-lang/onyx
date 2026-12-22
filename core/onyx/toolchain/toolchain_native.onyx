@@ -143,6 +143,7 @@ onyx_context_t :: #distinct u64
     embed_fd :: (handle: i64) -> i32 ---
     embed_jit :: (handle: i64) -> bool ---
     embed_finish :: (handle: i64, result: rawptr) -> bool ---
+    embed_release_result :: (handle: i64) -> void ---
     embed_start_packed :: (handle: i64, name: str, bytes: str) -> i32 ---
     embed_reply_packed :: (handle: i64, id: u32, bytes: str) -> bool ---
     embed_memory :: (handle: i64, write: bool, offset: u32, bytes: str) -> bool ---
