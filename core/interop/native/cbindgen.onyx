@@ -193,17 +193,9 @@ compile_c_file :: (
             args << aprintf("-l{}", it);
         }
 
-        proc := os.Process.spawn(Compiler, args);
-        defer os.Process.destroy(&proc);
-
-        proc_reader := io.Reader.make(&proc);
-        output := io.Reader.read_all(&proc_reader);
-        defer memory.free_slice(&output);
-
-        exit := os.Process.wait(&proc);
+        exit := os.command()->path(Compiler)->args(args)->run();
         if exit != .Success {
             eprintf("Failed to compile {}\n", path);
-            eprintf("{}\n", output);
         }
 
         return exit == .Success;
