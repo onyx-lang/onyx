@@ -1,5 +1,9 @@
 #define _GNU_SOURCE
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 #include "emit.h"
 
 #include <math.h>
@@ -400,7 +404,7 @@ void ovm_jit_compile_program(ovm_engine_t *engine, ovm_program_t *program) {
     if (engine->debug) return;
     if (program->jit_exec) return;
 
-#if !defined(__aarch64__) && !defined(__arm64__) && !defined(__x86_64__)
+#if !defined(__aarch64__) && !defined(__arm64__) && !defined(__x86_64__) && !defined(_M_X64)
     return;
 #endif
 
@@ -452,6 +456,7 @@ void ovm_jit_compile_program(ovm_engine_t *engine, ovm_program_t *program) {
 #endif
 
 #if defined(_WIN32)
+    FlushInstructionCache(GetCurrentProcess(), mem, buf.len);
     DWORD old_protect = 0;
     if (!VirtualProtect(mem, (size_t) map_size, PAGE_EXECUTE_READ, &old_protect)) {
         VirtualFree(mem, 0, MEM_RELEASE);
@@ -486,7 +491,7 @@ void ovm_jit_compile_added(ovm_engine_t *engine, ovm_program_t *program, i32 beg
     if (engine->debug) return;
     if (begin >= end) return;
 
-#if !defined(__aarch64__) && !defined(__arm64__) && !defined(__x86_64__)
+#if !defined(__aarch64__) && !defined(__arm64__) && !defined(__x86_64__) && !defined(_M_X64)
     return;
 #endif
 
@@ -544,6 +549,7 @@ void ovm_jit_compile_added(ovm_engine_t *engine, ovm_program_t *program, i32 beg
 #endif
 
 #if defined(_WIN32)
+    FlushInstructionCache(GetCurrentProcess(), mem, buf.len);
     DWORD old_protect = 0;
     if (!VirtualProtect(mem, (size_t) map_size, PAGE_EXECUTE_READ, &old_protect)) {
         VirtualFree(mem, 0, MEM_RELEASE);

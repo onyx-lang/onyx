@@ -2,6 +2,11 @@
 #include <stdio.h>
 
 #ifdef ONYX_RUNTIME_LIBRARY
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 #include "wasm_runtime.h"
 #include "native_library.h"
 #ifdef _BH_DARWIN
@@ -117,11 +122,23 @@ typedef struct LinkLibraryContext {
 } LinkLibraryContext;
 
 
+#ifdef _BH_WINDOWS
+// Search beside the library for dependencies such as onyx.dll.
+HMODULE onyx_load_dll(const char *path) {
+    char full[4096];
+    DWORD len = path ? GetFullPathNameA(path, sizeof(full), full, NULL) : 0;
+    if (!len || len >= sizeof(full)) return NULL;
+    return LoadLibraryExA(full, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+}
+#endif
+
 // The CLI and native executables also contain statically linked libraries.
 // Resolve both entry points against the same handle, opening a DSO only once.
 static void *open_library(char *path, const char *symbol, const char *fallback) {
 #ifdef _BH_WINDOWS
-    return LoadLibraryA(path);
+    HMODULE self = GetModuleHandleA(NULL);
+    if (GetProcAddress(self, symbol) || (fallback && GetProcAddress(self, fallback))) return self;
+    return onyx_load_dll(path);
 #else
     void *self = dlopen(NULL, RTLD_LAZY);
     if (self) {
@@ -249,7 +266,14 @@ b32 onyx_library_directory(char *dir, size_t capacity) {
         return n > 0 && (size_t)n < capacity;
     }
 
-#if defined(_BH_DARWIN) || defined(_BH_LINUX)
+#ifdef _BH_WINDOWS
+    DWORD len = GetModuleFileNameA(NULL, dir, (DWORD)capacity);
+    if (!len || len >= capacity) return 0;
+    char *slash = strrchr(dir, '\\');
+    if (!slash || slash - dir + 5 > capacity) return 0;
+    strcpy(slash + 1, "lib");
+    return 1;
+#elif defined(_BH_DARWIN) || defined(_BH_LINUX)
     #ifdef _BH_DARWIN
         char path[4096];
         uint32_t size = sizeof(path);
@@ -790,17 +814,21 @@ void onyx_run_initialize(b32 debug_enabled, const char *debug_socket, b32 jit_en
         wasm_config_enable_jit(wasm_config, 1);
     }
 
-    #if defined(_BH_LINUX) || defined(_BH_DARWIN)
-        if (debug_enabled) {
-            static char default_socket[4096];
-            if (!debug_socket) {
-                const char *root = getenv("ONYX_PATH");
-                snprintf(default_socket, sizeof(default_socket), "%s/debug.%d", root && *root ? root : "/tmp", getpid());
-                debug_socket = default_socket;
-            }
-            wasm_config_set_listen_path(wasm_config, debug_socket);
+    if (debug_enabled) {
+        static char default_socket[4096];
+        if (!debug_socket) {
+#ifdef _BH_WINDOWS
+            char temp[MAX_PATH];
+            DWORD len = GetTempPathA(sizeof(temp), temp);
+            snprintf(default_socket, sizeof(default_socket), "%sdebug.%lu", len && len < sizeof(temp) ? temp : "", GetCurrentProcessId());
+#else
+            const char *root = getenv("ONYX_PATH");
+            snprintf(default_socket, sizeof(default_socket), "%s/debug.%d", root && *root ? root : "/tmp", getpid());
+#endif
+            debug_socket = default_socket;
         }
-    #endif
+        wasm_config_set_listen_path(wasm_config, debug_socket);
+    }
 #endif
 
 #ifndef ONYX_USE_OVM

@@ -6,7 +6,9 @@ static bool load_library(onyx_vm_t *v, char *name, char **paths) {
         l->functions = library_functions(onyx_library_get_ovm());
         return l->functions != NULL;
     }
-#ifdef __APPLE__
+#ifdef _WIN32
+    const char *suffix = ".dll";
+#elif defined(__APPLE__)
     const char *suffix = ".dylib";
 #else
     const char *suffix = ".so";
@@ -21,15 +23,27 @@ static bool load_library(onyx_vm_t *v, char *name, char **paths) {
     const char *const *groups[] = {v->options.paths, (const char *const *)paths, defaults};
     for (int i = 0; i < 3 && !l->handle; i++) {
         for (const char *const *dir = groups[i]; *dir && !l->handle; dir++) {
-            if (*name == '/') snprintf(path, sizeof(path), "%s%s", name, suffix);
+            if (*name == '/' || *name == '\\' || (name[0] && name[1] == ':')) snprintf(path, sizeof(path), "%s%s", name, suffix);
             else snprintf(path, sizeof(path), "%s/%s%s", *dir, name, suffix);
+#ifdef _WIN32
+            l->handle = onyx_load_dll(path);
+#else
             l->handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+#endif
         }
     }
     char *base = strrchr(name, '/');
+#ifdef _WIN32
+    char *backslash = strrchr(name, '\\');
+    if (backslash && (!base || backslash > base)) base = backslash;
+#endif
     base = base ? base + 1 : name;
     snprintf(path, sizeof(path), "onyx_library_get_%s", base);
+#ifdef _WIN32
+    OnyxLibraryGetter get = l->handle ? (OnyxLibraryGetter)GetProcAddress(l->handle, path) : NULL;
+#else
     OnyxLibraryGetter get = l->handle ? dlsym(l->handle, path) : NULL;
+#endif
     if (!get) {
         snprintf(v->error, sizeof(v->error), "missing library or VM-compatible entry point for %s", name);
         return false;
@@ -157,9 +171,9 @@ static void host_call(onyx_execution_t *x, binding *b, const wasm_val_vec_t *arg
     while (*link != &p) link = &(*link)->next;
     *link = p.next;
     if (p.packed && !x->stopped) {
-        pthread_mutex_unlock(&x->lock);
+        mutex_unlock(&x->lock);
         bool ok = unpack_reply(b, args, out, p.bytes);
-        pthread_mutex_lock(&x->lock);
+        mutex_lock(&x->lock);
         if (!ok) stop(x, ONYX_RUN_HOST_ERROR, "invalid packed reply");
     } else if (out->size) out->data[0] = to_wasm(p.result);
     free(p.bytes.data);
@@ -200,7 +214,7 @@ static wasm_trap_t *dispatch(void *env, const wasm_val_vec_t *args, wasm_val_vec
     case IMPORT_FILE:
     case IMPORT_READ:
     case IMPORT_WRITE:
-        if (b->op == IMPORT_READ && args->size && a[0].of.i64 == STDIN_FILENO) {
+        if (b->op == IMPORT_READ && args->size && a[0].of.i64 == VM_STDIN) {
             read_stdin(v, a, out->data);
             break;
         }
@@ -210,43 +224,43 @@ static wasm_trap_t *dispatch(void *env, const wasm_val_vec_t *args, wasm_val_vec
             if (out->size) out->data[0] = WASM_I32_VAL(0);
             break;
         }
-        pthread_mutex_lock(&x->lock);
+        mutex_lock(&x->lock);
         stream_io(x, a[0].of.i64 - STREAM_BASE, b->op == IMPORT_WRITE, a, out->data);
-        pthread_mutex_unlock(&x->lock);
+        mutex_unlock(&x->lock);
         break;
     case IMPORT_POLL: guest_poll(x, a); break;
     case IMPORT_SLEEP:
-        for (int ms = a[0].of.i32; ms > 0 && !interrupted(v); ms -= 10) poll(NULL, 0, ms > 10 ? 10 : ms);
+        for (int ms = a[0].of.i32; ms > 0 && !interrupted(v); ms -= 10) sleep_ms(ms > 10 ? 10 : ms);
         break;
     case IMPORT_IGNORE:
         // Signal handlers, thread termination and terminal modes belong to the host.
         if (out->size) out->data[0] = WASM_I32_VAL(0);
         break;
     case IMPORT_HOST:
-        pthread_mutex_lock(&x->lock);
+        mutex_lock(&x->lock);
         host_call(x, b, args, out);
-        pthread_mutex_unlock(&x->lock);
+        mutex_unlock(&x->lock);
         break;
     case IMPORT_MISSING:
     case IMPORT_EXIT:
-        pthread_mutex_lock(&x->lock);
+        mutex_lock(&x->lock);
         if (b->op == IMPORT_MISSING) stop(x, ONYX_RUN_LINK_ERROR, b->sig.name);
         else {
             if (!x->stopped) x->result.exit_code = a[0].of.i32;
             stop(x, ONYX_RUN_EXITED, NULL);
         }
-        pthread_mutex_unlock(&x->lock);
+        mutex_unlock(&x->lock);
         break;
     case IMPORT_SPAWN:
     case IMPORT_JOIN:
-        pthread_mutex_lock(&x->lock);
+        mutex_lock(&x->lock);
         if (b->op == IMPORT_SPAWN) out->data[0] = WASM_I32_VAL(spawn(x, a));
         else {
             worker *w = x->workers;
             while (w && w->args[0].of.i32 != a[0].of.i32) w = w->next;
             out->data[0] = WASM_I32_VAL(join_worker(x, w));
         }
-        pthread_mutex_unlock(&x->lock);
+        mutex_unlock(&x->lock);
         break;
     }
     if (!x->stopped) return NULL;

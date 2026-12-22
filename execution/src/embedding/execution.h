@@ -1,6 +1,6 @@
 static void record_trap(onyx_execution_t *x, wasm_trap_t *trap) {
     if (!trap) return;
-    pthread_mutex_lock(&x->lock);
+    mutex_lock(&x->lock);
     if (!x->stopped) {
         wasm_message_t msg;
         wasm_trap_message(trap, &msg);
@@ -16,10 +16,10 @@ static void record_trap(onyx_execution_t *x, wasm_trap_t *trap) {
         x->result.trace = trace;
     }
     wasm_trap_delete(trap);
-    pthread_mutex_unlock(&x->lock);
+    mutex_unlock(&x->lock);
 }
 
-static void *run_worker(void *arg) {
+static VM_THREAD run_worker(void *arg) {
     worker *w = arg;
     onyx_execution_t *x = w->exec;
     guest_instance = w->instance;
@@ -31,16 +31,7 @@ static void *run_worker(void *arg) {
         wasm_val_vec_t args = {i ? 1 : 6, w->args}, result = {0};
         record_trap(x, wasm_func_call(wasm_extern_as_func(ext), &args, &result));
     }
-    return NULL;
-}
-
-static int launch(pthread_t *t, void *(*fn)(void *), void *arg) {
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 8 * 1024 * 1024);
-    int rc = pthread_create(t, &attr, fn, arg);
-    pthread_attr_destroy(&attr);
-    return rc;
+    return 0;
 }
 
 static int spawn(onyx_execution_t *x, wasm_val_t *args) {
@@ -60,18 +51,20 @@ static int spawn(onyx_execution_t *x, wasm_val_t *args) {
 }
 
 static int join_worker(onyx_execution_t *x, worker *w) {
-    if (!w || pthread_equal(w->thread, pthread_self())) return 0;
+    if (!w) return 0;
+    if (!w->instance) return 1;
+    if (thread_is_self(w->thread)) return 0;
     if (w->joined) {
         while (w->instance && !x->stopped) wait_changed(x);
         return w->instance == NULL;
     }
     w->joined = true;
-    pthread_mutex_unlock(&x->lock);
-    pthread_join(w->thread, NULL);
-    pthread_mutex_lock(&x->lock);
+    mutex_unlock(&x->lock);
+    thread_join(w->thread);
+    mutex_lock(&x->lock);
     wasm_instance_delete(w->instance);
     w->instance = NULL;
-    pthread_cond_broadcast(&x->changed);
+    cond_broadcast(&x->changed);
     return 1;
 }
 
@@ -97,7 +90,7 @@ static void execute(onyx_execution_t *x) {
         record_trap(x, wasm_func_call(flush->func, &empty, &empty));
     }
 finish:
-    pthread_mutex_lock(&x->lock);
+    mutex_lock(&x->lock);
     for (;;) {
         worker *w = x->workers;
         while (w && w->joined) w = w->next;
@@ -114,23 +107,23 @@ finish:
     enqueue(x, e);
     guest_instance = NULL;
     // The host may free x as soon as it observes finished under the lock.
-    pthread_mutex_unlock(&x->lock);
+    mutex_unlock(&x->lock);
 }
 
-static void *run_jobs(void *arg) {
+static VM_THREAD run_jobs(void *arg) {
     onyx_vm_t *v = arg;
-    pthread_mutex_lock(&v->runner_lock);
+    mutex_lock(&v->runner_lock);
     for (;;) {
-        while (!v->job && !v->shutdown) pthread_cond_wait(&v->work, &v->runner_lock);
+        while (!v->job && !v->shutdown) cond_wait(&v->work, &v->runner_lock);
         if (v->shutdown) break;
         onyx_execution_t *x = v->job;
         v->job = NULL;
-        pthread_mutex_unlock(&v->runner_lock);
+        mutex_unlock(&v->runner_lock);
         execute(x);
-        pthread_mutex_lock(&v->runner_lock);
+        mutex_lock(&v->runner_lock);
     }
-    pthread_mutex_unlock(&v->runner_lock);
-    return NULL;
+    mutex_unlock(&v->runner_lock);
+    return 0;
 }
 
 static onyx_run_status_t start_impl(onyx_vm_t *v, const char *name, const onyx_val_t *args, uint32_t n,
@@ -154,8 +147,8 @@ static onyx_run_status_t start_impl(onyx_vm_t *v, const char *name, const onyx_v
     if (!x) return ONYX_RUN_HOST_ERROR;
     x->notify[0] = x->notify[1] = -1;
     x->initializer = init;
-    pthread_mutex_init(&x->lock, NULL);
-    pthread_cond_init(&x->changed, NULL);
+    mutex_init(&x->lock);
+    cond_init(&x->changed);
     x->vm = v;
     x->entry = b;
     x->packed = packed != NULL;
@@ -188,10 +181,10 @@ static onyx_run_status_t start_impl(onyx_vm_t *v, const char *name, const onyx_v
         return ONYX_RUN_HOST_ERROR;
     }
     v->launched = true;
-    pthread_mutex_lock(&v->runner_lock);
+    mutex_lock(&v->runner_lock);
     v->job = x;
-    pthread_cond_signal(&v->work);
-    pthread_mutex_unlock(&v->runner_lock);
+    cond_signal(&v->work);
+    mutex_unlock(&v->runner_lock);
     *out = x;
     return ONYX_RUN_OK;
 }
@@ -207,9 +200,9 @@ onyx_run_status_t onyx_vm_start_packed(onyx_vm_t *v, const char *name, onyx_byte
 
 int32_t onyx_execution_take_result(onyx_execution_t *x, onyx_run_result_t *r) {
     if (!r || x->taken) return 0;
-    pthread_mutex_lock(&x->lock);
+    mutex_lock(&x->lock);
     bool done = x->finished;
-    pthread_mutex_unlock(&x->lock);
+    mutex_unlock(&x->lock);
     if (!done) return 0;
     x->taken = true;
     *r = x->result;
@@ -224,9 +217,9 @@ void onyx_execution_destroy(onyx_execution_t *x) {
     if (!x) return;
     if (!x->taken) {
         onyx_execution_cancel(x);
-        pthread_mutex_lock(&x->lock);
-        while (!x->finished) pthread_cond_wait(&x->changed, &x->lock);
-        pthread_mutex_unlock(&x->lock);
+        mutex_lock(&x->lock);
+        while (!x->finished) cond_wait(&x->changed, &x->lock);
+        mutex_unlock(&x->lock);
         x->vm->terminal = true;
     }
     x->vm->active = NULL;
@@ -242,12 +235,16 @@ void onyx_execution_destroy(onyx_execution_t *x) {
         x->workers = w->next;
         free(w);
     }
+#ifdef _WIN32
+    if (x->notify[0] != -1) CloseHandle(LongToHandle(x->notify[0]));
+#else
     if (x->notify[0] >= 0) {
         close(x->notify[0]);
         close(x->notify[1]);
     }
-    pthread_cond_destroy(&x->changed);
-    pthread_mutex_destroy(&x->lock);
+#endif
+    cond_destroy(&x->changed);
+    mutex_destroy(&x->lock);
     free(x->args.data);
     if (x->vm->options.in != ONYX_IO_BYTES) free(x->input.data);
     free(x->payload.data);

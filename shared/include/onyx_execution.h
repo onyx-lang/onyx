@@ -123,6 +123,8 @@ API onyx_run_status_t onyx_vm_call_packed(onyx_vm_t *, const char *, onyx_bytes_
 API onyx_run_status_t onyx_vm_start(onyx_vm_t *, const char *, const onyx_val_t *, uint32_t, onyx_execution_t **);
 API onyx_run_status_t onyx_vm_start_packed(onyx_vm_t *, const char *, onyx_bytes_t, onyx_execution_t **);
 API int32_t onyx_execution_reply_packed(onyx_execution_t *, uint32_t, onyx_bytes_t);
+// Borrowed readiness signal, or -1 on failure. Poll for readability on POSIX.
+// On Windows, pass LongToHandle(result) to WaitForSingleObject.
 API int32_t onyx_execution_fd(onyx_execution_t *);
 // Event payloads are borrowed until the next wait/poll or destroy.
 API int32_t onyx_execution_wait(onyx_execution_t *, int32_t timeout_ms, onyx_exec_event_t *);

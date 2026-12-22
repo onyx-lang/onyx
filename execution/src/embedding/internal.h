@@ -1,15 +1,7 @@
 #define ONYX_NO_SHORT_NAMES
 #include "../native_library.h"
 #include <stdio.h>
-#include <unistd.h>
-#include <time.h>
-#include <fcntl.h>
-#include <dlfcn.h>
-#include <pthread.h>
-#include <poll.h>
-#include <errno.h>
-#include <stdatomic.h>
-
+#include "platform.h"
 #include "../wasm_runtime.h"
 #include "ovm_wasm_extensions.h"
 
@@ -52,9 +44,9 @@ struct onyx_vm_t {
     bool initialized, terminal;
     // One runner per VM. The controlling thread owns active, and job is
     // handed to the runner under runner_lock. Completion uses the event lock.
-    pthread_t runner;
-    pthread_mutex_t runner_lock;
-    pthread_cond_t work;
+    vm_thread runner;
+    vm_mutex runner_lock;
+    vm_cond work;
     onyx_execution_t *job;
     bool launched, shutdown;
     binding *last_export;
@@ -75,7 +67,7 @@ typedef struct pending {
 } pending;
 
 typedef struct worker {
-    pthread_t thread;
+    vm_thread thread;
     wasm_instance_t *instance;
     wasm_val_t args[6];
     onyx_execution_t *exec;
@@ -88,11 +80,11 @@ struct onyx_execution_t {
     binding *entry;
     wasm_val_vec_t args;
     binding *initializer;
-    pthread_mutex_t lock;
-    pthread_cond_t changed;
+    vm_mutex lock;
+    vm_cond changed;
     int notify[2];
     uint64_t start, deadline;
-    atomic_bool stopped;
+    vm_flag stopped;
     bool finished, taken, eof, input_requested, packed, invalid_args;
     onyx_bytes_t payload;
     event *first, *last, *current;
@@ -104,8 +96,8 @@ struct onyx_execution_t {
     onyx_run_result_t result;
 };
 
-static _Thread_local uint32_t guest_tid;
-static _Thread_local wasm_instance_t *guest_instance;
+static BH_THREAD_LOCAL uint32_t guest_tid;
+static BH_THREAD_LOCAL wasm_instance_t *guest_instance;
 
 typedef struct {
     const uint8_t *p, *end;

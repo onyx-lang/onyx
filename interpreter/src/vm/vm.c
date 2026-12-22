@@ -636,6 +636,11 @@ ovm_value_t ovm_func_call(ovm_engine_t *engine, ovm_state_t *state, ovm_program_
     state->call_depth++;
     ovm_value_t result;
     if (setjmp(target) == 0) {
+#if defined(_MSC_VER) && defined(_M_X64)
+        // Generated frames have no Windows unwind tables. Restore the saved
+        // C context directly when a trap or cancellation crosses JIT code.
+        ((_JUMP_BUFFER *)target)->Frame = 0;
+#endif
         result = call_impl(engine, state, program, func_idx, param_count, params);
     } else {
         result = (ovm_value_t) { .type = OVM_TYPE_ERR };
@@ -683,6 +688,8 @@ static void ovm_wait_for_debugger(ovm_state_t *state) {
 #if defined(_BH_DARWIN)
     while (dispatch_semaphore_wait(*sem, dispatch_time(DISPATCH_TIME_NOW, 10000000)))
         ovm_check_interrupt(state);
+#elif defined(_BH_WINDOWS)
+    while (WaitForSingleObject(*sem, 10) == WAIT_TIMEOUT) ovm_check_interrupt(state);
 #elif defined(_BH_LINUX)
     while (sem_trywait(sem)) {
         ovm_check_interrupt(state);
@@ -696,9 +703,7 @@ static void __ovm_trigger_exception(ovm_state_t *state) {
         state->debug->state = debug_state_pausing;
         state->debug->pause_reason = debug_pause_exception;
 
-#if !defined(_BH_WINDOWS)
-        assert(write(state->debug->state_change_write_fd, "1", 1));
-#endif
+        debug_host_notify(state->engine->debug);
         ovm_wait_for_debugger(state);
     }
 }
@@ -760,9 +765,7 @@ static void __ovm_debug_hook(ovm_engine_t *engine, ovm_state_t *state) {
     goto shouldnt_wait;
 
     should_wait:
-#if !defined(_BH_WINDOWS)
-    assert(write(state->debug->state_change_write_fd, "1", 1));
-#endif
+    debug_host_notify(state->engine->debug);
     ovm_wait_for_debugger(state);
     state->debug->state = debug_state_running;
 

@@ -361,7 +361,6 @@ typedef struct debug_thread_state_t {
 
     u32 last_breakpoint_hit;
 
-    u32 state_change_write_fd;
 } debug_thread_state_t;
 
 //
@@ -386,28 +385,24 @@ typedef struct debug_state_t {
     bh_arr(debug_breakpoint_t) breakpoints;
 
 #if defined(_BH_WINDOWS)
-    HANDLE debug_thread;
+    HANDLE debug_thread, state_changed;
+    CRITICAL_SECTION threads_lock;
+    volatile LONG debug_thread_running;
+    uintptr_t listen_socket_fd, client_fd;
 #else
     pthread_t debug_thread;
     pthread_mutex_t threads_lock;
-#endif
-#if defined(_BH_WINDOWS)
-    bool debug_thread_running;
-#else
     _Atomic bool debug_thread_running;
+    int listen_socket_fd, client_fd;
+    int state_change_pipes[2];
 #endif
     bool launched;
-
-    u32 listen_socket_fd;
-    u32 client_fd;
-
     bh_buffer send_buffer;
-
-    u32 state_change_pipes[2];
 } debug_state_t;
 
 void debug_host_init(debug_state_t *debug, struct ovm_engine_t *ovm_engine);
 void debug_host_destroy(debug_state_t *);
+void debug_host_notify(debug_state_t *);
 void debug_host_start(debug_state_t *debug);
 void debug_host_stop(debug_state_t *debug);
 void debug_host_unregister_thread(debug_state_t *, debug_thread_state_t *);

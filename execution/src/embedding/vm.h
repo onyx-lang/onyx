@@ -30,11 +30,17 @@ onyx_vm_t *onyx_vm_create(const onyx_run_options_t *options) {
     o.paths = (const char *const *)copy_strings(o.paths, o.path_count);
     o.input.data = duplicate(o.input.data, o.input.length);
     char path[104];
+#ifdef _WIN32
+    char temp[MAX_PATH];
+    DWORD len = GetTempPathA(sizeof(temp), temp);
+    snprintf(path, sizeof(path), "%sonyx-%lu-%p.sock", len && len < sizeof(temp) ? temp : "", GetCurrentProcessId(), (void *)v);
+#else
     snprintf(path, sizeof(path), "/tmp/onyx-%d-%p.sock", getpid(), (void *)v);
+#endif
     o.debug_socket = strdup(o.debug_socket ? o.debug_socket : path);
     v->options = o;
-    pthread_mutex_init(&v->runner_lock, NULL);
-    pthread_cond_init(&v->work, NULL);
+    mutex_init(&v->runner_lock);
+    cond_init(&v->work);
     return v;
 }
 
@@ -79,7 +85,7 @@ static void unload(onyx_vm_t *v) {
     while (v->libraries) {
         library *l = v->libraries;
         v->libraries = l->next;
-        if (l->handle) dlclose(l->handle);
+        if (l->handle) close_library(l->handle);
         free(l);
     }
     v->last_export = NULL;
@@ -91,14 +97,14 @@ void onyx_vm_destroy(onyx_vm_t *v) {
     if (!v) return;
     onyx_execution_destroy(v->active);
     if (v->launched) {
-        pthread_mutex_lock(&v->runner_lock);
+        mutex_lock(&v->runner_lock);
         v->shutdown = true;
-        pthread_cond_signal(&v->work);
-        pthread_mutex_unlock(&v->runner_lock);
-        pthread_join(v->runner, NULL);
+        cond_signal(&v->work);
+        mutex_unlock(&v->runner_lock);
+        thread_join(v->runner);
     }
-    pthread_cond_destroy(&v->work);
-    pthread_mutex_destroy(&v->runner_lock);
+    cond_destroy(&v->work);
+    mutex_destroy(&v->runner_lock);
     unload(v);
     free_bindings(v->definitions);
     free_strings(v->options.argv);

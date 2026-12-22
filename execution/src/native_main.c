@@ -1,3 +1,7 @@
+#ifdef _WIN32
+#define STB_DS_IMPLEMENTATION
+#include "stb_ds.h"
+#endif
 #include "wasm_runtime.h"
 #include "ovm_jit.h"
 
@@ -12,7 +16,9 @@ struct OnyxLibrary;
 extern const struct OnyxLibrary *onyx_library_get_onyx_runtime(void);
 
 // Keep the static runtime available to the process runner's symbol lookup.
+#ifndef _MSC_VER
 __attribute__((used))
+#endif
 static const struct OnyxLibrary *(*const onyx_static_runtime)(void) = onyx_library_get_onyx_runtime;
 
 int main(int argc, char *argv[]) {

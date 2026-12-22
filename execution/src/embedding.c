@@ -17,15 +17,9 @@ void onyx_run_result_free(onyx_run_result_t *r) {
     memset(r, 0, sizeof(*r));
 }
 
-#if defined(ONYX_USE_OVM) && !defined(_WIN32)
+#if defined(ONYX_USE_OVM)
 // The implementation shares private helpers within this translation unit.
 #include "embedding/internal.h"
-
-static uint64_t now_ns(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
-}
 
 static void *duplicate(const void *src, size_t n) {
     if (!n || !src) return NULL;

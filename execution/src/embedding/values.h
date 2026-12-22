@@ -150,9 +150,9 @@ static void invoke_packed(onyx_execution_t *x) {
     if (x->stopped) goto done;
     uint8_t *result = hidden ? address(v, base, result_size) : (uint8_t *)&value.of;
     if (!result || !convert(&m, &ret, FROM_GUEST, result, hidden ? result_size : sizeof(value.of), 0)) {
-        pthread_mutex_lock(&x->lock);
+        mutex_lock(&x->lock);
         stop(x, ONYX_RUN_HOST_ERROR, "invalid guest result");
-        pthread_mutex_unlock(&x->lock);
+        mutex_unlock(&x->lock);
     } else {
         x->result.packed = m.output;
         m.output.data = NULL;

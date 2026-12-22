@@ -805,11 +805,14 @@ static int32_t output_compilation_events_to_disk(CLIArgs *cli_args, onyx_context
     return 1;
 }
 
-#if defined(ONYX_USE_OVM) && (defined(_BH_LINUX) || defined(_BH_DARWIN))
+#if defined(ONYX_USE_OVM) && (defined(_BH_LINUX) || defined(_BH_DARWIN) || defined(_BH_WINDOWS))
+#ifdef _BH_WINDOWS
+#include <process.h>
+#endif
 int ovm_native_compile_wasm(const void *wasm, unsigned int wasm_len, const char *obj_path);
 
 static int32_t link_native_executable(CLIArgs *cli_args, onyx_context_t *ctx) {
-#if !defined(__aarch64__) && !defined(__arm64__) && !defined(__x86_64__)
+#if !defined(__aarch64__) && !defined(__arm64__) && !defined(__x86_64__) && !defined(_M_X64)
     bh_printf(C_RED "error" C_NORM ": build-exe requires x86_64 or arm64.\n");
     return 0;
 #else
@@ -834,12 +837,27 @@ static int32_t link_native_executable(CLIArgs *cli_args, onyx_context_t *ctx) {
     }
 
     char lib[1024] = {0};
+#ifdef _BH_WINDOWS
+    snprintf(lib, sizeof lib, "%s/lib/onyx_native.lib", cli_args->core_installation);
+#else
     snprintf(lib, sizeof lib, "%s/lib/libonyx_native.a", cli_args->core_installation);
+#endif
     if (!bh_file_exists(lib)) {
         bh_printf(C_RED "error" C_NORM ": missing '%s'. Rebuild Onyx with ONYX_RUNTIME_LIBRARY=ovmwasm.\n", lib);
         return 0;
     }
 
+#ifdef _BH_WINDOWS
+    char output[1100], object[1100], archive[1100];
+    const char *target = cli_args->target_file;
+    size_t len = strlen(target);
+    snprintf(output, sizeof output, "/OUT:\"%s%s\"", target, len >= 4 && !_stricmp(target + len - 4, ".exe") ? "" : ".exe");
+    snprintf(object, sizeof object, "\"%s\"", obj_path);
+    snprintf(archive, sizeof archive, "\"%s\"", lib);
+    int rc = (int)_spawnlp(_P_WAIT, "link.exe", "link.exe", "/NOLOGO", "/NOIMPLIB", "/NOEXP", "/SUBSYSTEM:CONSOLE",
+        "/STACK:8388608", "/INCLUDE:onyx_library_get_onyx_runtime", output, object, archive,
+        "ws2_32.lib", "advapi32.lib", "userenv.lib", "bcrypt.lib", "synchronization.lib", "kernel32.lib", NULL);
+#else
     char cmd[4096] = {0};
     /* -u keeps onyx_runtime.o if an older archive lost its reference.
        Export only onyx_library_* for dlsym(NULL). -rdynamic also exported the
@@ -858,8 +876,9 @@ static int32_t link_native_executable(CLIArgs *cli_args, onyx_context_t *ctx) {
 #endif
 
     int rc = system(cmd);
+#endif
     if (rc != 0) {
-        bh_printf(C_RED "error" C_NORM ": native link failed (cc exited %d)\n", rc);
+        bh_printf(C_RED "error" C_NORM ": native link failed (linker exited %d)\n", rc);
         return 0;
     }
 
@@ -1182,7 +1201,7 @@ int main(int argc, char *argv[]) {
 
         case ONYX_COMPILE_ACTION_COMPILE: {
             if (cli_args.enable_native) {
-#if defined(ONYX_USE_OVM) && (defined(_BH_LINUX) || defined(_BH_DARWIN))
+#if defined(ONYX_USE_OVM) && (defined(_BH_LINUX) || defined(_BH_DARWIN) || defined(_BH_WINDOWS))
                 if (!link_native_executable(&cli_args, ctx)) {
                     return 1;
                 }

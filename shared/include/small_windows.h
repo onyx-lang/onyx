@@ -14,6 +14,7 @@
 #define WINAPIV  __cdecl
 #define CALLBACK __stdcall
 #define MAX_PATH 260
+#define WAIT_TIMEOUT 258
 #define CCHDEVICENAME 32
 #define CCHFORMNAME   32
 
