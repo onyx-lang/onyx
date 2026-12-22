@@ -104,7 +104,6 @@ if %ERRORLEVEL% neq 0 (
 
 del *.pdb > NUL 2> NUL
 del *.ilk > NUL 2> NUL
-del *.obj > NUL 2> NUL
 del *.exp > NUL 2> NUL
 del misc\icon_resource.res
 
@@ -115,7 +114,13 @@ if %ERRORLEVEL% neq 0 (
     exit /b %ERRORLEVEL%
 )
 
-del onyx_runtime.obj
+if /I "%RUNTIME%"=="wasmer" goto native_done
+cl %FLAGS% /std:c17 /TC /c execution/src/native_main.c || exit /b 1
+(for %%f in (%OVM_FILES%) do @echo %%~nf.obj) > onyx_native.rsp
+lib.exe /nologo /OUT:onyx_native.lib native_main.obj wasm_runtime.obj onyx_runtime.obj @onyx_native.rsp || exit /b 1
+del onyx_native.rsp
+:native_done
+del *.obj > NUL 2> NUL
 del onyx_runtime.lib
 del onyx_runtime.exp
 
@@ -139,6 +144,7 @@ if "%DO_DIST%"=="1" (
     mkdir dist\lib
     copy onyx_runtime.dll dist\lib\onyx_runtime.dll
     copy onyx.dll dist\lib\onyx.dll
+    if /I "%RUNTIME%"=="ovm" copy onyx_native.lib dist\lib\onyx_native.lib
     copy onyx.lib dist\lib\onyx.lib
     copy onyx_autocompiler.dll dist\lib\onyx_autocompiler.dll
     copy onyx.exe dist\onyx.exe
