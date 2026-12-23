@@ -1,3 +1,62 @@
+Release 2612
+--------------
+Unreleased
+
+Additions:
+- Dynamic linking of WASM libraries using `onyx.ovm.load_library`
+    - Links into current program address space, like a native `dlopen`
+    - Can be loaded multiple times and unloaded (hot reloading)
+- `#import` directive for isolating code into "modules"
+    - Modules cannot affect each other via overloads, injections, etc
+    - Modules use package parameters for configuration options
+    - Modules can be instantiated multiple times with different configuration options
+- Embedded VM API for running Onyx code in a sandbox using `onyx.toolchain.VM`
+    - Run multiple independent VMs in one Onyx process
+- `interface`s can be used outside of `where` clauses
+    - An `interface` invocation results in a compile-time `bool`
+    - `interface`s can have `where` clauses themselves
+- CLI/TUI Debugger ships with the toolchain. Use `onyx debug`
+    - Core library also has debug utility helper in `core:onyx/ovm/debug`
+- Better support for custom platforms using `--platform-file`
+- Full `core.math` implementations (sadly lacking before)
+    - Trigonometry
+    - Floating point ops
+    - Linear algebra
+- `Map.Key_Operations` and `Set.Set_Operations`
+    - Define hash and equality for map/set without operator overloading
+    - Needed for working with modules
+- `#cproc` procedure type for just storing a function pointer
+    - Useful when passing a function to an `#object` where the C-ABI doesn't support closure
+- Expanded Windows support for JIT and native executable compilation
+
+Changes:
+- Bindings in polymorphic procedure/type bodies can now see polymorphic variables
+    - `struct (N: i32) {Double :: N * 2; a: [Double] i32}`
+    - Reduces need to "thread" polymorphic variables through nested types (see map.onyx)
+- Completely redesigned heap allocator implementation
+    - mimalloc-like allocation strategy (size-classed small allocations)
+    - Dedicated `sbrk` allocator for managing growing WASM memory and large allocations
+    - New `Heap` allocator for creating separate heaps
+- Representation of `type_expr` to be a `&Type_Info` instead of an opaque integer
+    - Needed for dynamic linking to work
+- Native libraries using `onyx_library.h` no longer have direct access to a global `runtime`
+    - Due to VM isolation, a runtime has to be passed into the native functions
+    - Auxillary helper functions referencing `runtime` will need pass it around explicitly
+- `os.args()[0]` is now always the program name
+    - This was inconsistent between native programs and `onyx run`
+
+Removals:
+- Removed `runtime.info.type_table`, as it could not be supported for dynamic libraries
+    - Use just-in-time tag discovery on types or register types with `#init` procedures
+
+Bugfixes:
+- Compilation info gave bad type info making the LSP unreliable in certain cases
+- Many issues with WASM-C-API in OVM found through testing new VM isolation
+- Parser crash when `=>` is used instead of `->`
+
+
+
+
 Release 2611
 --------------
 November 24th, 2026

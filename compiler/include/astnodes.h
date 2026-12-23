@@ -1,10 +1,10 @@
 #ifndef ONYXASTNODES_H
 #define ONYXASTNODES_H
 
-#define VERSION_MAJOR 2611
+#define VERSION_MAJOR 2612
 #define VERSION_MINOR 0
 #define VERSION_PATCH 0
-#define VERSION_SUFFIX ""
+#define VERSION_SUFFIX "preview"
 
 #include "stb_ds.h"
 #include "lex.h"
