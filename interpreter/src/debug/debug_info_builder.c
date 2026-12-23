@@ -59,6 +59,20 @@ static void debug_info_builder_add_symbol(debug_info_builder_t *builder, u32 sym
     bh_arr_push(scope->symbols, sym_id);
 }
 
+static void debug_index_line(debug_info_builder_t *builder, u32 file_id, u32 line) {
+    debug_info_t *info = builder->info;
+    debug_file_info_t *file = &info->files[file_id];
+    if (file->line_buffer_offset == -1) {
+        file->line_buffer_offset = builder->next_file_line_offset;
+        builder->next_file_line_offset += file->line_count + 1;
+    }
+    i32 index = file->line_buffer_offset + line;
+    if (index >= 0 && (index >= bh_arr_capacity(info->line_to_instruction) || !info->line_to_instruction[index])) {
+        // Store PC + 1 so instruction zero is distinct from an absent line.
+        bh_arr_set_at(info->line_to_instruction, index, bh_arr_length(info->instruction_reducer) + 1);
+    }
+}
+
 static void debug_info_builder_parse(debug_info_builder_t *builder) {
     u32 count = 0;
 
@@ -86,6 +100,24 @@ static void debug_info_builder_parse(debug_info_builder_t *builder) {
                         debug_info_builder_add_symbol(
                             builder,
                             uleb128_to_uint(builder->data, (i32 *)&builder->reader_offset));
+                        break;
+                    case 5: { // DOT_PUSH_MACRO
+                        debug_loc_info_t call = {builder->current_file_id, builder->current_line,
+                                                 builder->current_scope, builder->expansion};
+                        builder->expansion = bh_arr_length(builder->info->expansions);
+                        bh_arr_push(builder->info->expansions, call);
+                        break;
+                    }
+                    case 6: // DOT_POP_MACRO
+                        builder->expansion = builder->info->expansions[builder->expansion].expansion;
+                        break;
+                    case 7: // DOT_PUSH_CODE
+                        if (!builder->code_restore) bh_arr_new(builder->info->alloc, builder->code_restore, 4);
+                        bh_arr_push(builder->code_restore, builder->expansion);
+                        builder->expansion = builder->info->expansions[builder->expansion].expansion;
+                        break;
+                    case 8: // DOT_POP_CODE
+                        if (bh_arr_length(builder->code_restore)) builder->expansion = bh_arr_pop(builder->code_restore);
                         break;
                 }
                 break;
@@ -123,23 +155,12 @@ void debug_info_builder_step(debug_info_builder_t *builder) {
         info.file_id      = builder->current_file_id;
         info.line         = builder->current_line;
         info.symbol_scope = builder->current_scope;
+        info.expansion = builder->expansion;
         bh_arr_push(builder->info->line_info, info);
-
-        debug_file_info_t *file_info = &builder->info->files[info.file_id];
-        if (file_info->line_buffer_offset == -1) {
-            file_info->line_buffer_offset = builder->next_file_line_offset;
-            builder->next_file_line_offset += file_info->line_count + 1;
-        }
-
-        i32 line_index = file_info->line_buffer_offset + builder->current_line;
-        // Stored as instruction index + 1 so a real instruction 0 is distinct
-        // from "this line has no code".
-        u32 target     = bh_arr_length(builder->info->instruction_reducer) + 1;
-
-        if (line_index >= 0 &&
-            (line_index >= bh_arr_capacity(builder->info->line_to_instruction) ||
-            builder->info->line_to_instruction[line_index] == 0)) {
-            bh_arr_set_at(builder->info->line_to_instruction, line_index, target);
+        for (;;) {
+            debug_index_line(builder, info.file_id, info.line);
+            if (!info.expansion) break;
+            info = builder->info->expansions[info.expansion];
         }
     }
 
@@ -162,6 +183,8 @@ void debug_info_builder_begin_func(debug_info_builder_t *builder, i32 func_idx) 
     builder->has_func = 0;
     builder->remaining_reps = 0;
     builder->current_scope = -1;
+    builder->expansion = 0;
+    if (builder->code_restore) bh_arr_clear(builder->code_restore);
     if (builder->scope_restore) bh_arr_clear(builder->scope_restore);
     if (!builder->data) return;
     if (func_idx < 0 || func_idx >= bh_arr_length(builder->info->funcs)) return;

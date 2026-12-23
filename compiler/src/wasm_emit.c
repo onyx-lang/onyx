@@ -447,6 +447,73 @@ static void debug_end_function(OnyxWasmModule *mod) {
     mod->debug_context->last_token = NULL;
 }
 
+static void debug_boundary(OnyxWasmModule *mod, u8 op) {
+    bh_buffer_write_byte(&mod->debug_context->op_buffer, op);
+    mod->debug_context->last_op_was_rep = 0;
+}
+
+// Forwarded Code can cross several expansion boundaries. Its lexical
+// scope determines which enclosing expansion (if any) owns the source.
+static void debug_enter_code(OnyxWasmModule *mod, Scope *origin) {
+    DebugContext *ctx = mod->debug_context;
+    while (ctx->expansion) {
+        for (Scope *s = origin; s; s = s->parent)
+            if (s == ctx->expansion->scope) return;
+        debug_boundary(mod, DOT_PUSH_CODE);
+        ctx->expansion = ctx->expansion->parent;
+    }
+}
+
+static void debug_leave_code(OnyxWasmModule *mod, DebugExpansion *saved) {
+    for (DebugExpansion *e = saved; e != mod->debug_context->expansion; e = e->parent)
+        debug_boundary(mod, DOT_POP_CODE);
+    mod->debug_context->expansion = saved;
+}
+
+// Bind the source name to existing storage. Evaluating a substituted
+// expression here would change both its timing and its side effects.
+static void debug_code_bindings(OnyxWasmModule *mod, AstBlock *block) {
+    Scope *scope = block->quoted_block_capture_scope;
+    if (!scope) return;
+    fori (i, 0, scope_symbol_count(scope)) {
+        AstTyped *value = (AstTyped *) strip_aliases(scope_symbol_at(scope, i));
+        // Named #inject bindings may still refer to a symbol by name.
+        if (value && value->kind == Ast_Kind_Symbol)
+            value = (AstTyped *) symbol_resolve(mod->context, block->scope, value->token);
+        if (!value) continue;
+        AstTyped *bound = value;
+        u32 offset = 0;
+        while (value->kind == Ast_Kind_Field_Access) {
+            AstFieldAccess *field = (AstFieldAccess *) value;
+            if (!field->expr->type || type_is_pointer(field->expr->type) || field->is_union_variant_access) break;
+            offset += field->offset;
+            value = field->expr;
+        }
+        u64 slot;
+        DebugSymLoc kind;
+        switch (value->kind) {
+            case Ast_Kind_Local:
+            case Ast_Kind_Param:
+                if (!bh_imap_has(&mod->local_map, (u64) value)) continue;
+                slot = bh_imap_get(&mod->local_map, (u64) value);
+                kind = (slot & LOCAL_IS_WASM) ? DSL_REGISTER : DSL_STACK;
+                if (bound != value && kind != DSL_STACK) continue;
+                slot += offset;
+                break;
+            case Ast_Kind_Global:
+            case Ast_Kind_Memres:
+                if (bound != value) continue;
+                kind = DSL_ALIAS;
+                slot = (u64) value; // resolved when global symbols are collected
+                break;
+            default: continue;
+        }
+        if (!bound->type) continue;
+        u32 id = debug_introduce_symbol(mod, NULL, kind, slot, bound->type);
+        mod->debug_context->sym_info[id].name = (char *) atom_name(mod->context, scope_symbol_atom_at(scope, i));
+    }
+}
+
 static void debug_enter_symbol_frame(OnyxWasmModule *mod) {
     bh_buffer_write_byte(&mod->debug_context->op_buffer, DOT_PUSHF);
     mod->debug_context->last_op_was_rep = 0;
@@ -654,6 +721,21 @@ EMIT_FUNC(function_body, AstFunction* fd) {
 EMIT_FUNC(block, AstBlock* block, b32 generate_block_headers) {
     bh_arr(WasmInstruction) code = *pcode;
 
+#ifdef ENABLE_DEBUG_INFO
+    DebugContext *ctx = mod->debug_context;
+    DebugExpansion expansion = { block->scope, ctx->expansion };
+    b32 debug = mod->context->options.debug_info_enabled;
+    OnyxToken *resume = ctx->last_token;
+    if (debug && block->macro_generated_from) {
+        debug_set_position(mod, block->macro_generated_from);
+        debug_boundary(mod, DOT_PUSH_MACRO);
+        ctx->expansion = &expansion;
+    }
+    Scope *origin = debug ? (Scope *) bh_imap_get(&mod->context->debug_code_origins, (u64) block) : NULL;
+    if (origin) debug_enter_code(mod, origin);
+    b32 debug_scope = debug && (origin || block->macro_generated_from || block->quoted_block_capture_scope);
+#endif
+
     generate_block_headers = generate_block_headers && (block->rules & Block_Rule_Emit_Instructions);
 
     if (generate_block_headers) {
@@ -661,8 +743,11 @@ EMIT_FUNC(block, AstBlock* block, b32 generate_block_headers) {
                                                 ? SBT_Return_Block
                                                 : SBT_Breakable_Block,
                                                 block->token);
-        debug_enter_symbol_frame(mod);
     }
+#ifdef ENABLE_DEBUG_INFO
+    if (generate_block_headers || debug_scope) debug_enter_symbol_frame(mod);
+    if (debug) debug_code_bindings(mod, block);
+#endif
 
     forll (AstNode, stmt, block->body, next) {
         emit_statement(mod, &code, stmt);
@@ -683,8 +768,18 @@ EMIT_FUNC(block, AstBlock* block, b32 generate_block_headers) {
 
     if (generate_block_headers) {
         emit_leave_structured_block(mod, &code);
-        debug_leave_symbol_frame(mod);
     }
+#ifdef ENABLE_DEBUG_INFO
+    if (generate_block_headers || debug_scope) debug_leave_symbol_frame(mod);
+    if (debug && block->macro_generated_from) {
+        debug_boundary(mod, DOT_POP_MACRO);
+        ctx->expansion = expansion.parent;
+        debug_set_position(mod, block->macro_generated_from);
+    } else if (origin) {
+        debug_leave_code(mod, expansion.parent);
+        debug_set_position(mod, resume);
+    }
+#endif
 
     *pcode = code;
 }
@@ -3423,7 +3518,7 @@ EMIT_FUNC(do_block, AstDoBlock* doblock) {
             emit_load_instruction(mod, &code, doblock->type, offset);
 
         } else {
-            WIL(doblock->block->token, WI_LOCAL_GET, result_local);
+            WIL(doblock->block->macro_generated_from ? doblock->block->macro_generated_from : doblock->block->token, WI_LOCAL_GET, result_local);
         }
 
         local_free(mod->local_alloc, (AstTyped *) doblock);
@@ -3530,6 +3625,19 @@ EMIT_FUNC(expression, AstTyped* expr) {
         *pcode = code;
         return;
     }
+
+#ifdef ENABLE_DEBUG_INFO
+    DebugExpansion *saved = mod->debug_context->expansion;
+    OnyxToken *resume = NULL;
+    if (saved && expr->kind != Ast_Kind_Block) {
+        Scope *origin = (Scope *) bh_imap_get(&mod->context->debug_code_origins, (u64) expr);
+        if (origin) {
+            resume = mod->debug_context->last_token;
+            debug_enter_code(mod, origin);
+            debug_set_position(mod, expr->token);
+        }
+    }
+#endif
 
     switch (expr->kind) {
         case Ast_Kind_Param: {
@@ -4069,6 +4177,12 @@ EMIT_FUNC(expression, AstTyped* expr) {
         fori (i, 0, mem_count) WI(NULL, WI_DROP);
     }
 
+#ifdef ENABLE_DEBUG_INFO
+    if (resume) {
+        debug_leave_code(mod, saved);
+        debug_set_position(mod, resume);
+    }
+#endif
     *pcode = code;
 }
 
@@ -5677,6 +5791,7 @@ void onyx_wasm_module_initialize(Context *context, OnyxWasmModule *module) {
 #ifdef ENABLE_DEBUG_INFO
     module->debug_context = bh_alloc_item(context->ast_alloc, DebugContext);
     module->debug_context->allocator = context->gp_alloc;
+    module->debug_context->expansion = NULL;
     module->debug_context->next_file_id = 0;
     module->debug_context->next_sym_id = 0;
     module->debug_context->last_token = NULL;
@@ -5926,6 +6041,8 @@ void debug_collect_globals(OnyxWasmModule *module, DebugContext *ctx, const i32 
     Context *context = module->context;
     bh_arr(DebugSymInfo) globals = NULL;
     bh_arr_new(module->context->gp_alloc, globals, 16);
+    bh_imap global_ids;
+    bh_imap_init(&global_ids, context->gp_alloc, 64);
     bh_arr_each(AstMemRes *, pm, module->emitted_memres) {
         AstMemRes *mem = *pm;
         if (!mem->entity || !mem->entity->package || !mem->token) continue;
@@ -5942,6 +6059,7 @@ void debug_collect_globals(OnyxWasmModule *module, DebugContext *ctx, const i32 
         sym.name = bh_aprintf(module->context->ast_alloc, "%s.%b", mem->entity->package->name,
                               mem->token->text, mem->token->length);
         sym.type = mem->type->id;
+        bh_imap_put(&global_ids, (u64) mem, bh_arr_length(ctx->sym_info) + bh_arr_length(globals));
         bh_arr_push(globals, sym);
     }
     bh_arr_each(AstGlobal *, pg, module->emitted_globals) {
@@ -5956,8 +6074,17 @@ void debug_collect_globals(OnyxWasmModule *module, DebugContext *ctx, const i32 
         sym.type = g->type->id;
         sym.location_type = DSL_WASM_GLOBAL;
         sym.location_num = global_symbols ? global_symbols[idx] : idx;
+        bh_imap_put(&global_ids, (u64) g, bh_arr_length(ctx->sym_info) + bh_arr_length(globals));
         bh_arr_push(globals, sym);
     }
+    bh_arr_each(DebugSymInfo, sym, ctx->sym_info) {
+        if (sym->location_type != DSL_ALIAS) continue;
+        if (bh_imap_has(&global_ids, sym->location_num))
+            sym->location_num = bh_imap_get(&global_ids, sym->location_num);
+        else
+            sym->location_type = sym->location_num = 0;
+    }
+    bh_imap_free(&global_ids);
     ctx->globals = globals;
 }
 #endif

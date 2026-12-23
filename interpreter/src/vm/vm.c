@@ -749,36 +749,51 @@ static void __ovm_debug_hook(ovm_engine_t *engine, ovm_state_t *state) {
         goto should_wait;
     }
 
-    if (state->debug->pause_at_next_line) {
-        if (state->debug->pause_within == -1 || (state->debug->extra_frames_since_last_pause <= 0 && state->debug->pause_within == bh_arr_last(state->stack_frames).func_id)) {
-
-            debug_loc_info_t l1, l2;
-            debug_info_t *module = debug_info_at(engine->debug->info, state->pc);
-            b32 has_prev = state->pc > 0 && debug_info_lookup_location(module, state->pc - 1, &l1);
-            b32 has_here = debug_info_lookup_location(module, state->pc, &l2);
-            b32 crossed = has_prev && has_here && (l1.file_id != l2.file_id || l1.line != l2.line);
-            // Step over and step out remember the line they started on. A
-            // call returns onto the next line without a hook on the call
-            // instruction, so the two instructions beside this hook can
-            // share that new line.
-            b32 left_step = state->debug->step_from_valid && has_here
-                && (module->code_base != state->debug->step_base || l2.file_id != state->debug->step_file || l2.line != state->debug->step_line);
-
-            if (left_step || (!state->debug->step_from_valid && crossed)) {
-                state->debug->pause_at_next_line = false;
-                state->debug->pause_reason = debug_pause_step;
-                state->debug->state = debug_state_pausing;
-                goto should_wait;
-            }
+    ovm_assert(engine->debug);
+    bh_arr_each(debug_breakpoint_t, bp, engine->debug->breakpoints) {
+        bh_arr_each(debug_target_t, target, bp->pcs) {
+            if (target->pc != (u32) state->pc) continue;
+            state->debug->projection = target->projection;
+            state->debug->state = debug_state_hit_breakpoint;
+            state->debug->last_breakpoint_hit = bp->id;
+            goto should_wait;
         }
     }
 
-    ovm_assert(engine->debug);
-    bh_arr_each(debug_breakpoint_t, bp, engine->debug->breakpoints) {
-        bh_arr_each(u32, pc, bp->pcs) {
-            if (*pc != (u32) state->pc) continue;
-            state->debug->state = debug_state_hit_breakpoint;
-            state->debug->last_breakpoint_hit = bp->id;
+    debug_thread_state_t *step = state->debug;
+    if (step->pause_at_next_line && (step->pause_within == -1 ||
+        (step->extra_frames_since_last_pause <= 0 && step->pause_within == bh_arr_last(state->stack_frames).func_id))) {
+        debug_info_t *module = debug_info_at(engine->debug->info, state->pc);
+        debug_loc_info_t here;
+        if (!debug_info_lookup_location(module, state->pc, &here)) goto shouldnt_wait;
+
+        u32 projection = 0;
+        if (step->pause_within != -1 && module->code_base == step->step_base) {
+            // Expansion IDs increase from parent to child. Walk both chains
+            // to their common caller, collapsing only newly entered macros.
+            u32 origin = step->step_expansion;
+            while (origin != here.expansion) {
+                if (origin > here.expansion) {
+                    origin = module->expansions[origin].expansion;
+                } else {
+                    projection = here.expansion;
+                    here = module->expansions[projection];
+                }
+            }
+            if (step->finish_macro && origin == step->step_expansion) goto shouldnt_wait;
+        }
+
+        debug_loc_info_t prev;
+        bool stop = step->step_from_valid
+            ? module->code_base != step->step_base || here.expansion != step->step_expansion ||
+              here.file_id != step->step_file || here.line != step->step_line
+            : state->pc > 0 && debug_info_lookup_location(module, state->pc - 1, &prev) &&
+              (prev.file_id != here.file_id || prev.line != here.line || prev.expansion != here.expansion);
+        if (stop) {
+            step->projection = projection;
+            step->pause_at_next_line = false;
+            step->pause_reason = debug_pause_step;
+            step->state = debug_state_pausing;
             goto should_wait;
         }
     }

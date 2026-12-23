@@ -905,6 +905,10 @@ typedef enum DebugOpType {
     DOT_PUSHF = 0b00000010,
     DOT_POPF  = 0b00000011,
     DOT_SYM   = 0b00000100,
+    DOT_PUSH_MACRO = 5,
+    DOT_POP_MACRO  = 6,
+    DOT_PUSH_CODE  = 7,
+    DOT_POP_CODE   = 8,
 
     DOT_INC   = 0b01000000,
     DOT_DEC   = 0b10000000,
@@ -933,6 +937,7 @@ typedef enum DebugSymLoc {
     DSL_GLOBAL   = 3,
     DSL_TLS      = 4,
     DSL_WASM_GLOBAL = 5,
+    DSL_ALIAS = 6,
 } DebugSymLoc;
 
 typedef struct DebugSymInfo {
@@ -949,7 +954,13 @@ typedef struct DebugSymPatch {
     u64 local_idx;
 } DebugSymPatch;
 
+typedef struct DebugExpansion {
+    Scope *scope;
+    struct DebugExpansion *parent;
+} DebugExpansion;
+
 typedef struct DebugContext {
+    DebugExpansion *expansion;
     bh_allocator allocator;
 
     Table(DebugFileInfo) file_info;

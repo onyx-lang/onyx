@@ -3994,6 +3994,14 @@ CHECK_FUNC(insert_directive, AstDirectiveInsert** pinsert, b32 expected_expressi
         }
     }
 
+    if (context->options.debug_info_enabled && cloned_block != code_block->code) {
+        // Code without parameters may be a bare expression. Keep its origin
+        // without wrapping it in a do-block or changing the generated code.
+        if (!context->debug_code_origins.hashes)
+            bh_imap_init(&context->debug_code_origins, context->gp_alloc, 64);
+        bh_imap_put(&context->debug_code_origins, (u64) cloned_block, (u64) code_block->enclosing_scope);
+    }
+
     *(AstNode **) pinsert = cloned_block;
 
     insert->flags |= Ast_Flag_Has_Been_Checked;

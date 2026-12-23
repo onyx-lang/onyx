@@ -99,12 +99,14 @@ static char *parse_string(debug_state_t *debug, struct msg_parse_ctx_t *ctx) {
 }
 
 static void resume_thread(debug_thread_state_t *thread) {
+    thread->projection = 0;
     thread->state = debug_state_running;
     thread->run_count = -1;
     semaphore_post(thread->wait_semaphore);
 }
 
 static void resume_thread_slow(debug_thread_state_t *thread) {
+    thread->projection = 0;
     thread->state = debug_state_running;
     semaphore_post(thread->wait_semaphore);
 }
@@ -162,6 +164,9 @@ static void get_stack_frame_location(debug_state_t *debug,
         loc_info->line = 0;
         return;
     }
+
+    if (thread->projection && frame == &bh_arr_last(thread->ovm_state->stack_frames))
+        *loc_info = info->expansions[thread->projection];
 
     if (!debug_info_lookup_file(info, loc_info->file_id, file_info) || !file_info->name)
         file_info->name = "";
@@ -282,9 +287,13 @@ static DEBUG_COMMAND_HANDLER(debug_command_breakpoints) {
 static void capture_step_origin(debug_state_t *debug, debug_thread_state_t *thread) {
     debug_loc_info_t loc;
     thread->step_from_valid = 0;
+    thread->finish_macro = false;
+    thread->step_expansion = 0;
     if (!debug->info || !thread->ovm_state) return;
     debug_info_t *info = debug_info_at(debug->info, thread->ovm_state->pc);
     if (!debug_info_lookup_location(info, thread->ovm_state->pc, &loc)) return;
+    if (thread->projection) loc = info->expansions[thread->projection];
+    thread->step_expansion = loc.expansion;
     thread->step_base = info->code_base;
     thread->step_file = loc.file_id;
     thread->step_line = loc.line;
@@ -337,6 +346,11 @@ static DEBUG_COMMAND_HANDLER(debug_command_step) {
             // from clearing pause_within before the caller is reached.
             (*thread)->extra_frames_since_last_pause = 1;
             capture_step_origin(debug, *thread);
+            if ((*thread)->step_expansion) {
+                (*thread)->finish_macro = true;
+                (*thread)->pause_within = bh_arr_last((*thread)->ovm_state->stack_frames).func_id;
+                (*thread)->extra_frames_since_last_pause = 0;
+            }
             resume_thread(*thread);
         }
     }
@@ -477,6 +491,12 @@ static void send_variables(debug_state_t *debug, struct msg_parse_ctx_t *ctx, u3
 
             debug_sym_loc_kind_t kind = sym->loc_kind;
             u32 loc = sym->loc;
+            if (kind == debug_sym_loc_alias) {
+                if (loc >= (u32) bh_arr_length(info->symbols)) continue;
+                kind = info->symbols[loc].loc_kind;
+                loc = info->symbols[loc].loc;
+                if (kind == debug_sym_loc_unknown) continue;
+            }
             if (kind == debug_sym_loc_tls) {
                 if (!tls_base || tls_base + loc < tls_base) continue;
                 loc += tls_base;

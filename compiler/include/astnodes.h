@@ -2677,6 +2677,7 @@ struct Context {
 
     // NOTE: This is defined in wasm_emit.h
     struct OnyxWasmModule* wasm_module;
+    bh_imap debug_code_origins; // inserted AST root -> scope where Code was quoted
 
     // Data a dylib may import even when this executable never takes its address.
     bh_arr(struct AstMemRes *) shared_data_roots;

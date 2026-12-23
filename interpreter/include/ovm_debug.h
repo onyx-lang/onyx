@@ -69,6 +69,7 @@ typedef struct debug_loc_info_t {
     u32 file_id;
     u32 line;
     u32 symbol_scope;
+    u32 expansion;
 } debug_loc_info_t;
 
 typedef struct debug_func_info_t {
@@ -96,7 +97,8 @@ typedef enum debug_sym_loc_kind_t {
     debug_sym_loc_stack    = 2,
     debug_sym_loc_global   = 3,
     debug_sym_loc_tls      = 4,
-    debug_sym_loc_wasm_global = 5
+    debug_sym_loc_wasm_global = 5,
+    debug_sym_loc_alias = 6
 } debug_sym_loc_kind_t;
 
 typedef struct debug_sym_info_t {
@@ -241,6 +243,7 @@ typedef struct debug_info_t {
 
     // reducer output -> line info
     bh_arr(debug_loc_info_t) line_info;
+    bh_arr(debug_loc_info_t) expansions; // invocation locations, indexed from 1
 
     // instruction index -> reducer output
     bh_arr(u32) instruction_reducer;
@@ -274,7 +277,6 @@ bool debug_info_lookup_location(debug_info_t *info, u32 instruction, debug_loc_i
 bool debug_info_lookup_file(debug_info_t *info, u32 file_id, debug_file_info_t *out);
 bool debug_info_lookup_file_by_name(debug_info_t *info, char *name, debug_file_info_t *out);
 bool debug_info_lookup_func(debug_info_t *info, u32 func_id, debug_func_info_t *out);
-i32  debug_info_lookup_instr_by_file_line(debug_info_t *info, char *filename, u32 line);
 
 char *debug_info_type_enum_find_name(debug_info_t *info, u32 enum_type, u64 value);
 
@@ -293,6 +295,8 @@ typedef struct debug_info_builder_t {
     u32 next_file_line_offset;
 
     i32 current_scope;
+    u32 expansion;
+    bh_arr(u32) code_restore;
 
     u32 remaining_reps;
 
@@ -333,11 +337,16 @@ typedef enum debug_pause_reason_t {
     debug_pause_manual = 5,
 } debug_pause_reason_t;
 
+typedef struct debug_target_t {
+    u32 pc;
+    u32 projection;
+} debug_target_t;
+
 typedef struct debug_breakpoint_t {
     u32 id;
     char *path;
     u32 requested_line;
-    bh_arr(u32) pcs;
+    bh_arr(debug_target_t) pcs;
     u32 line;
 } debug_breakpoint_t;
 
@@ -369,6 +378,9 @@ typedef struct debug_thread_state_t {
     u32 step_base;
     u32 step_file;
     u32 step_line;
+    u32 step_expansion;
+    u32 projection; // show this invocation instead of the current instruction
+    bool finish_macro;
     debug_pause_reason_t pause_reason;
 
     u32 last_breakpoint_hit;

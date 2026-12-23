@@ -10,6 +10,8 @@ void debug_info_init(debug_info_t *info) {
     info->has_debug_info = false;
     bh_arr_new(info->alloc, info->funcs, 16);
     bh_arr_new(info->alloc, info->line_info, 1024);
+    bh_arr_new(info->alloc, info->expansions, 32);
+    bh_arr_push(info->expansions, ((debug_loc_info_t) {0}));
     bh_arr_new(info->alloc, info->instruction_reducer, 4096);
     bh_arr_new(info->alloc, info->files, 16);
     bh_arr_new(info->alloc, info->line_to_instruction, 1024);
@@ -112,7 +114,7 @@ void debug_info_import_sym_info(debug_info_t *info, u8 *data, u32 len) {
         sym_info.type = uleb128_to_uint(data, &offset);
 
         bh_arr_set_at(info->symbols, sym_info.sym_id, sym_info);
-        if (sym_info.loc_kind >= debug_sym_loc_global && sym_info.name)
+        if (sym_info.loc_kind >= debug_sym_loc_global && sym_info.loc_kind <= debug_sym_loc_wasm_global && sym_info.name)
             bh_arr_push(info->globals.symbols, sym_info.sym_id);
     }
 
@@ -257,28 +259,32 @@ bool debug_info_lookup_file(debug_info_t *info, u32 file_id, debug_file_info_t *
     return true;
 }
 
-i32 debug_info_lookup_instr_by_file_line(debug_info_t *info, char *filename, u32 line) {
-    if (!line || !info || !info->has_debug_info) return -1;
+static bool lookup_breakpoint_line(debug_info_t *info, char *filename, u32 line, debug_loc_info_t *out) {
+    if (!line || !info || !info->has_debug_info) return false;
 
     debug_file_info_t file_info;
     bool file_found = debug_info_lookup_file_by_name(info, filename, &file_info);
     if (!file_found) {
-        return -1;
+        return false;
     }
 
     if (line > file_info.line_count || file_info.line_buffer_offset < 0) {
-        return -1;
+        return false;
     }
 
     while (1) {
         i32 slot = file_info.line_buffer_offset + (i32) line;
-        if (slot < 0 || slot >= bh_arr_capacity(info->line_to_instruction)) return -1;
+        if (slot < 0 || slot >= bh_arr_capacity(info->line_to_instruction)) return false;
 
         u32 instr = info->line_to_instruction[slot];
-        if (instr != 0) return info->code_base + instr - 1;
+        if (instr != 0) {
+            out->file_id = file_info.file_id;
+            out->line = line;
+            return true;
+        }
 
         line += 1;
-        if (line > file_info.line_count) return -1;
+        if (line > file_info.line_count) return false;
     }
 }
 
@@ -329,30 +335,42 @@ void debug_rebind(debug_state_t *debug) {
                     if (!f->internal || !f->name || strcmp(f->name, bp->path)) continue;
                     u32 pc = m->code_base + f->first_pc;
                     if (!debug_info_lookup_location(m, pc, &loc)) continue;
-                    bh_arr_push(bp->pcs, pc);
+                    bh_arr_push(bp->pcs, ((debug_target_t) {pc, 0}));
                     if (!bp->line) bp->line = loc.line;
                 }
                 continue;
             }
 
-            i32 pc = debug_info_lookup_instr_by_file_line(m, bp->path, bp->requested_line);
-            if (pc < 0 || !debug_info_lookup_location(m, pc, &loc)) continue;
+            if (!lookup_breakpoint_line(m, bp->path, bp->requested_line, &loc)) continue;
             if (!bp->line) bp->line = loc.line;
-            // Function records are indexed by Wasm id, in code order.
+            // Bind once per function and per expansion of the requested source.
+            // Multiple calls to the same macro can share one physical frame.
+            u8 *seen = bh_alloc_array(m->alloc, u8, bh_arr_length(m->expansions));
+            memset(seen, 0, bh_arr_length(m->expansions));
             u32 end = bh_arr_length(m->instruction_reducer);
             for (i32 i = bh_arr_length(m->funcs); i-- > 0;) {
                 debug_func_info_t *f = &m->funcs[i];
                 if (!f->internal) continue;
+                seen[0] = 0;
                 for (u32 j = f->first_pc; j < end; j++) {
                     debug_loc_info_t here;
                     if (!debug_info_lookup_location(m, m->code_base + j, &here)) continue;
-                    if (here.file_id == loc.file_id && here.line == loc.line) {
-                        bh_arr_push(bp->pcs, m->code_base + j);
-                        break;
+                    u32 projection = 0;
+                    while (here.expansion && (here.file_id != loc.file_id || here.line != loc.line)) {
+                        projection = here.expansion;
+                        here = m->expansions[projection];
+                    }
+                    if (here.file_id == loc.file_id && here.line == loc.line && !seen[here.expansion]) {
+                        seen[here.expansion] = 1;
+                        bh_arr_push(bp->pcs, ((debug_target_t) {m->code_base + j, projection}));
+                        // The caller line can recur on substituted arguments in
+                        // several expansions. A single source stop covers them.
+                        if (!here.expansion) break;
                     }
                 }
                 end = f->first_pc;
             }
+            bh_free(m->alloc, seen);
         }
     }
 }

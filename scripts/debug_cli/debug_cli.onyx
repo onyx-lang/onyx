@@ -17,7 +17,7 @@ onyx debug [--tui] --attach socket
 help :: """
 Execution
   c, continue                            Resume all threads
-  s, step       n, next      finish      Step into, over, or out of a call
+  s, step       n, next      finish      Step into, over, or out of a call or macro
   si, stepi                              Execute one OVM instruction
 
 Breakpoints
