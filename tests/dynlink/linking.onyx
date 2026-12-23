@@ -10,8 +10,6 @@ order: i32
     order = order * 10 + digit;
 }
 
-path :: "/tmp/onyx-dynlink-linking.wasm"
-
 // Build a small relocatable module without an Onyx compiler or a Clang
 // dependency. Functions a, b and c call the host with 1, 2 and 3.
 load :: (initializers: str) -> u32 {
@@ -33,8 +31,7 @@ load :: (initializers: str) -> u32 {
         0, 2, 3, 1, 99,
     ];
     module := str.concat(header, initializers, context.temp_allocator);
-    if !os.File.write_contents(path, module) do return 0;
-    return load_library(path);
+    return load_library_from_bytes(module);
 }
 
 main :: () {

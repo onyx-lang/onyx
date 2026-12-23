@@ -33,7 +33,7 @@
 #define RELOC_TABLE_NUMBER_LEB    20
 #define RELOC_MEMORY_ADDR_TLS_SLEB 21
 
-#define DYLIB_MAX_FILE (64u * 1024u * 1024u)
+#define DYLIB_MAX_SIZE (64u * 1024u * 1024u)
 
 #define dl_error (runtime->loader_error)
 #define ovm_dl_ready (runtime->loader_ready)
@@ -1044,7 +1044,7 @@ static int read_dylib(OnyxRuntime *runtime, const char *path, wasm_byte_vec_t *b
 
     // Check the limit before allocating and reject short reads.
     i64 size = bh_file_size(&file);
-    if (size < 8 || size > DYLIB_MAX_FILE) {
+    if (size < 8 || size > DYLIB_MAX_SIZE) {
         bh_file_close(&file);
         set_error(runtime, "dylib file is an unexpected size");
         return -1;
@@ -1064,7 +1064,7 @@ static int read_dylib(OnyxRuntime *runtime, const char *path, wasm_byte_vec_t *b
     return 0;
 }
 
-static u32 load_dylib(OnyxRuntime *runtime, ovm_state_t *state, wasm_store_t *store, const char *path) {
+static u32 load_dylib(OnyxRuntime *runtime, ovm_state_t *state, wasm_store_t *store, wasm_byte_vec_t binary) {
     DlSections sec;
     DlSym *syms = NULL;
     i32 nsyms = 0;
@@ -1086,8 +1086,6 @@ static u32 load_dylib(OnyxRuntime *runtime, ovm_state_t *state, wasm_store_t *st
     i32 i;
     u32 handle = 0;
 
-    wasm_byte_vec_t binary = {0};
-    if (read_dylib(runtime, path, &binary) != 0) return 0;
     if (walk_sections(runtime, (u8 *) binary.data, (u32) binary.size, &sec) != 0) goto fail;
     if (parse_linking(runtime, &sec, &syms, &nsyms, &segs, &nsegs) != 0) goto fail;
     if (parse_imports(runtime, &sec, &func_imps, &nfunc_imps, &global_imps, &nglobal_imps) != 0) {
@@ -1338,7 +1336,6 @@ fail:
         unlink_dylib(parent, &dy);
     }
     if (mod) wasm_module_delete(mod);
-    bh_free(bh_heap_allocator(), binary.data);
     bh_free(bh_heap_allocator(), sec.data_sizes);
     free_syms(syms, nsyms);
     bh_free(bh_heap_allocator(), segs);
@@ -1387,38 +1384,66 @@ static int copy_guest_str(OnyxRuntime *runtime, const wasm_val_vec_t *params, in
     return 0;
 }
 
-ONYX_DEF(__dlopen, (WASM_I32, WASM_I32), (WASM_I32)) {
-    ovm_state_t *state;
-    wasm_store_t *store;
-    char path[4097];
-    u32 handle = 0;
-
-    state = live_state(runtime);
-    if (!state) {
-        results->data[0] = WASM_I32_VAL(0);
-        return NULL;
-    }
-    if (copy_guest_str(runtime, params, 0, 1, path, 4096) != 0) {
-        set_error(runtime, "dlopen path is empty or too long");
-        results->data[0] = WASM_I32_VAL(0);
-        return NULL;
-    }
-    store = runtime->wasm_store ? runtime->wasm_store : runtime->wasm_instance->store;
+static u32 open_dylib(OnyxRuntime *runtime, const wasm_val_vec_t *params, bool from_bytes) {
+    ovm_state_t *state = live_state(runtime);
+    if (!state) return 0;
+    wasm_store_t *store = runtime->wasm_store ? runtime->wasm_store : runtime->wasm_instance->store;
     if (!store) {
         set_error(runtime, "dlopen before runtime initialization");
-        results->data[0] = WASM_I32_VAL(0);
-        return NULL;
+        return 0;
     }
     if (state->program->linking) {
         set_error(runtime, "recursive library load or close");
-    } else if (state->program->last_dylib_handle == UINT32_MAX) {
-        set_error(runtime, "library handles exhausted");
-    } else {
-        state->program->linking = true;
-        handle = load_dylib(runtime, state, store, path);
-        state->program->linking = false;
+        return 0;
     }
-    results->data[0] = WASM_I32_VAL((i32) handle);
+    if (state->program->last_dylib_handle == UINT32_MAX) {
+        set_error(runtime, "library handles exhausted");
+        return 0;
+    }
+
+    wasm_byte_vec_t binary = {0};
+    if (from_bytes) {
+        if (params->size != 2) {
+            set_error(runtime, "expected dylib address and size");
+            return 0;
+        }
+        u32 offset = params->data[0].of.i32;
+        u32 size = params->data[1].of.i32;
+        if (!offset || size < 8 || size > DYLIB_MAX_SIZE || (i64)offset + size > state->engine->memory_size) {
+            set_error(runtime, "invalid dylib byte range");
+            return 0;
+        }
+        // Relocations patch the image and guest allocations can move linear memory.
+        binary.size = size;
+        binary.data = bh_alloc_array(bh_heap_allocator(), wasm_byte_t, size);
+        if (!binary.data) {
+            set_error(runtime, "out of memory");
+            return 0;
+        }
+        bh_memcpy(binary.data, (u8 *)state->engine->memory + offset, size);
+    } else {
+        char path[4097];
+        if (copy_guest_str(runtime, params, 0, 1, path, 4096) != 0) {
+            set_error(runtime, "dlopen path is empty or too long");
+            return 0;
+        }
+        if (read_dylib(runtime, path, &binary) != 0) return 0;
+    }
+
+    state->program->linking = true;
+    u32 handle = load_dylib(runtime, state, store, binary);
+    state->program->linking = false;
+    bh_free(bh_heap_allocator(), binary.data);
+    return handle;
+}
+
+ONYX_DEF(__dlopen, (WASM_I32, WASM_I32), (WASM_I32)) {
+    results->data[0] = WASM_I32_VAL((i32) open_dylib(runtime, params, false));
+    return NULL;
+}
+
+ONYX_DEF(__dlopen_bytes, (WASM_I32, WASM_I32), (WASM_I32)) {
+    results->data[0] = WASM_I32_VAL((i32) open_dylib(runtime, params, true));
     return NULL;
 }
 
@@ -1573,6 +1598,7 @@ ONYX_DEF(__ovm_mark_ready, (), ()) {
 
 ONYX_LIBRARY {
     ONYX_FUNC(__dlopen)
+    ONYX_FUNC(__dlopen_bytes)
     ONYX_FUNC(__dlclose)
     ONYX_FUNC(__dlsym_data)
     ONYX_FUNC(__dlsym_func)

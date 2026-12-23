@@ -15,6 +15,8 @@ use core
     #foreign "ovm" {
         /// Opens a module from a path given as an address and byte count.
         __dlopen :: (path_data: rawptr, path_len: u32) -> u32 ---
+        /// Opens a module from a buffer in linear memory.
+        __dlopen_bytes :: (data: rawptr, size: u32) -> u32 ---
         /// Releases the loader reference identified by this handle.
         __dlclose :: (handle: u32) -> bool ---
         /// Looks up an exported data address by name.
@@ -56,6 +58,12 @@ use core
     /// Loads a shared module by path. A zero handle indicates failure. Consult `last_error` for details.
     load_library :: (path: str) -> u32 {
         return __dlopen(path.data, cast(u32) path.count);
+    }
+
+    /// Loads a relocatable WebAssembly library from memory. The caller may
+    /// reuse or free the bytes immediately. On failure returns zero and sets last_error().
+    load_library_from_bytes :: (bytes: [] u8) -> u32 {
+        return __dlopen_bytes(bytes.data, cast(u32) bytes.count);
     }
 
     // Stop all threads using this library before closing it. A replacement

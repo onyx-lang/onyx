@@ -41,18 +41,11 @@ main :: () {
         return;
     }
 
-    wasm := b->generate_output(.WASM);
-    switch wasm {
-        case .None {
-            println("fail: no wasm");
-            return;
-        }
-        case .Some as bytes {
-            if !os.File.write_contents("/tmp/onyx-dynlink-plugin.wasm", bytes) {
-                println("fail: plugin was not written");
-                return;
-            }
-        }
+    bytes := b->generate_output(.WASM)->unwrap();
+    defer delete(&bytes);
+    if !os.File.write_contents("/tmp/onyx-dynlink-plugin.wasm", bytes) {
+        println("fail: plugin was not written");
+        return;
     }
 
     missing := load_library("tests/dynlink/no-such-plugin.wasm");
@@ -166,6 +159,21 @@ main :: () {
         println("fail: missing symbol error");
         return;
     }
+
+    assert(close_library(h), "close file library");
+    assert(load_library_from_bytes("") == 0 && last_error().count > 0, "empty library");
+
+    original := str.copy(bytes);
+    defer str.free(original);
+    h = load_library_from_bytes(bytes);
+    assert(h != 0 && init_hits == 2, "load library from bytes");
+    assert(bytes == original, "relocation modified the input");
+    double_all := lookup_function(h, "double_all", #type ([] i32) -> void);
+    assert(double_all.__funcidx != 0, "missing double_all");
+    numbers := i32.[3, 7, 21];
+    double_all(numbers);
+    assert(numbers[0] == 6 && numbers[1] == 14 && numbers[2] == 42, "slice mutation");
+    assert(close_library(h), "close memory library");
 
     println("ok");
 }

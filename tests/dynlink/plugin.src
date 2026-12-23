@@ -7,6 +7,10 @@ add :: (a: i32, b: i32) -> i32 {
 }
 #export "add" add
 
+#export "double_all" (values: [] i32) {
+    for &v in values do *v = add(*v, *v);
+}
+
 alloc_block :: () -> rawptr {
     p := raw_alloc(alloc.heap_allocator, 20000, 16);
     if p == null do return null;

@@ -241,19 +241,17 @@ static u32 align_log2(u32 a) {
     return l;
 }
 
-static b32 function_type_is_c_abi(Type *ft) {
+static b32 can_export_function(Type *ft, b32 dylib) {
     if (!ft || ft->kind != Type_Kind_Function) return 0;
     if (ft->Function.vararg_arg_pos >= 0) return 0;
-
-    // I don't think this constraint is necessary, as compound types follow the existing
-    // C calling convention of by pointer in the first argument slot.
-    //
-    // Type *ret = ft->Function.return_type;
-    // if (ret && type_is_compound(ret)) return 0;
 
     for (u16 i = 0; i < ft->Function.param_count; i++) {
         Type *p = ft->Function.params[i];
         if (!p) return 0;
+        // Both sides of an Onyx dylib call lower a slice to (data, count).
+        // Ordinary object exports still need to follow the C ABI.
+        while (p->kind == Type_Kind_Distinct) p = p->Distinct.base_type;
+        if (dylib && p->kind == Type_Kind_Slice) continue;
         if (type_get_param_pass(p) == Param_Pass_By_Multiple_Values) return 0;
     }
     return 1;
@@ -645,9 +643,10 @@ static void collect_image(ObjImage *img) {
             werr(img, pos, "Export '%s' is not a function defined in this compilation.", copy_token(alloc, patch->token_related_to_patch));
             continue;
         }
-        if (!function_type_is_c_abi(fn->type)) {
+        if (!can_export_function(fn->type, img->dylib)) {
             werr(img, pos,
-                "Export '%s' uses a slice, multiple return values, or a variadic parameter, so it cannot be written to a wasm object.",
+                img->dylib ? "Export '%s' uses an unsupported multi-value or variadic parameter in a wasm dylib."
+                           : "Export '%s' uses a multi-value parameter (such as a slice) or a variadic parameter, so it cannot be written to a wasm object.",
                 copy_token(alloc, patch->token_related_to_patch));
             continue;
         }
