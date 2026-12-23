@@ -45,17 +45,39 @@ package builtin
 memory_equal :: (a: rawptr, b: rawptr, count: i32) -> bool #intrinsic --- // So we don't have to include core.intrinsics
 
 /// Applies a code block to corresponding elements of two fixed arrays and returns a new array.
-__array_op_array :: macro (l, r: [$N]$T, $body: Code) -> [N]T {
-    res: [N]T;
-    for 0..N do res[it] = #unquote body(l[it], r[it]);
-    return res;
+__array_op_array :: #match {
+    macro (l, r: [$N]$T, $body: Code) -> [N]T where N <= 4 {
+        res: [N]T;
+        #if N >= 1 { res[0] = #unquote body(l[0], r[0]); }
+        #if N >= 2 { res[1] = #unquote body(l[1], r[1]); }
+        #if N >= 3 { res[2] = #unquote body(l[2], r[2]); }
+        #if N >= 4 { res[3] = #unquote body(l[3], r[3]); }
+        return res;
+    }
+
+    macro (l, r: [$N]$T, $body: Code) -> [N]T where N <= 4 {
+        res: [N]T;
+        for 0..N do res[it] = #unquote body(l[it], r[it]);
+        return res;
+    }
 }
 
 /// Applies a code block to each fixed-array element and the same scalar.
-__array_op_scalar :: macro (l: [$N]$T, r: T, $body: Code) -> [N]T {
-    res: [N]T;
-    for 0..N do res[it] = #unquote body(l[it], r);
-    return res;
+__array_op_scalar :: #match {
+    macro (l: [$N]$T, r: T, $body: Code) -> [N]T where N <= 4 {
+        res: [N]T;
+        #if N >= 1 { res[0] = #unquote body(l[0], r); }
+        #if N >= 2 { res[1] = #unquote body(l[1], r); }
+        #if N >= 3 { res[2] = #unquote body(l[2], r); }
+        #if N >= 4 { res[3] = #unquote body(l[3], r); }
+        return res;
+    }
+
+    macro (l: [$N]$T, r: T, $body: Code) -> [N]T {
+        res: [N]T;
+        for 0..N do res[it] = #unquote body(l[it], r);
+        return res;
+    }
 }
 
 
