@@ -10,7 +10,9 @@
     typedef sem_t semaphore;
 
     static inline semaphore* semaphore_create(const char *name, int oflag, mode_t mode, unsigned int value) {
-        return sem_open(name, oflag, mode, value);
+        semaphore *sem = bh_alloc(bh_heap_allocator(), sizeof(*sem));
+        sem_init(sem, 0, value);
+        return sem;
     }
 
     static inline void semaphore_wait(semaphore* sem) {
@@ -223,6 +225,7 @@ typedef struct debug_type_info_t {
 } debug_type_info_t;
 
 typedef struct debug_info_t {
+    bh_managed_heap heap;
     bh_allocator alloc;
 
     bool has_debug_info;
@@ -358,7 +361,6 @@ typedef struct debug_thread_state_t {
 
     u32 last_breakpoint_hit;
 
-    u32 state_change_write_fd;
 } debug_thread_state_t;
 
 //
@@ -371,7 +373,7 @@ typedef struct debug_state_t {
     bh_arena tmp_arena;
     bh_allocator tmp_alloc;
 
-    char *listen_path;
+    const char *listen_path;
 
     debug_info_t *info;
     struct ovm_engine_t *ovm_engine;
@@ -383,23 +385,27 @@ typedef struct debug_state_t {
     bh_arr(debug_breakpoint_t) breakpoints;
 
 #if defined(_BH_WINDOWS)
-    HANDLE debug_thread;
+    HANDLE debug_thread, state_changed;
+    CRITICAL_SECTION threads_lock;
+    volatile LONG debug_thread_running;
+    uintptr_t listen_socket_fd, client_fd;
 #else
     pthread_t debug_thread;
+    pthread_mutex_t threads_lock;
+    _Atomic bool debug_thread_running;
+    int listen_socket_fd, client_fd;
+    int state_change_pipes[2];
 #endif
-    bool debug_thread_running;
-
-    u32 listen_socket_fd;
-    u32 client_fd;
-
+    bool launched;
     bh_buffer send_buffer;
-
-    u32 state_change_pipes[2];
 } debug_state_t;
 
 void debug_host_init(debug_state_t *debug, struct ovm_engine_t *ovm_engine);
+void debug_host_destroy(debug_state_t *);
+void debug_host_notify(debug_state_t *);
 void debug_host_start(debug_state_t *debug);
 void debug_host_stop(debug_state_t *debug);
+void debug_host_unregister_thread(debug_state_t *, debug_thread_state_t *);
 u32  debug_host_register_thread(debug_state_t *debug, struct ovm_state_t *ovm_state);
 debug_thread_state_t *debug_host_lookup_thread(debug_state_t *debug, u32 id);
 

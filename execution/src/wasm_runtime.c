@@ -1,8 +1,14 @@
-#include "bh.h"
-#include "utils.h"
-#include "astnodes.h"
-#include "wasm.h"
-#include "onyx_library.h"
+#include "onyx_execution.h"
+#include <stdio.h>
+
+#ifdef ONYX_RUNTIME_LIBRARY
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
+#include "wasm_runtime.h"
+#include "native_library.h"
 
 #ifdef USE_DYNCALL
     #include "dyncall.h"
@@ -10,7 +16,9 @@
     static DCCallVM *dcCallVM;
 #endif
 
-#ifndef USE_OVM_DEBUGGER
+#ifdef ONYX_USE_OVM
+    #include "ovm_wasm_extensions.h"
+#else
     #include "wasmer.h"
 #endif
 
@@ -18,7 +26,6 @@
     #include <pthread.h>
     #include <signal.h>
     #include <sys/wait.h>
-    #include <dlfcn.h>
 #endif
 
 static wasm_config_t*    wasm_config;
@@ -49,6 +56,26 @@ b32 wasm_name_starts_with(const wasm_name_t* name, const char *prefix) {
     return !strncmp(name->data, prefix, prefix_size);
 }
 
+#ifndef ONYX_USE_OVM
+// The process runner creates one Wasmer instance per thread. Borrow its
+// exports until that instance is destroyed, including on worker threads.
+static BH_THREAD_LOCAL wasm_extern_vec_t wasmer_exports;
+static BH_THREAD_LOCAL wasm_instance_t *wasmer_owner;
+
+static void delete_wasmer_instance(wasm_instance_t *instance) {
+    if (wasmer_owner == instance) {
+        wasm_extern_vec_delete(&wasmer_exports);
+        wasmer_owner = NULL;
+    }
+    wasm_instance_delete(instance);
+}
+
+static wasm_trap_t *wasmer_ready(const wasm_val_vec_t *args, wasm_val_vec_t *results) {
+    // Only OVM needs notification that its dynamic loader can call guest code.
+    return NULL;
+}
+#endif
+
 wasm_extern_t* wasm_extern_lookup_by_name(wasm_module_t* module, wasm_instance_t* instance, const char* name) {
     i32 name_len = strlen(name);
 
@@ -59,7 +86,7 @@ wasm_extern_t* wasm_extern_lookup_by_name(wasm_module_t* module, wasm_instance_t
         wasm_exporttype_t* export_type = export_types.data[i];
         const wasm_name_t* export_name = wasm_exporttype_name(export_type);
 
-        if (!strncmp(export_name->data, name, name_len)) {
+        if (export_name->size == (size_t)name_len && !memcmp(export_name->data, name, name_len)) {
             idx = i;
             break;
         }
@@ -67,10 +94,19 @@ wasm_extern_t* wasm_extern_lookup_by_name(wasm_module_t* module, wasm_instance_t
 
     wasm_extern_t *result = NULL;
     if (idx != -1) {
+#ifndef ONYX_USE_OVM
+        if (!wasmer_owner) {
+            wasm_instance_exports(instance, &wasmer_exports);
+            wasmer_owner = instance;
+        }
+        if (wasmer_owner == instance && idx < (i32)wasmer_exports.size)
+            result = wasmer_exports.data[idx];
+#else
         wasm_extern_vec_t exports;
         wasm_instance_exports(instance, &exports);
         if (idx < (i32) exports.size) result = exports.data[idx];
         wasm_extern_vec_delete(&exports);
+#endif
     }
     wasm_exporttype_vec_delete(&export_types);
     return result;
@@ -81,92 +117,61 @@ typedef struct LinkLibraryContext {
     bh_arr(char *) library_paths;
 } LinkLibraryContext;
 
+// Only the process runner supports original libraries with a global runtime.
+typedef struct LegacyDefinition {
+    char *module_name;
+    char *import_name;
+    wasm_func_callback_t func;
+    WasmValkindBuffer *params;
+    WasmValkindBuffer *results;
+} LegacyDefinition;
 
-static void *locate_symbol_in_dynamic_library_raw(char *libname, char *sym) {
-#if defined(_BH_LINUX) || defined(_BH_DARWIN)
-    /* The onyx binary and native exes statically link these libraries and
-       export only onyx_library_* so dlsym on the main executable can see them. */
-    void *self = dlopen(NULL, RTLD_LAZY);
-    if (self) {
-        void *from_exe = dlsym(self, sym);
-        if (from_exe) return from_exe;
-    }
+typedef struct NativeBinding {
+    OnyxRuntime *runtime;
+    WasmFuncDefinition def;
+    wasm_func_callback_t legacy;
+} NativeBinding;
 
-    void* handle = dlopen(libname, RTLD_LAZY);
-    if (handle == NULL) {
-        printf("dlopen(): %s\n", dlerror());
+static wasm_trap_t *invoke_native(void *env, const wasm_val_vec_t *args, wasm_val_vec_t *results) {
+    NativeBinding *b = env;
+    return b->def.func(b->runtime, args, results);
+}
+
+static NativeBinding *onyx_load_library(LinkLibraryContext *ctx, char *name) {
+    NativeLibrary lib;
+    const char *error = load_native_library(&lib, name, ctx->library_paths, NULL);
+    if (error) {
+        fprintf(stderr, "%s for '%s'\n", error, name);
         return NULL;
     }
 
-    return dlsym(handle, sym);
-#endif
-
-#ifdef _BH_WINDOWS
-    HMODULE handle = LoadLibraryA(libname);
-    if (handle == NULL) {
-        return NULL;
+    // Keep one stable environment per function until all workers are gone.
+    // A null runtime terminates the array for both callback layouts.
+    LegacyDefinition **legacy = lib.legacy ? lib.legacy(&wasm_runtime) : NULL;
+    if (!lib.functions && !legacy) return NULL;
+    size_t count = 0;
+    while (legacy ? legacy[count] != NULL : lib.functions[count] != NULL) count++;
+    NativeBinding *bindings = calloc(count + 1, sizeof(*bindings));
+    if (!bindings) return NULL;
+    for (size_t i = 0; i < count; i++) {
+        bindings[i].runtime = &wasm_runtime;
+        if (legacy) {
+            LegacyDefinition *d = legacy[i];
+            bindings[i].def = (WasmFuncDefinition){d->module_name, d->import_name, NULL, d->params, d->results};
+            bindings[i].legacy = d->func;
+        } else {
+            bindings[i].def = *lib.functions[i];
+        }
     }
-
-    return GetProcAddress(handle, sym);
-#endif
-
-    return NULL;
+    return bindings;
 }
 
-static void *locate_symbol_in_dynamic_library(LinkLibraryContext *ctx, char *libname, char *sym) {
-    char *library_name;
-    bh_allocator alloc = bh_heap_allocator();
+static void lookup_and_load_custom_libraries(LinkLibraryContext *ctx, bh_arr(NativeBinding *)* p_out) {
+    bh_arr(NativeBinding *) out = *p_out;
 
-    #ifdef _BH_LINUX
-    library_name = bh_lookup_file(libname, ".", ".so", (const char **) ctx->library_paths, NULL, alloc);
-    #endif
-
-    #ifdef _BH_DARWIN
-    library_name = bh_lookup_file(libname, ".", ".dylib", (const char **) ctx->library_paths, NULL, alloc);
-    #endif
-
-    #ifdef _BH_WINDOWS
-    library_name = bh_lookup_file(libname, ".", ".dll", (const char **) ctx->library_paths, NULL, alloc);
-    #endif
-
-    return locate_symbol_in_dynamic_library_raw(library_name, sym);
-}
-
-typedef void *(*LinkLibraryer)(OnyxRuntime *runtime);
-
-static WasmFuncDefinition** onyx_load_library(LinkLibraryContext *ctx, char *name) {
-    #if defined(_BH_LINUX) || defined(_BH_DARWIN)
-        #define DIR_SEPARATOR '/'
-    #endif
-    #ifdef _BH_WINDOWS
-        #define DIR_SEPARATOR '\\'
-    #endif
-
-    char *library = name;
-    fori (i, 0, (i32) strlen(name)) {
-        if (name[i] == DIR_SEPARATOR) library = &name[i + 1];
-    }
-
-    char *library_load_name_tmp = bh_bprintf("onyx_library_%s", library);
-    char *library_load_name = alloca(strlen(library_load_name_tmp) + 1);
-    strcpy(library_load_name, library_load_name_tmp);
-
-    LinkLibraryer library_load = locate_symbol_in_dynamic_library(ctx, name, library_load_name);
-    if (library_load == NULL) {
-        printf("ERROR RESOLVING '%s'\n", library_load_name);
-        return NULL;
-    }
-
-    return library_load(runtime);
-}
-
-static void lookup_and_load_custom_libraries(LinkLibraryContext *ctx, bh_arr(WasmFuncDefinition **)* p_out) {
-    bh_arr(WasmFuncDefinition **) out = *p_out;
-
-    char *onyx_path = getenv("ONYX_PATH");
-    if (onyx_path) {
-        bh_arr_push(ctx->library_paths, bh_aprintf(bh_heap_allocator(), "%s/lib", onyx_path));
-    }
+    char dir[4096];
+    if (onyx_library_directory(dir, sizeof(dir)))
+        bh_arr_push(ctx->library_paths, bh_strdup(bh_heap_allocator(), dir));
 
     bh_buffer wasm_bytes = ctx->wasm_bytes;
 
@@ -186,7 +191,7 @@ static void lookup_and_load_custom_libraries(LinkLibraryContext *ctx, bh_arr(Was
                     u64 lib_path_length = uleb128_to_uint(wasm_bytes.data, &cursor);
                     lib_path_length = bh_min(lib_path_length, 512);
 
-                    char *lib_path = malloc(lib_path_length);
+                    char *lib_path = bh_alloc(bh_heap_allocator(), lib_path_length + 1);
                     strncpy(lib_path, (const char *) wasm_bytes.data + cursor, lib_path_length);
                     lib_path[lib_path_length] = '\0';
                     bh_path_convert_separators(lib_path);
@@ -201,12 +206,12 @@ static void lookup_and_load_custom_libraries(LinkLibraryContext *ctx, bh_arr(Was
                     u64 lib_name_length = uleb128_to_uint(wasm_bytes.data, &cursor);
                     lib_name_length = bh_min(lib_name_length, 256);
 
-                    char library_name[256];
+                    char library_name[257];
                     strncpy(library_name, (const char *) wasm_bytes.data + cursor, lib_name_length);
                     library_name[lib_name_length] = '\0';
                     cursor += lib_name_length;
 
-                    WasmFuncDefinition** lib = onyx_load_library(ctx, library_name);
+                    NativeBinding *lib = onyx_load_library(ctx, library_name);
                     if (lib) {
                         bh_arr_push(out, lib);
                     }
@@ -244,6 +249,7 @@ static int dyncall_wasm_arg_count(const char *types) {
 
 static wasm_trap_t *__wasm_dyncall(void *env, const wasm_val_vec_t *args, wasm_val_vec_t *res) {
     DynCallContext *ctx = env;
+    OnyxRuntime *runtime = &wasm_runtime;
     dcReset(dcCallVM);
 
     // An aggregate return is a leading wasm pointer that the type string
@@ -316,7 +322,7 @@ static wasm_func_t *link_and_prepare_dyncall_function(
         dynamic_types[write_index] = function_name.data[index];
     }
 
-    void (*func)() = locate_symbol_in_dynamic_library_raw(lib_name, func_name);
+    void (*func)() = load_native_symbol(lib_name, func_name);
     if (!func) return NULL;
 
     wasm_functype_t *functype = wasm_externtype_as_functype(type);
@@ -394,7 +400,7 @@ static DCsigchar __wasm_dyncallback(DCCallback *cb, DCArgs *args, DCValue *resul
     return ctx->sig[arg_count + 1];
 }
 
-static void (* wasm_func_from_idx(wasm_table_t *func_table, unsigned int index, char *signature))(void) {
+static void (*wasm_func_from_idx(wasm_table_t *func_table, unsigned int index, char *signature))(void) {
     wasm_ref_t *func_ref = wasm_table_get(func_table, index);
     assert(func_ref); // TODO: Switch to trap
 
@@ -409,7 +415,7 @@ static void (* wasm_func_from_idx(wasm_table_t *func_table, unsigned int index, 
 
 #endif // USE_DYNCALL
 
-static char *lookup_func_name_in_name_section(u32 funcidx, i32 name_section, i32 *out_len) {
+static char *lookup_func_name_in_name_section(bh_buffer bytes, u32 funcidx, i32 name_section, i32 *out_len) {
     if (name_section == 0) return NULL;
 
     i32 cursor = name_section;
@@ -417,16 +423,16 @@ static char *lookup_func_name_in_name_section(u32 funcidx, i32 name_section, i32
     // This is not the most robust checking, since there are other name
     // subsections that could come before the func section. For the
     // moment, Onyx only produces the func subsection in output_name_section.
-    u32 name_kind = uleb128_to_uint(wasm_raw_bytes.data, &cursor);
+    u32 name_kind = uleb128_to_uint(bytes.data, &cursor);
     if (name_kind == 1) {
-        u32 func_count = uleb128_to_uint(wasm_raw_bytes.data, &cursor);
+        u32 func_count = uleb128_to_uint(bytes.data, &cursor);
         fori (i, 0, func_count) {
-            u32 idx = uleb128_to_uint(wasm_raw_bytes.data, &cursor);
-            u32 len = uleb128_to_uint(wasm_raw_bytes.data, &cursor);
+            u32 idx = uleb128_to_uint(bytes.data, &cursor);
+            u32 len = uleb128_to_uint(bytes.data, &cursor);
 
             if (idx == funcidx) {
                 *out_len = len;
-                return (char *) &wasm_raw_bytes.data[cursor];
+                return (char *) &bytes.data[cursor];
             }
 
             cursor += len;
@@ -436,7 +442,7 @@ static char *lookup_func_name_in_name_section(u32 funcidx, i32 name_section, i32
     return NULL;
 }
 
-static void onyx_print_trap(wasm_trap_t* trap) {
+static void print_trap(wasm_trap_t *trap, bh_buffer bytes) {
     wasm_message_t msg;
     wasm_trap_message(trap, &msg);
     bh_printf("TRAP: %b\n", msg.data, msg.size);
@@ -445,14 +451,14 @@ static void onyx_print_trap(wasm_trap_t* trap) {
     i32 name_section = 0;
 
     i32 cursor = 8; // skip the magic number and version
-    while (cursor < wasm_raw_bytes.length) {
-        u64 section_number = uleb128_to_uint(wasm_raw_bytes.data, &cursor);
-        u64 section_size   = uleb128_to_uint(wasm_raw_bytes.data, &cursor);
+    while (cursor < bytes.length) {
+        u64 section_number = uleb128_to_uint(bytes.data, &cursor);
+        u64 section_size   = uleb128_to_uint(bytes.data, &cursor);
 
         i32 section_start = cursor;
         if (section_number == 0) {
-            u64 name_len = uleb128_to_uint(wasm_raw_bytes.data, &cursor);
-            if (!strncmp((const char *) wasm_raw_bytes.data + cursor, "name", name_len)) {
+            u64 name_len = uleb128_to_uint(bytes.data, &cursor);
+            if (!strncmp((const char *) bytes.data + cursor, "name", name_len)) {
                 cursor += name_len;
                 name_section = cursor;
                 break;
@@ -470,7 +476,7 @@ static void onyx_print_trap(wasm_trap_t* trap) {
         i32 mod_offset = wasm_frame_module_offset(frames.data[i]);
 
         i32   func_name_length;
-        char* func_name = lookup_func_name_in_name_section(func_idx, name_section, &func_name_length);
+        char* func_name = lookup_func_name_in_name_section(bytes, func_idx, name_section, &func_name_length);
 
         if (func_name) {
             bh_printf("    func[%d]:%p at %b\n", func_idx, mod_offset, func_name, func_name_length);
@@ -480,13 +486,23 @@ static void onyx_print_trap(wasm_trap_t* trap) {
     }
 }
 
+static void onyx_print_trap(wasm_trap_t *trap) { print_trap(trap, wasm_raw_bytes); }
+
+#ifdef ONYX_USE_OVM
+// The process runner's name section belongs to a different module.
+void print_embedded_trap(wasm_trap_t *trap) { print_trap(trap, (bh_buffer){0}); }
+#endif
+
 static void cleanup_wasm_objects() {
-    if (wasm_instance) wasm_instance_delete(wasm_instance);
+    if (wasm_instance) wasm_runtime.wasm_instance_delete(wasm_instance);
     if (wasm_module) wasm_module_delete(wasm_module);
     if (wasm_store)  wasm_store_delete(wasm_store);
     if (wasm_engine) wasm_engine_delete(wasm_engine);
     wasm_extern_vec_delete(&wasm_imports);
 
+#ifdef ONYX_USE_OVM
+    if (wasm_config) wasm_config_delete(wasm_config);
+#endif
     wasm_config = NULL;
     wasm_instance = NULL;
     wasm_module = NULL;
@@ -501,7 +517,7 @@ static wasm_trap_t *__error_on_call(void *env, const wasm_val_vec_t *args, wasm_
     return NULL;
 }
 
-static wasm_func_t *wasm_func_from_definition(WasmFuncDefinition *cf) {
+wasm_functype_t *native_function_type(WasmFuncDefinition *cf) {
     wasm_valtype_vec_t wasm_params;
     wasm_valtype_vec_new_uninitialized(&wasm_params, cf->params->count);
     fori (k, 0, cf->params->count) wasm_params.data[k] = wasm_valtype_new(cf->params->types[k]);
@@ -510,40 +526,26 @@ static wasm_func_t *wasm_func_from_definition(WasmFuncDefinition *cf) {
     wasm_valtype_vec_new_uninitialized(&wasm_results, cf->results->count);
     fori (k, 0, cf->results->count) wasm_results.data[k] = wasm_valtype_new(cf->results->types[k]);
 
-    wasm_functype_t *wasm_functype = wasm_functype_new(&wasm_params, &wasm_results);
-    return wasm_func_new(wasm_store, wasm_functype, cf->func);
+    return wasm_functype_new(&wasm_params, &wasm_results);
 }
 
-#ifdef USE_OVM_DEBUGGER
-extern int ovm_find_named_func(wasm_instance_t *instance, const char *qualified);
-extern int ovm_bind_named_host_func(wasm_instance_t *instance, const char *qualified, wasm_func_t *func);
+static wasm_func_t *wasm_func_from_definition(void *data, WasmFuncDefinition *def) {
+    NativeBinding *binding = data;
+    wasm_functype_t *wasm_functype = native_function_type(def);
+    if (binding->legacy) return wasm_func_new(wasm_store, wasm_functype, binding->legacy);
+    return wasm_func_new_with_env(wasm_store, wasm_functype, invoke_native, binding, NULL);
+}
 
-// link_wasm_imports only binds functions the host wasm referenced. A dylib
-// looks the rest up by "module.import", so publish every library function
-// under that name.
-static void publish_native_library_funcs(bh_arr(WasmFuncDefinition **) linkable_functions) {
-    bh_arr_each(WasmFuncDefinition **, library_funcs, linkable_functions) {
-        WasmFuncDefinition **pcurrent_function = *library_funcs;
+#ifdef ONYX_USE_OVM
 
-        while (*pcurrent_function != NULL) {
-            WasmFuncDefinition *cf = *pcurrent_function;
-            char qualified[1024];
-            int wrote;
-            wasm_func_t *func;
-
-            pcurrent_function += 1;
-            if (!cf->module_name || !cf->import_name) continue;
-            if (!cf->module_name[0] || !cf->import_name[0]) continue;
-
-            wrote = snprintf(qualified, sizeof qualified, "%s.%s", cf->module_name, cf->import_name);
-            if (wrote < 0 || wrote >= (int) sizeof qualified) continue;
-            if (ovm_find_named_func(wasm_instance, qualified) >= 0) continue;
-
-            func = wasm_func_from_definition(cf);
-            if (!func) continue;
-            ovm_bind_named_host_func(wasm_instance, qualified, func);
-        }
-    }
+// Dylibs may use native functions absent from the main module's imports.
+void publish_native_func(wasm_instance_t *instance, WasmFuncDefinition *def, NativeFactory create, void *data) {
+    if (!def->module_name || !*def->module_name || !def->import_name || !*def->import_name) return;
+    char name[1024];
+    int n = snprintf(name, sizeof(name), "%s.%s", def->module_name, def->import_name);
+    if (n < 0 || n >= (int)sizeof(name) || ovm_find_named_func(instance, name) >= 0) return;
+    wasm_func_t *func = create(data, def);
+    if (func) ovm_bind_named_host_func(instance, name, func);
 }
 #endif
 
@@ -551,7 +553,7 @@ static void publish_native_library_funcs(bh_arr(WasmFuncDefinition **) linkable_
 // This could be cleaned up a bit, as this function directly modifies various global variables.
 // Those being wasm_memory and wasm_imports.
 static b32 link_wasm_imports(
-        bh_arr(WasmFuncDefinition **) linkable_functions,
+        bh_arr(NativeBinding *) linkable_functions,
         LinkLibraryContext *lib_ctx,
         wasm_module_t *wasm_module)
 {
@@ -566,6 +568,13 @@ static b32 link_wasm_imports(
 
         wasm_extern_t* import = NULL;
 
+#ifndef ONYX_USE_OVM
+        if (wasm_name_equals_string(module_name, "ovm") && wasm_name_equals_string(import_name, "__ovm_mark_ready")) {
+            const wasm_functype_t *type = wasm_externtype_as_functype_const(wasm_importtype_type(module_imports.data[i]));
+            import = wasm_func_as_extern(wasm_func_new(wasm_store, type, wasmer_ready));
+            goto import_found;
+        }
+#endif
         if (wasm_name_equals_string(module_name, "onyx")) {
             if (wasm_name_equals_string(import_name, "memory")) {
                 if (wasm_memory == NULL) {
@@ -599,7 +608,9 @@ static b32 link_wasm_imports(
             );
 
             if (!wasm_func) {
-                goto bad_import;
+                bh_printf("Unable to find import '%b.%b'.\n", module_name->data, module_name->size, import_name->data, import_name->size);
+                wasm_importtype_vec_delete(&module_imports);
+                return 0;
             }
 
             import = wasm_func_as_extern(wasm_func);
@@ -607,17 +618,14 @@ static b32 link_wasm_imports(
         }
 #endif
 
-        bh_arr_each(WasmFuncDefinition **, library_funcs, linkable_functions) {
-            WasmFuncDefinition **pcurrent_function = *library_funcs;
-            while (*pcurrent_function != NULL) {
-                WasmFuncDefinition *cf = *pcurrent_function;
+        bh_arr_each(NativeBinding *, library, linkable_functions) {
+            for (NativeBinding *b = *library; b->runtime; b++) {
+                WasmFuncDefinition *cf = &b->def;
                 if (wasm_name_equals_string(module_name, cf->module_name) && wasm_name_equals_string(import_name, cf->import_name)) {
-                    wasm_func_t *wasm_func = wasm_func_from_definition(cf);
+                    wasm_func_t *wasm_func = wasm_func_from_definition(b, &b->def);
                     import = wasm_func_as_extern(wasm_func);
                     goto import_found;
                 }
-
-                pcurrent_function += 1;
             }
         }
 
@@ -639,16 +647,30 @@ static b32 link_wasm_imports(
 
     import_found:
         wasm_imports.data[i] = import;
-        continue;
-
-    bad_import:
-        bh_printf("Unable to find import '%b.%b'.\n", module_name->data, module_name->size, import_name->data, import_name->size);
-        wasm_importtype_vec_delete(&module_imports);
-        return 0;
     }
 
     wasm_importtype_vec_delete(&module_imports);
     return 1;
+}
+
+void init_native_runtime(OnyxRuntime *rt, void (*print_trap)(wasm_trap_t *)) {
+    // See comment in onyx_library.h about us being the linker.
+    rt->wasm_memory_data = &wasm_memory_data;
+    rt->wasm_extern_lookup_by_name = &wasm_extern_lookup_by_name;
+    rt->wasm_extern_as_func = &wasm_extern_as_func;
+    rt->wasm_func_call = &wasm_func_call;
+    rt->wasm_instance_new = &wasm_instance_new;
+#ifdef ONYX_USE_OVM
+    rt->wasm_instance_delete = &wasm_instance_delete;
+#else
+    rt->wasm_instance_delete = &delete_wasmer_instance;
+#endif
+    rt->wasm_store_new = &wasm_store_new;
+    rt->wasm_store_delete = &wasm_store_delete;
+    rt->onyx_print_trap = print_trap;
+#ifdef USE_DYNCALL
+    rt->wasm_func_from_idx = wasm_func_from_idx;
+#endif
 }
 
 void onyx_run_initialize(b32 debug_enabled, const char *debug_socket, b32 jit_enabled) {
@@ -658,34 +680,31 @@ void onyx_run_initialize(b32 debug_enabled, const char *debug_socket, b32 jit_en
         return;
     }
 
-#ifdef USE_OVM_DEBUGGER
-    void wasm_config_enable_debug(wasm_config_t *config, int value);
+#ifdef ONYX_USE_OVM
     wasm_config_enable_debug(wasm_config, debug_enabled);
 
     if (jit_enabled) {
-        void wasm_config_enable_jit(wasm_config_t *config, int value);
         wasm_config_enable_jit(wasm_config, 1);
     }
 
-    #if defined(_BH_LINUX) || defined(_BH_DARWIN)
-        i32 getpid();
-        i32 pid = getpid();
-
-        const char *socket_path = NULL;
-        if (debug_socket != NULL) {
-            socket_path = debug_socket;
-
-        } else {
-            char *env_path = getenv("ONYX_PATH");
-            socket_path = bh_aprintf(bh_heap_allocator(), "%s/debug.%d", env_path, pid);
+    if (debug_enabled) {
+        static char default_socket[4096];
+        if (!debug_socket) {
+#ifdef _BH_WINDOWS
+            char temp[MAX_PATH];
+            DWORD len = GetTempPathA(sizeof(temp), temp);
+            snprintf(default_socket, sizeof(default_socket), "%sdebug.%lu", len && len < sizeof(temp) ? temp : "", GetCurrentProcessId());
+#else
+            const char *root = getenv("ONYX_PATH");
+            snprintf(default_socket, sizeof(default_socket), "%s/debug.%d", root && *root ? root : "/tmp", getpid());
+#endif
+            debug_socket = default_socket;
         }
-
-        void wasm_config_set_listen_path(wasm_config_t *config, const char *listen_path);
-        wasm_config_set_listen_path(wasm_config, socket_path);
-    #endif
+        wasm_config_set_listen_path(wasm_config, debug_socket);
+    }
 #endif
 
-#ifndef USE_OVM_DEBUGGER
+#ifndef ONYX_USE_OVM
     (void) jit_enabled;
     if (debug_enabled) {
         printf("Warning: --debug does nothing if libovmwasm.so is not being used!\n");
@@ -710,23 +729,13 @@ void onyx_run_initialize(b32 debug_enabled, const char *debug_socket, b32 jit_en
         return;
     }
 
-    // See comment in onyx_library.h about us being the linker.
-    wasm_runtime.wasm_memory_data = &wasm_memory_data;
-    wasm_runtime.wasm_extern_lookup_by_name = &wasm_extern_lookup_by_name;
-    wasm_runtime.wasm_extern_as_func = &wasm_extern_as_func;
-    wasm_runtime.wasm_func_call = &wasm_func_call;
-    wasm_runtime.wasm_instance_new = &wasm_instance_new;
-    wasm_runtime.wasm_instance_delete = &wasm_instance_delete;
-    wasm_runtime.wasm_store_new = &wasm_store_new;
-    wasm_runtime.wasm_store_delete = &wasm_store_delete;
-    wasm_runtime.onyx_print_trap = &onyx_print_trap;
+    init_native_runtime(&wasm_runtime, onyx_print_trap);
 }
 
 b32 onyx_run_wasm_code(bh_buffer wasm_bytes, int argc, char *argv[]) {
-    runtime = &wasm_runtime;
     wasm_raw_bytes = wasm_bytes;
 
-    bh_arr(WasmFuncDefinition **) linkable_functions = NULL;
+    bh_arr(NativeBinding *) linkable_functions = NULL;
     bh_arr_new(bh_heap_allocator(), linkable_functions, 4);
 
     LinkLibraryContext lib_ctx;
@@ -738,29 +747,22 @@ b32 onyx_run_wasm_code(bh_buffer wasm_bytes, int argc, char *argv[]) {
     wasm_data.size = wasm_bytes.length;
     wasm_data.data = (wasm_byte_t *) wasm_bytes.data;
 
+    b32 success = 0;
     wasm_module = wasm_module_new(wasm_store, &wasm_data);
-    if (!wasm_module) {
-        cleanup_wasm_objects();
-        return 0;
-    }
+    if (!wasm_module) goto end;
 
     wasm_imports = (wasm_extern_vec_t) WASM_EMPTY_VEC;
-    if (!link_wasm_imports(linkable_functions, &lib_ctx, wasm_module)) {
-        return 0;
-    }
-
-    bh_arr_free(lib_ctx.library_paths);
+    if (!link_wasm_imports(linkable_functions, &lib_ctx, wasm_module)) goto end;
 
     wasm_trap_t* traps = NULL;
-
     wasm_instance = wasm_instance_new(wasm_store, wasm_module, &wasm_imports, &traps);
-    if (!wasm_instance) {
-        cleanup_wasm_objects();
-        return 0;
-    }
+    if (!wasm_instance) goto end;
 
-#ifdef USE_OVM_DEBUGGER
-    publish_native_library_funcs(linkable_functions);
+#ifdef ONYX_USE_OVM
+    bh_arr_each(NativeBinding *, library, linkable_functions) {
+        for (NativeBinding *b = *library; b->runtime; b++)
+            publish_native_func(wasm_instance, &b->def, wasm_func_from_definition, b);
+    }
 #endif
 
     wasm_runtime.wasm_engine = wasm_engine;
@@ -772,10 +774,6 @@ b32 onyx_run_wasm_code(bh_buffer wasm_bytes, int argc, char *argv[]) {
     wasm_runtime.wasm_func_table = wasm_extern_as_table(
         wasm_extern_lookup_by_name(wasm_module, wasm_instance, "__indirect_function_table")
     );
-
-#ifdef USE_DYNCALL
-    wasm_runtime.wasm_func_from_idx = wasm_func_from_idx;
-#endif
 
     wasm_runtime.argc = argc;
     wasm_runtime.argv = argv;
@@ -790,22 +788,36 @@ b32 onyx_run_wasm_code(bh_buffer wasm_bytes, int argc, char *argv[]) {
 
     wasm_trap_t *run_trap = wasm_func_call(start_func, &args, &results);
 
-#if 1
-    if (run_trap != NULL) onyx_print_trap(run_trap);
-#endif
-
-    goto end;
-
-    bh_printf("An error occured trying to run the WASM module...\n");
-
-#ifndef USE_OVM_DEBUGGER
-    i32 len = wasmer_last_error_length();
-    char *buf = alloca(len + 1);
-    wasmer_last_error_message(buf, len);
-    bh_printf("%b\n", buf, len);
-#endif
+    if (run_trap) onyx_print_trap(run_trap);
+    success = run_trap == NULL;
 
 end:
     cleanup_wasm_objects();
-    return run_trap == NULL;
+    bh_arr_each(NativeBinding *, library, linkable_functions) free(*library);
+    bh_arr_free(linkable_functions);
+    bh_arr_each(char *, path, lib_ctx.library_paths) bh_free(bh_heap_allocator(), *path);
+    bh_arr_free(lib_ctx.library_paths);
+    return success;
+}
+#endif // ONYX_RUNTIME_LIBRARY
+
+static void run_program(void *buffer, int32_t length, int argc, char **argv, int debug,
+                        const char *socket_path, int32_t jit_enabled) {
+#ifdef ONYX_RUNTIME_LIBRARY
+    onyx_run_initialize(debug, socket_path, jit_enabled);
+    bh_buffer bytes = {0};
+    bytes.data = buffer;
+    bytes.length = length;
+    onyx_run_wasm_code(bytes, argc, argv);
+#else
+    printf("ERROR: Cannot run WASM code. No runtime was configured at the time Onyx was built\n");
+#endif
+}
+
+void onyx_run_wasm(void *buffer, int32_t length, int argc, char **argv, int32_t jit_enabled) {
+    run_program(buffer, length, argc, argv, 0, NULL, jit_enabled);
+}
+
+void onyx_run_wasm_with_debug(void *buffer, int32_t length, int argc, char **argv, char *socket_path, int32_t jit_enabled) {
+    run_program(buffer, length, argc, argv, 1, socket_path, jit_enabled);
 }

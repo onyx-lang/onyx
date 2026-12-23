@@ -8,7 +8,6 @@ package onyx.toolchain
 #load "./toolchain_native.onyx"
 #load "./compilation_info.onyx"
 #load "./toolchain.onyx"
-
-
-
-
+#load "./embedding.onyx"
+#load "./embedding_calls.onyx"
+#load "./embedding_callbacks.onyx"

@@ -17,7 +17,11 @@ use runtime.platform { __output_string }
         //
         // Export a common initialization procedure that should
         // always be invoked before using anything in Onyx.
+        #if runtime == .Onyx {
+            #export "__onyx_embed_flush" () { core.__flush_stdio(); }
+        }
         #export "_initialize" () {
+            #if runtime == .Onyx do platform.__prepare_stdio();
             __runtime_initialize();
             context.thread_id = 0;
         }
@@ -188,6 +192,9 @@ __thread_initialize :: () {
 
     /// Finalizes a worker thread by its runtime identifier.
     _thread_exit :: (id: i32) {
+        // Release runtime-owned buffers while the worker still owns its TLS.
+        #if Use_Core_Helpers do delete(&core.stdio.print_stream);
+        alloc.__destroy_temp_allocator();
         core.thread.__exited(id);
     }
 }

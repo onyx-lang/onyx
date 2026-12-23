@@ -254,6 +254,7 @@ ovm_engine_t *ovm_engine_new_ex(ovm_store_t *store, bool reserve_large) {
     ovm_engine_t *engine = bh_alloc_item(store->heap_allocator, ovm_engine_t);
 
     engine->store = store;
+    engine->interrupt = NULL;
     engine->memory_size = 0;
     engine->memory_capacity = 0;
     engine->memory = NULL;
@@ -273,9 +274,22 @@ ovm_engine_t *ovm_engine_new_ex(ovm_store_t *store, bool reserve_large) {
     // this. Extra embedder stores skip the reservation and grow on demand.
     if (reserve_large) {
         i64 attempt_to_allocate = 1ull << 32;
+#if defined(_BH_WINDOWS)
+        // Reserve a stable address range without charging the system's
+        // commit limit for every byte of every VM before it starts.
+        while (attempt_to_allocate) {
+            engine->memory = VirtualAlloc(NULL, (size_t)attempt_to_allocate, MEM_RESERVE, PAGE_READWRITE);
+            if (engine->memory) {
+                engine->memory_capacity = attempt_to_allocate;
+                break;
+            }
+            attempt_to_allocate /= 2;
+        }
+#else
         while (!ovm_engine_memory_ensure_capacity(engine, attempt_to_allocate)) {
             attempt_to_allocate /= 2;
         }
+#endif
     }
 
     // Capacity is the mmap; WASM memory.size starts at the module minimum.
@@ -315,6 +329,28 @@ static void signal_handler(int signo, siginfo_t *info, void *context) {
 }
 #endif
 
+// Signed MIN % -1 is zero in Wasm. The corresponding division traps.
+bool ovm_check_division(ovm_state_t *state, ovm_instr_t *instr) {
+    u32 ty = OVM_INSTR_TYPE(*instr), op = OVM_INSTR_INSTR(*instr);
+    if (ty != OVM_TYPE_I32 && ty != OVM_TYPE_I64) return false;
+    ovm_slot_t *v = state->__frame_values;
+    i64 a = ty == OVM_TYPE_I32 ? v[instr->a].i32 : v[instr->a].i64;
+    i64 b = ty == OVM_TYPE_I32 ? v[instr->b].i32 : v[instr->b].i64;
+    if (!b) state->trap_message = "integer divide by zero";
+    else if (b == -1 && a == (ty == OVM_TYPE_I32 ? INT32_MIN : INT64_MIN) && (op == OVMI_DIV_S || op == OVMI_REM_S)) {
+        if (op == OVMI_REM_S) return true;
+        state->trap_message = "integer overflow";
+    } else return false;
+    longjmp(*state->trap_target, 1);
+}
+
+void ovm_check_interrupt(ovm_state_t *state) {
+    ovm_engine_t *engine = state->engine;
+    if (engine->interrupt && state->trap_target && engine->interrupt(engine->interrupt_data)) {
+        longjmp(*state->trap_target, 1);
+    }
+}
+
 void ovm_engine_enable_debug(ovm_engine_t *engine, debug_state_t *debug) {
     engine->debug = debug;
 
@@ -335,8 +371,28 @@ void ovm_engine_enable_debug(ovm_engine_t *engine, debug_state_t *debug) {
 #endif
 }
 
+i32 ovm_engine_grow(ovm_engine_t *engine, u32 pages) {
+    ovm_mutex_lock(&engine->atomic_mutex);
+    i64 size = engine->memory_size;
+    i64 next = size + (i64)pages * 65536;
+    // Embedded VMs may have other live threads with pinned memory pointers.
+    bool ok = (!engine->interrupt || next <= engine->memory_capacity) &&
+              ovm_engine_memory_ensure_capacity(engine, next);
+    if (ok) engine->memory_size = next;
+    ovm_mutex_unlock(&engine->atomic_mutex);
+    return ok ? (i32)(size / 65536) : -1;
+}
+
 bool ovm_engine_memory_ensure_capacity(ovm_engine_t *engine, i64 minimum_size) {
+#if defined(_BH_WINDOWS)
+    if (minimum_size <= engine->memory_size) return true;
+    if (minimum_size <= engine->memory_capacity) {
+        return VirtualAlloc((u8 *)engine->memory + engine->memory_size,
+                            (size_t)(minimum_size - engine->memory_size), MEM_COMMIT, PAGE_READWRITE) != NULL;
+    }
+#else
     if (engine->memory_capacity >= minimum_size) return true;
+#endif
 
     void *new_addr;
 
@@ -352,7 +408,7 @@ bool ovm_engine_memory_ensure_capacity(ovm_engine_t *engine, i64 minimum_size) {
         #elif defined(_BH_WINDOWS)
             new_addr = VirtualAlloc(NULL, (size_t)minimum_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
             if (new_addr == NULL) return false;
-            memcpy(new_addr, engine->memory, (size_t)engine->memory_capacity);
+            memcpy(new_addr, engine->memory, (size_t)engine->memory_size);
             VirtualFree(engine->memory, 0, MEM_RELEASE);
         #else
             // Darwin has no mremap. Map a new region, copy, then release the old one.
@@ -397,9 +453,9 @@ void ovm_engine_memory_copy(ovm_engine_t *engine, i64 target, void *data, i64 si
 //
 // This takes in a program because it needs to know how many registers to allocate.
 // Should there be another mechanism for this? or is this the most concise way?
-ovm_state_t *ovm_state_new(ovm_engine_t *engine, ovm_program_t *program) {
+ovm_state_t *ovm_state_new(ovm_engine_t *engine, ovm_program_t *program, bh_allocator alloc) {
     ovm_store_t *store = engine->store;
-    ovm_state_t *state = bh_alloc_item(store->arena_allocator, ovm_state_t);
+    ovm_state_t *state = bh_alloc_item(alloc, ovm_state_t);
 
     state->store = store;
     state->engine = engine;
@@ -418,15 +474,14 @@ ovm_state_t *ovm_state_new(ovm_engine_t *engine, ovm_program_t *program) {
     bh_arr_new(store->heap_allocator, state->registers, program->register_count);
     bh_arr_insert_end(state->registers, program->register_count);
 
-    state->param_buf = bh_alloc_array(store->arena_allocator, ovm_value_t, OVM_MAX_PARAM_COUNT);
+    state->param_buf = bh_alloc_array(alloc, ovm_value_t, OVM_MAX_PARAM_COUNT);
     state->param_count = 0;
 
     state->external_funcs = NULL;
     bh_arr_new(store->heap_allocator, state->external_funcs, 8);
 
     if (engine->debug) {
-        u32 thread_id = debug_host_register_thread(engine->debug, state);
-        state->debug = debug_host_lookup_thread(engine->debug, thread_id);
+        debug_host_register_thread(engine->debug, state);
     }
 
     return state;
@@ -435,6 +490,7 @@ ovm_state_t *ovm_state_new(ovm_engine_t *engine, ovm_program_t *program) {
 void ovm_state_delete(ovm_state_t *state) {
     ovm_store_t *store = state->store;
 
+    if (state->engine->debug) debug_host_unregister_thread(state->engine->debug, state->debug);
     bh_arr_free(state->numbered_values);
     bh_arr_free(state->stack_frames);
     bh_arr_free(state->registers);
@@ -580,6 +636,11 @@ ovm_value_t ovm_func_call(ovm_engine_t *engine, ovm_state_t *state, ovm_program_
     state->call_depth++;
     ovm_value_t result;
     if (setjmp(target) == 0) {
+#if defined(_MSC_VER) && defined(_M_X64)
+        // Generated frames have no Windows unwind tables. Restore the saved
+        // C context directly when a trap or cancellation crosses JIT code.
+        ((_JUMP_BUFFER *)target)->Frame = 0;
+#endif
         result = call_impl(engine, state, program, func_idx, param_count, params);
     } else {
         result = (ovm_value_t) { .type = OVM_TYPE_ERR };
@@ -618,15 +679,32 @@ static inline u64 rotr64(u64 value, u32 count) {
     return (value >> count) | (value << (-count & mask));
 }
 
+static void ovm_wait_for_debugger(ovm_state_t *state) {
+    semaphore *sem = state->debug->wait_semaphore;
+    if (!state->engine->interrupt) {
+        if (state->engine->debug->launched) semaphore_wait(sem);
+        return;
+    }
+#if defined(_BH_DARWIN)
+    while (dispatch_semaphore_wait(*sem, dispatch_time(DISPATCH_TIME_NOW, 10000000)))
+        ovm_check_interrupt(state);
+#elif defined(_BH_WINDOWS)
+    while (WaitForSingleObject(*sem, 10) == WAIT_TIMEOUT) ovm_check_interrupt(state);
+#elif defined(_BH_LINUX)
+    while (sem_trywait(sem)) {
+        ovm_check_interrupt(state);
+        usleep(10000);
+    }
+#endif
+}
+
 static void __ovm_trigger_exception(ovm_state_t *state) {
     if (state->debug) {
         state->debug->state = debug_state_pausing;
         state->debug->pause_reason = debug_pause_exception;
 
-#if !defined(_BH_WINDOWS)
-        assert(write(state->debug->state_change_write_fd, "1", 1));
-#endif
-        semaphore_wait(state->debug->wait_semaphore);
+        debug_host_notify(state->engine->debug);
+        ovm_wait_for_debugger(state);
     }
 }
 
@@ -687,10 +765,8 @@ static void __ovm_debug_hook(ovm_engine_t *engine, ovm_state_t *state) {
     goto shouldnt_wait;
 
     should_wait:
-#if !defined(_BH_WINDOWS)
-    assert(write(state->debug->state_change_write_fd, "1", 1));
-#endif
-    semaphore_wait(state->debug->wait_semaphore);
+    debug_host_notify(state->engine->debug);
+    ovm_wait_for_debugger(state);
     state->debug->state = debug_state_running;
 
     shouldnt_wait:

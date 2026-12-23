@@ -2122,7 +2122,8 @@ char* bh_path_get_parent(char const* filename, bh_allocator a) {
 
     char* result = bh_strdup(a, (char *) filename);
     char* end = result + strlen(result);
-    while (*end != DIR_SEPARATOR && end != result) *end-- = '\0';
+    // Injected source names can use forward slashes on Windows too.
+    while (end != result && *end != DIR_SEPARATOR && *end != '/') *end-- = '\0';
 
     return result;
 }
@@ -2295,18 +2296,8 @@ char* bh_search_for_mapped_file(char* filename, char* relative_to, char *suffix,
 //
 // Modifies the path in-place.
 char* bh_path_convert_separators(char* path) {
-#if defined(_BH_LINUX) || defined(_BH_DARWIN)
-    #define DIR_SEPARATOR '/'
-    #define OTHER_SEPARATOR '\\'
-#elif defined(_BH_WINDOWS)
-    #define DIR_SEPARATOR '/'
-    #define OTHER_SEPARATOR '\\'
-#endif
-
-    fori (i, 0, (i64) strlen(path)) {
-        if (path[i] == OTHER_SEPARATOR) {
-            path[i] = DIR_SEPARATOR;
-        }
+    for (char *p = path; *p; p++) {
+        if (*p == '\\') *p = '/';
     }
 
     return path;

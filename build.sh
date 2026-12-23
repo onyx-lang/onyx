@@ -38,18 +38,20 @@ build_native_archive() {
         set -- "$@" "--target=$ONYX_TARGET"
     fi
 
-    "$ONYX_CC" "$@" -c interpreter/src/jit/native_main.c \
+    "$ONYX_CC" "$@" -c execution/src/native_main.c \
         -Iinterpreter/include -Ishared/include \
         -o "$TMP/native_main.o"
 
-    set -- "$@" -DONYX_RUNTIME_LIBRARY=ovmwasm -DUSE_OVM_DEBUGGER -DENABLE_DEBUG_INFO
+    set -- "$@" -DONYX_RUNTIME_LIBRARY=ovmwasm -DONYX_USE_OVM -DENABLE_DEBUG_INFO
     if [ "$ONYX_USE_DYNCALL" = "1" ]; then
         set -- "$@" -DUSE_DYNCALL
     fi
 
-    "$ONYX_CC" "$@" -c compiler/src/wasm_runtime.c \
-        -Icompiler/include -Ishared/include -Ishared/include/dyncall \
-        -o "$TMP/wasm_runtime.o"
+    for unit in wasm_runtime native_library; do
+        "$ONYX_CC" "$@" -c "execution/src/$unit.c" \
+            -Iinterpreter/include -Ishared/include -Ishared/include/dyncall \
+            -o "$TMP/$unit.o"
+    done
 
     if [ -f runtime/libonyx_runtime.a ]; then
         (cd "$TMP" && ar x "../runtime/libonyx_runtime.a")
@@ -172,6 +174,7 @@ package_all() {
     copy_required compiler/libonyx."$suffix" "$DIST_DIR/lib/"
     copy_required compiler/onyx_autocompiler."$suffix" "$DIST_DIR/lib/"
     copy_required "shared/include/onyx.h" "$DIST_DIR/include/onyx.h"
+    copy_required "shared/include/onyx_execution.h" "$DIST_DIR/include/onyx_execution.h"
 
     mkdir -p "$DIST_DIR/tools"
     mkdir -p "$DIST_DIR/tools/pkg_templates"

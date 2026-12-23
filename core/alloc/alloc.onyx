@@ -118,6 +118,12 @@ init_temp_allocator :: () {
     temp_allocator = as_allocator(&temp_state);
 }
 
+/// Releases the worker's entire temporary arena at thread exit.
+__destroy_temp_allocator :: () {
+    arena.Arena.delete(&temp_state);
+    temp_allocator = .{};
+}
+
 /// Resets the temporary allocator, effectively freeing all allocations made in the temporary allocator.
 clear_temp_allocator :: () {
     arena.Arena.clear(&temp_state);

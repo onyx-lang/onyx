@@ -18,10 +18,9 @@
 #define OVM_USED
 #endif
 
-struct OnyxRuntime;
-struct WasmFuncDefinition;
-extern struct WasmFuncDefinition **onyx_library_ovm(struct OnyxRuntime *);
-OVM_USED static struct WasmFuncDefinition **(*const ovm_keep_dl_library)(struct OnyxRuntime *) = onyx_library_ovm;
+struct OnyxLibrary;
+extern const struct OnyxLibrary *onyx_library_get_ovm(void);
+OVM_USED static const struct OnyxLibrary *(*const ovm_keep_dl_library)(void) = onyx_library_get_ovm;
 
 static bool module_build(wasm_module_t *module, const wasm_byte_vec_t *binary) {
     if (!binary || !binary->data || binary->size < 8) return false;
@@ -146,6 +145,7 @@ wasm_module_t *wasm_module_new(wasm_store_t *store, const wasm_byte_vec_t *binar
         if (store->engine->engine->debug && store->engine->engine->debug->info == &module->debug_info) {
             store->engine->engine->debug->info = NULL;
         }
+        wasm_module_delete(module);
         return NULL;
     }
     return module;
@@ -161,12 +161,19 @@ void wasm_module_delete(wasm_module_t *module) {
         free(module->data_entries);
     }
     if (module->elem_entries) free(module->elem_entries);
-    if (module->transient) {
-        for (i32 i = 0; i < bh_arr_length(module->parse_allocations); i++)
-            free(module->parse_allocations[i]);
-        bh_arr_free(module->parse_allocations);
-        free(module);
+    if (!module->transient) {
+        debug_state_t *debug = module->store->engine->engine->debug;
+        if (debug && debug->info == &module->debug_info) {
+            debug_host_stop(debug);
+            debug->info = NULL;
+        }
+        debug_info_free(&module->debug_info);
+        shfree(module->custom_sections);
     }
+    for (i32 i = 0; i < bh_arr_length(module->parse_allocations); i++)
+        free(module->parse_allocations[i]);
+    bh_arr_free(module->parse_allocations);
+    if (module->transient) free(module);
 }
 
 bool wasm_module_validate(wasm_store_t *store, const wasm_byte_vec_t *binary) {
@@ -182,5 +189,6 @@ void wasm_module_exports(const wasm_module_t *module, wasm_exporttype_vec_t *out
     wasm_exporttype_vec_copy(out_exports, &module->exports);
 }
 
-
-
+bool ovm_module_has_jit(const wasm_module_t *module) {
+    return module->program && module->program->jit_exec;
+}

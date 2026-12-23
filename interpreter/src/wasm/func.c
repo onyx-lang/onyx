@@ -3,7 +3,7 @@
 #include "vm.h"
 
 wasm_func_t *wasm_func_new(wasm_store_t *store, const wasm_functype_t *type, wasm_func_callback_t callback) {
-    wasm_func_t *func = bh_alloc(store->engine->store->arena_allocator, sizeof(*func));
+    wasm_func_t *func = bh_alloc(store->object_allocator, sizeof(*func));
     func->inner.type = wasm_functype_as_externtype_const(type);
     func->inner.func.type = type;
     func->inner.func.env_present = false;
@@ -17,7 +17,7 @@ wasm_func_t *wasm_func_new(wasm_store_t *store, const wasm_functype_t *type, was
 wasm_func_t *wasm_func_new_with_env(wasm_store_t *store, const wasm_functype_t *type,
     wasm_func_callback_with_env_t callback, void *env, void (*finalizer)(void *)) {
     
-    wasm_func_t *func = bh_alloc(store->engine->store->arena_allocator, sizeof(*func));
+    wasm_func_t *func = bh_alloc(store->object_allocator, sizeof(*func));
     func->inner.type = wasm_functype_as_externtype_const(type);
     func->inner.func.type = type;
     func->inner.func.env_present = true;

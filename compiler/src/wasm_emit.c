@@ -4747,6 +4747,102 @@ static void encode_type_as_dyncall_symbol(char *out, Type *t) {
     else strncat(out, "v", 64);
 }
 
+static void dynsym_put_name(bh_buffer *, const char *);
+static void dynsym_put_u32(bh_buffer *, u32);
+
+// v2 describes both the memory layout and the actual lowering into Wasm
+// slots. Unsupported shapes still have an ordinary raw Wasm signature.
+static u8 embed_scalar(Type *t) {
+    while (t->kind == Type_Kind_Distinct) t = t->Distinct.base_type;
+    if (t->kind == Type_Kind_Enum) return embed_scalar(t->Enum.backing);
+    if (t->kind == Type_Kind_Struct && t->Struct.mem_count == 1)
+        return embed_scalar(t->Struct.memarr[0]->type);
+    if (t->kind != Type_Kind_Basic) return 'p';
+    if (t->Basic.flags & Basic_Flag_Boolean) return 'b';
+    if (t->Basic.flags & Basic_Flag_Float) return 'f';
+    if (t->Basic.flags & Basic_Flag_Integer) return (t->Basic.flags & Basic_Flag_Unsigned) ? 'u' : 'i';
+    return type_size_of(t) ? 'p' : 'v';
+}
+
+static void embed_slot(bh_buffer *b, u32 offset, Type *t) {
+    dynsym_put_u32(b, offset);
+    dynsym_put_u32(b, type_size_of(t));
+    bh_buffer_write_byte(b, embed_scalar(t));
+}
+
+static b32 embed_layout(bh_buffer *b, Type *t, u32 depth) {
+    if (depth > 32) return 0;
+    while (t->kind == Type_Kind_Distinct) t = t->Distinct.base_type;
+    dynsym_put_u32(b, type_size_of(t));
+    dynsym_put_u32(b, type_alignment_of(t));
+    switch (t->kind) {
+        case Type_Kind_Slice:
+            bh_buffer_write_byte(b, 's');
+            return embed_layout(b, t->Slice.elem, depth+1);
+        case Type_Kind_Array:
+            bh_buffer_write_byte(b, 'a');
+            dynsym_put_u32(b, t->Array.count);
+            return embed_layout(b, t->Array.elem, depth+1);
+        case Type_Kind_Struct:
+            bh_buffer_write_byte(b, 'r');
+            dynsym_put_u32(b, t->Struct.mem_count);
+            fori (i, 0, t->Struct.mem_count) {
+                StructMember *m = t->Struct.memarr[i];
+                dynsym_put_u32(b, m->offset);
+                if (!embed_layout(b, m->type, depth+1)) return 0;
+            }
+            return 1;
+        case Type_Kind_Basic:
+        case Type_Kind_Enum:
+        case Type_Kind_MultiPointer:
+        case Type_Kind_Pointer:
+            bh_buffer_write_byte(b, embed_scalar(t));
+            return type_size_of(t) <= 8;
+        default: return 0;
+    }
+}
+
+static void embed_signature(OnyxWasmModule *mod, char *module, char *name, Type *ft) {
+    if (!mod->context->options.embed_info_enabled) return;
+    bh_buffer *b = &mod->embed_info;
+    if (!b->length) {
+        bh_buffer_init(b, mod->allocator, 256);
+        bh_buffer_write_byte(b, 2);
+    }
+    i32 start = b->length;
+    dynsym_put_name(b, module);
+    dynsym_put_name(b, name);
+    i32 pos = b->length;
+    dynsym_put_u32(b, 0);
+    dynsym_put_u32(b, ft->Function.param_count);
+    bh_buffer_write_byte(b, type_function_get_cc(ft) == CC_Return_Stack);
+    if (!embed_layout(b, ft->Function.return_type, 0)) goto unsupported;
+    fori (i, 0, ft->Function.param_count) {
+        Type *t = ft->Function.params[i];
+        ParamPassType pass = type_get_param_pass(t);
+        if (pass == Param_Pass_By_Multiple_Values) {
+            u32 n = type_structlike_mem_count(t);
+            dynsym_put_u32(b, n);
+            fori (j, 0, n) {
+                StructMember m;
+                type_lookup_member_by_idx(mod->context, t, j, &m);
+                embed_slot(b, m.offset, m.type);
+            }
+        } else if (pass == Param_Pass_By_Implicit_Pointer || t->kind == Type_Kind_Array) {
+            dynsym_put_u32(b, 0);
+        } else {
+            dynsym_put_u32(b, 1);
+            embed_slot(b, 0, t);
+        }
+        if (!embed_layout(b, t, 0)) goto unsupported;
+    }
+    u32 len = b->length - pos - 4;
+    fori (i, 0, 4) b->data[pos+i] = len >> (8*i);
+    return;
+unsupported:
+    b->length = start;
+}
+
 static void emit_foreign_function(OnyxWasmModule* mod, AstFunction* fd) {
     i32 type_idx = generate_type_idx(mod, fd->type);
 
@@ -4778,6 +4874,7 @@ static void emit_foreign_function(OnyxWasmModule* mod, AstFunction* fd) {
         .name = name,
     };
 
+    embed_signature(mod, module, name, fd->type);
     bh_arr_push(mod->imports, import);
     return;
 }
@@ -4811,6 +4908,7 @@ static void emit_export_directive(OnyxWasmModule* mod, AstDirectiveExport* expor
 
     switch (the_export->kind) {
         case Ast_Kind_Function: wasm_export.kind = WASM_FOREIGN_FUNCTION;
+                                embed_signature(mod, NULL, export->export_name->text, the_export->type);
                                 break;
 
         case Ast_Kind_Global:   wasm_export.kind = WASM_FOREIGN_GLOBAL;
@@ -5927,6 +6025,16 @@ void onyx_wasm_module_link(Context *context, OnyxWasmModule *module, OnyxWasmLin
         if (*pm) onyx_wasm_ensure_emitted(module, (AstNode *) *pm);
     }
 
+    // A late-reachable helper (e.g. a nested cbindgen function) can still
+    // reference a string whose emission entity was dropped as stale. Both
+    // its length and its address must be available before patching code.
+    bh_arr_each(DatumPatchInfo, patch, module->data_patches) {
+        if (patch->data_id || patch->kind == Datum_Patch_Table_Index) continue;
+        AstNode *node = patch->node_to_use_if_data_id_is_null;
+        if (node && node->kind == Ast_Kind_StrLit && !((AstStrLit *)node)->data_id)
+            emit_string_literal(module, (AstStrLit *)node);
+    }
+
     // Object functions must be in the index map before call sites are patched.
     onyx_wasm_link_object_files(module);
     if (onyx_has_errors(context)) return;
@@ -6201,6 +6309,7 @@ void onyx_wasm_module_free(OnyxWasmModule* module) {
     shfree(module->exports);
     shfree(module->loaded_file_info);
     shfree(module->string_literals);
+    if (module->embed_info.length) bh_buffer_free(&module->embed_info);
     shfree(module->custom_sections);
 }
 

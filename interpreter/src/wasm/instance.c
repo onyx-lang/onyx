@@ -120,9 +120,8 @@ static wasm_trap_t *wasm_to_ovm_func_call_binding(void *vbinding, const wasm_val
         wasm_byte_vec_t msg;
         const char *reason = binding->state->trap_message;
         if (!reason) reason = "Hit error";
-        wasm_byte_vec_new(&msg, strlen(reason), reason);
-        wasm_trap_t *trap = wasm_trap_new(binding->instance->store, (void *) &msg);
-        return trap;
+        msg = (wasm_message_t){strlen(reason), (char *)reason};
+        return ovm_instance_trap(binding->instance->store, binding->instance, &msg);
     }
 
     if (!res || res->size == 0) return NULL;
@@ -174,14 +173,14 @@ static void ovm_to_wasm_func_call_binding(void *env, ovm_value_t* params, ovm_va
     }
 }
 
-static void install_host_binding(ovm_state_t *state, ovm_store_t *store, ovm_host_binding_t *hb) {
-    ovm_wasm_binding *binding = bh_alloc(store->arena_allocator, sizeof(*binding));
+static void install_host_binding(ovm_state_t *state, bh_allocator alloc, ovm_host_binding_t *hb) {
+    ovm_wasm_binding *binding = bh_alloc(alloc, sizeof(*binding));
     binding->param_count = hb->param_count;
     binding->result_count = hb->result_count;
     binding->func = (wasm_func_t *) hb->wasm_func;
     binding->param_buffer.size = hb->param_count;
     if (hb->param_count > 0) {
-        binding->param_buffer.data = bh_alloc(store->arena_allocator, sizeof(wasm_val_t) * (size_t) hb->param_count);
+        binding->param_buffer.data = bh_alloc(alloc, sizeof(wasm_val_t) * (size_t) hb->param_count);
     } else {
         binding->param_buffer.data = NULL;
     }
@@ -196,8 +195,8 @@ static void wasm_memory_init(void *env, ovm_value_t* params, ovm_value_t *res) {
     ovm_engine_memory_copy(instr->store->memory_engine, params[0].i32, instr->module->data_entries[params[3].i32].data, params[2].i32);
 }
 
-static const char *prepare_instance(wasm_instance_t *instance, const wasm_extern_vec_t *imports) {
-    ovm_store_t   *ovm_store   = instance->store->engine->store;
+static const char *prepare_instance(wasm_instance_t *instance, const wasm_extern_vec_t *imports, wasm_store_t *objects) {
+    bh_allocator alloc = objects->object_allocator;
     ovm_engine_t  *ovm_engine  = instance->store->memory_engine;
     ovm_state_t   *ovm_state   = instance->state;
     ovm_program_t *ovm_program = instance->module->program;
@@ -228,11 +227,11 @@ static const char *prepare_instance(wasm_instance_t *instance, const wasm_extern
                 wasm_func_t *func = wasm_extern_as_func(imports->data[i]);
                 bh_arr_push(instance->funcs, func);
 
-                ovm_wasm_binding *binding = bh_alloc(ovm_store->arena_allocator, sizeof(*binding));
+                ovm_wasm_binding *binding = bh_alloc(alloc, sizeof(*binding));
                 binding->param_count  = functype->params.size;
                 binding->result_count = functype->results.size;
                 binding->func         = func;
-                binding->param_buffer.data = bh_alloc(ovm_store->arena_allocator, sizeof(wasm_val_t) * binding->param_count);
+                binding->param_buffer.data = bh_alloc(alloc, sizeof(wasm_val_t) * binding->param_count);
                 binding->param_buffer.size = binding->param_count;
 
                 ovm_state_register_external_func(ovm_state, importtype->external_func_idx, ovm_to_wasm_func_call_binding, binding);
@@ -243,7 +242,7 @@ static const char *prepare_instance(wasm_instance_t *instance, const wasm_extern
                 wasm_memory_t *memory = wasm_extern_as_memory(imports->data[i]);
                 bh_arr_push(instance->memories, memory);
 
-                memory->inner.memory.engine = ovm_engine;
+                if (!memory->inner.memory.engine) memory->inner.memory.engine = ovm_engine;
                 break;
             }
 
@@ -279,7 +278,7 @@ static const char *prepare_instance(wasm_instance_t *instance, const wasm_extern
     //
     // Create function objects
     fori (i, 0, (int) instance->module->functypes.size) {
-        wasm_ovm_binding *binding = bh_alloc(instance->store->engine->store->arena_allocator, sizeof(*binding));
+        wasm_ovm_binding *binding = bh_alloc(alloc, sizeof(*binding));
         binding->engine   = ovm_engine;
         binding->func_idx = bh_arr_length(instance->funcs);
         binding->program  = ovm_program;
@@ -287,7 +286,7 @@ static const char *prepare_instance(wasm_instance_t *instance, const wasm_extern
         binding->type     = instance->module->functypes.data[i];
         binding->instance = instance;
 
-        wasm_func_t *func = wasm_func_new_with_env(instance->store, instance->module->functypes.data[i],
+        wasm_func_t *func = wasm_func_new_with_env(objects, instance->module->functypes.data[i],
             wasm_to_ovm_func_call_binding, binding, NULL);
 
         bh_arr_push(instance->funcs, func);
@@ -296,7 +295,7 @@ static const char *prepare_instance(wasm_instance_t *instance, const wasm_extern
     //
     // Create memory objects
     fori (i, 0, (int) instance->module->memorytypes.size) {
-        wasm_memory_t *memory = wasm_memory_new(instance->store, instance->module->memorytypes.data[i]);
+        wasm_memory_t *memory = wasm_memory_new(objects, instance->module->memorytypes.data[i]);
         memory->inner.memory.engine = ovm_engine;
 
         bh_arr_push(instance->memories, memory);
@@ -305,7 +304,7 @@ static const char *prepare_instance(wasm_instance_t *instance, const wasm_extern
     //
     // Create table objects
     fori (i, 0, (int) instance->module->tabletypes.size) {
-        wasm_table_t *table = wasm_table_new(instance->store, instance->module->tabletypes.data[i], NULL);
+        wasm_table_t *table = wasm_table_new(objects, instance->module->tabletypes.data[i], NULL);
         table->inner.table.engine     = ovm_engine;
         table->inner.table.program    = ovm_program;
         table->inner.table.instance   = instance;
@@ -317,7 +316,7 @@ static const char *prepare_instance(wasm_instance_t *instance, const wasm_extern
     //
     // Create global objects
     fori (i, 0, (int) instance->module->globaltypes.size) {
-        wasm_global_t *global = wasm_global_new(instance->store, instance->module->globaltypes.data[i],
+        wasm_global_t *global = wasm_global_new(objects, instance->module->globaltypes.data[i],
             &instance->module->globaltypes.data[i]->type.global.initial_value);
 
         global->inner.global.engine         = ovm_engine;
@@ -380,7 +379,7 @@ static const char *prepare_instance(wasm_instance_t *instance, const wasm_extern
     // A thread's instance is built later, with an empty state. Replay native
     // library functions that were published onto the shared program.
     for (i32 hi = 0; hi < bh_arr_length(ovm_program->host_bindings); hi++) {
-        install_host_binding(ovm_state, ovm_store, &ovm_program->host_bindings[hi]);
+        install_host_binding(ovm_state, alloc, &ovm_program->host_bindings[hi]);
     }
 
     return NULL;
@@ -388,7 +387,7 @@ static const char *prepare_instance(wasm_instance_t *instance, const wasm_extern
 
 static wasm_trap_t *trap_from_text(wasm_store_t *store, const char *text) {
     wasm_message_t msg;
-    wasm_byte_vec_new(&msg, strlen(text), (const wasm_byte_t *)text);
+    msg = (wasm_message_t){strlen(text), (char *)text};
     return wasm_trap_new(store, &msg);
 }
 
@@ -417,9 +416,16 @@ wasm_instance_t *wasm_instance_new(wasm_store_t *store, const wasm_module_t *mod
     bh_arr_new(store->engine->store->heap_allocator, instance->tables, 1);
     bh_arr_new(store->engine->store->heap_allocator, instance->globals, module->globaltypes.size);
 
-    instance->state = ovm_state_new(store->memory_engine, module->program);
-
-    const char *err = prepare_instance(instance, imports);
+    // Workers share the program and linear memory, but their bindings and
+    // state die on join. Scope the allocator to construction without changing
+    // the shared store while another thread is executing.
+    wasm_store_t local = *store;
+    if (store->instance && store->memory_engine->interrupt) {
+        bh_arena_init(&instance->worker_arena, store->engine->store->heap_allocator, 16384);
+        local.object_allocator = bh_arena_allocator(&instance->worker_arena);
+    }
+    instance->state = ovm_state_new(store->memory_engine, module->program, local.object_allocator);
+    const char *err = prepare_instance(instance, imports, &local);
     if (err) {
         fail_instance(instance, trap, err);
         return NULL;
@@ -437,7 +443,7 @@ wasm_instance_t *wasm_instance_new(wasm_store_t *store, const wasm_module_t *mod
         return NULL;
     }
 
-    fori (i, 0, (int) instance->module->data_count) {
+    if (!store->instance) fori (i, 0, (int) instance->module->data_count) {
         struct wasm_data_t *datum = &instance->module->data_entries[i];
         if (datum->passive || datum->length == 0 || !datum->data) continue;
         if ((u64)datum->offset + datum->length > memory_size) {
@@ -459,6 +465,8 @@ void wasm_instance_delete(wasm_instance_t *instance) {
     if (!instance) return;
 
     if (instance->store && instance->store->instance == instance) {
+        if (instance->state && instance->state->engine->debug)
+            debug_host_stop(instance->state->engine->debug);
         instance->store->instance = NULL;
     }
 
@@ -478,6 +486,7 @@ void wasm_instance_delete(wasm_instance_t *instance) {
 
     wasm_extern_vec_delete(&instance->exports);
     if (instance->state) ovm_state_delete(instance->state);
+    if (instance->worker_arena.first_arena) bh_arena_free(&instance->worker_arena);
     bh_free(instance->store->engine->store->heap_allocator, instance);
 }
 
@@ -531,6 +540,6 @@ int ovm_bind_named_host_func(wasm_instance_t *instance, const char *qualified, w
     hb.wasm_func = func;
     bh_arr_push(program->host_bindings, hb);
 
-    install_host_binding(instance->state, store, &program->host_bindings[bh_arr_length(program->host_bindings) - 1]);
+    install_host_binding(instance->state, store->arena_allocator, &program->host_bindings[bh_arr_length(program->host_bindings) - 1]);
     return bh_arr_length(program->funcs) - 1;
 }

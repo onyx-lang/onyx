@@ -980,6 +980,7 @@ int32_t onyx_set_option_int(onyx_context_t *ctx, onyx_option_t opt, int32_t valu
         type_expr_set_is_info_pointer(&ctx->context, value);
         return 1;
     case ONYX_OPTION_GENERATE_METHOD_INFO:   ctx->context.options.generate_method_info = value; return 1;
+    case ONYX_OPTION_GENERATE_EMBED_INFO:    ctx->context.options.embed_info_enabled = value; return 1;
     case ONYX_OPTION_GENERATE_DEBUG_INFO:    ctx->context.options.debug_info_enabled = value; return 1;
     case ONYX_OPTION_GENERATE_STACK_TRACE:   ctx->context.options.stack_trace_enabled = value; return 1;
     case ONYX_OPTION_GENERATE_NAME_SECTION:  ctx->context.options.generate_name_section = value; return 1;
@@ -1350,46 +1351,6 @@ const char *onyx_stat_filepath(onyx_context_t *ctx, int32_t file_index) {
 
     return ctx->context.loaded_files[file_index].filename;
 }
-
-
-
-//
-// Running WASM
-//
-
-#ifdef ONYX_RUNTIME_LIBRARY
-void onyx_run_wasm(void *buffer, int32_t buffer_length, int argc, char **argv, int32_t jit_enabled) {
-    onyx_run_initialize(0, NULL, jit_enabled);
-
-    bh_buffer wasm_bytes;
-    wasm_bytes.data = buffer;
-    wasm_bytes.length = buffer_length;
-
-    onyx_run_wasm_code(wasm_bytes, argc, argv);
-}
-
-void onyx_run_wasm_with_debug(void *buffer, int32_t buffer_length, int argc, char **argv, char *socket_path, int32_t jit_enabled) {
-    onyx_run_initialize(1, socket_path, jit_enabled);
-
-    bh_buffer wasm_bytes;
-    wasm_bytes.data = buffer;
-    wasm_bytes.length = buffer_length;
-
-    onyx_run_wasm_code(wasm_bytes, argc, argv);
-}
-#else
-void onyx_run_wasm(void *buffer, int32_t buffer_length, int argc, char **argv, int32_t jit_enabled) {
-    (void) jit_enabled;
-    printf("ERROR: Cannot run WASM code. No runtime was configured at the time Onyx was built\n");
-}
-
-void onyx_run_wasm_with_debug(void *buffer, int32_t buffer_length, int argc, char **argv, char *socket_path, int32_t jit_enabled) {
-    (void) jit_enabled;
-    printf("ERROR: Cannot run WASM code. No runtime was configured at the time Onyx was built\n");
-}
-#endif
-
-
 
 // Internal procedures
 

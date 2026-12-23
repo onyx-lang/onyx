@@ -1,4 +1,8 @@
-#include "bh.h"
+#ifdef _WIN32
+#define STB_DS_IMPLEMENTATION
+#include "stb_ds.h"
+#endif
+#include "wasm_runtime.h"
 #include "ovm_jit.h"
 
 extern u8  onyx_jit_text[];
@@ -8,14 +12,14 @@ extern i32 onyx_func_body_off[];
 extern u32 onyx_wasm_len;
 extern u8  onyx_wasm[];
 
-void onyx_run_initialize(b32 debug_enabled, const char *debug_socket, b32 jit_enabled);
-b32  onyx_run_wasm_code(bh_buffer code_buffer, int argc, char *argv[]);
-void *onyx_library_onyx_runtime(void *in_runtime);
+struct OnyxLibrary;
+extern const struct OnyxLibrary *onyx_library_get_onyx_runtime(void);
 
-/* -O2 deletes `if (onyx_library_onyx_runtime == NULL)`, and the linker then
-   drops onyx_runtime.o from libonyx_native.a. A used address keeps the object. */
+// Keep the static runtime available to the process runner's symbol lookup.
+#ifndef _MSC_VER
 __attribute__((used))
-static void *(*const onyx_static_runtime)(void *) = onyx_library_onyx_runtime;
+#endif
+static const struct OnyxLibrary *(*const onyx_static_runtime)(void) = onyx_library_get_onyx_runtime;
 
 int main(int argc, char *argv[]) {
     (void) onyx_static_runtime;
@@ -30,7 +34,7 @@ int main(int argc, char *argv[]) {
     onyx_run_initialize(0, NULL, 0);
 
     bh_buffer data;
-    data.data = (char *) onyx_wasm;
+    data.data = onyx_wasm;
     data.length = (i32) onyx_wasm_len;
     return onyx_run_wasm_code(data, argc, argv) ? 0 : 1;
 }

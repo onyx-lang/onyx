@@ -1,14 +1,19 @@
 
-#if !defined(_WIN32)
+#ifdef _WIN32
+#include <winsock2.h>
+#include <afunix.h>
+#endif
 #include "ovm_debug.h"
 #include "vm.h"
 
 #include <string.h>
+#ifndef _WIN32
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <assert.h>
 #include <poll.h>
+#endif
 
 
 #define CMD_NOP 0
@@ -609,153 +614,189 @@ static void process_message(debug_state_t *debug, char *msg, unsigned int bytes_
     }
 }
 
-static void debug_session_handler(debug_state_t *debug) {
-    // Disable blocking reads and write in the client socket
-    // Alternatively, a MSG_DONTWAIT could be used below
-    fcntl(debug->client_fd, F_SETFL, O_NONBLOCK);
-    fcntl(debug->state_change_pipes[0], F_SETFL, O_NONBLOCK);
-
-    printf("[INFO ] Client connected\n");
-
-    struct pollfd poll_fds[2];
-    poll_fds[0].fd = debug->state_change_pipes[0];
-    poll_fds[0].events = POLLIN;
-    poll_fds[1].fd = debug->client_fd;
-    poll_fds[1].events = POLLIN;
-
+// Hold the thread list stable while inspecting worker frames. Never hold
+// the lock across poll, which waits for those same workers to make progress.
+static bool debug_session_step(debug_state_t *debug) {
     char command[4096];
-    while (debug->debug_thread_running) {
-        poll(poll_fds, 2, 1000);
-
-        //
-        // If there are no functions on the main thread,
-        // assume the program has exited and do not continue to
-        // do anything.
-        if (debug->threads[0]->ovm_state->call_depth <= 0) {
-            debug->debug_thread_running = false;
-            return;
-        }
-
-        //
-        // Try to read commands from the client.
-        // If an error was returned, bail out of this thread.
-        i32 bytes_read = recv(debug->client_fd, command, 4096, 0);
-        if (bytes_read == 0) {
-            printf("[INFO ] OVM Debugger connection closed by peer.\n");
-
-            // Resume all threads when the debugger detaches
-            bh_arr_each(debug_thread_state_t *, pthread, debug->threads) {
-                resume_thread(*pthread);
-            }
-            return;
-        }
-
-        if (bytes_read == -1) {
-            switch (errno) {
-                case EAGAIN: break;
-
-                case ECONNRESET:
-                    printf("[ERROR] OVM Debugger connection closed by peer.\n");
-                    return;
-
-                default:
-                    printf("[ERROR] OVM Debugger crashed when reading from UNIX socket.\n");
-                    return;
-            }
-        }
-
-        //
-        // If data was returned, process the commands that are inside of it.
-        if (bytes_read > 0) {
-            process_message(debug, command, bytes_read);
-        }
-
-        //
-        // Check the state of the running program and report any changes.
-
-        char buf;
-        int dummy = read(debug->state_change_pipes[0], &buf, 1);
-
-        bh_arr_each(debug_thread_state_t *, thread, debug->threads) {
-            if ((*thread)->state == debug_state_hit_breakpoint) {
-                (*thread)->state = debug_state_paused;
-
-                i32 instr = -1, bp_id = (*thread)->last_breakpoint_hit;
-                bh_arr_each(debug_breakpoint_t, bp, debug->breakpoints) {
-                    if (bp->id == bp_id) {
-                        instr = bp->instr;
-                        break;
-                    }
-                }
-
-                if (instr == -1) continue;
-
-                debug_loc_info_t loc_info;
-                debug_info_lookup_location(debug->info, instr, &loc_info);
-
-                debug_file_info_t file_info;
-                debug_info_lookup_file(debug->info, loc_info.file_id, &file_info);
-
-                send_int(debug, EVT_BRK_HIT);
-                send_int(debug, bp_id);
-                send_int(debug, (*thread)->id);
-            }
-
-            if ((*thread)->state == debug_state_pausing) {
-                (*thread)->state = debug_state_paused;
-
-                send_int(debug, EVT_PAUSE);
-                send_int(debug, (*thread)->id);
-                send_int(debug, (*thread)->pause_reason);
-            }
-        }
-
-        if (debug->send_buffer.length > 0) {
-            send(debug->client_fd, debug->send_buffer.data, debug->send_buffer.length, 0);
-            bh_buffer_clear(&debug->send_buffer);
-        }
-
-        bh_arena_clear(&debug->tmp_arena);
+    //
+    // If there are no functions on the main thread,
+    // assume the program has exited and do not continue to
+    // do anything.
+    if (!debug->debug_thread_running) return false;
+    if (!bh_arr_length(debug->threads)) return true;
+    if (!debug->ovm_engine->interrupt && debug->threads[0]->ovm_state->call_depth <= 0) {
+        debug->debug_thread_running = false;
+        return false;
     }
 
+    //
+    // Try to read commands from the client.
+    // If an error was returned, bail out of this thread.
+    i32 bytes_read = recv(debug->client_fd, command, 4096, 0);
+    if (bytes_read == 0) {
+        printf("[INFO ] OVM Debugger connection closed by peer.\n");
+
+        // Resume all threads when the debugger detaches
+        bh_arr_each(debug_thread_state_t *, pthread, debug->threads) {
+            resume_thread(*pthread);
+        }
+        return false;
+    }
+
+    if (bytes_read == -1) {
+#ifdef _WIN32
+        if (WSAGetLastError() != WSAEWOULDBLOCK) return false;
+#else
+        switch (errno) {
+            case EAGAIN: break;
+
+            case ECONNRESET:
+                printf("[ERROR] OVM Debugger connection closed by peer.\n");
+                return false;
+
+            default:
+                printf("[ERROR] OVM Debugger crashed when reading from UNIX socket.\n");
+                return false;
+        }
+#endif
+    }
+
+    //
+    // If data was returned, process the commands that are inside of it.
+    if (bytes_read > 0) {
+        process_message(debug, command, bytes_read);
+    }
+
+    //
+    // Check the state of the running program and report any changes.
+
+#ifndef _WIN32
+    char buf;
+    (void)read(debug->state_change_pipes[0], &buf, 1);
+#endif
+
+    bh_arr_each(debug_thread_state_t *, thread, debug->threads) {
+        if ((*thread)->state == debug_state_hit_breakpoint) {
+            (*thread)->state = debug_state_paused;
+
+            i32 instr = -1, bp_id = (*thread)->last_breakpoint_hit;
+            bh_arr_each(debug_breakpoint_t, bp, debug->breakpoints) {
+                if (bp->id == bp_id) {
+                    instr = bp->instr;
+                    break;
+                }
+            }
+
+            if (instr == -1) continue;
+
+            debug_loc_info_t loc_info;
+            debug_info_lookup_location(debug->info, instr, &loc_info);
+
+            debug_file_info_t file_info;
+            debug_info_lookup_file(debug->info, loc_info.file_id, &file_info);
+
+            send_int(debug, EVT_BRK_HIT);
+            send_int(debug, bp_id);
+            send_int(debug, (*thread)->id);
+        }
+
+        if ((*thread)->state == debug_state_pausing) {
+            (*thread)->state = debug_state_paused;
+
+            send_int(debug, EVT_PAUSE);
+            send_int(debug, (*thread)->id);
+            send_int(debug, (*thread)->pause_reason);
+        }
+    }
+
+    if (debug->send_buffer.length > 0) {
+#ifdef MSG_NOSIGNAL
+        send(debug->client_fd, debug->send_buffer.data, debug->send_buffer.length, MSG_NOSIGNAL);
+#else
+        send(debug->client_fd, debug->send_buffer.data, debug->send_buffer.length, 0);
+#endif
+        bh_buffer_clear(&debug->send_buffer);
+    }
+
+    bh_arena_clear(&debug->tmp_arena);
+    return true;
+}
+
+static void debug_session_handler(debug_state_t *debug) {
+#ifdef _WIN32
+    HANDLE events[] = {debug->state_changed, WSACreateEvent()};
+    if (!events[1]) return;
+    if (WSAEventSelect(debug->client_fd, events[1], FD_READ | FD_CLOSE)) {
+        WSACloseEvent(events[1]);
+        return;
+    }
+#else
+    fcntl(debug->client_fd, F_SETFL, O_NONBLOCK);
+    fcntl(debug->state_change_pipes[0], F_SETFL, O_NONBLOCK);
+    struct pollfd poll_fds[] = {{debug->state_change_pipes[0], POLLIN, 0}, {debug->client_fd, POLLIN, 0}};
+#endif
+    printf("[INFO ] Client connected\n");
+    while (debug->debug_thread_running) {
+#ifdef _WIN32
+        DWORD signal = WaitForMultipleObjects(2, events, FALSE, 1000);
+        WSANETWORKEVENTS network;
+        if (signal == WAIT_FAILED || (signal == WAIT_OBJECT_0 + 1 &&
+            WSAEnumNetworkEvents(debug->client_fd, events[1], &network))) break;
+#else
+        poll(poll_fds, 2, 1000);
+#endif
+        ovm_mutex_lock(&debug->threads_lock);
+        bool keep_running = debug_session_step(debug);
+        ovm_mutex_unlock(&debug->threads_lock);
+        if (!keep_running) break;
+    }
+#ifdef _WIN32
+    WSACloseEvent(events[1]);
+#endif
     printf("[INFO ] Session closed\n");
 }
 
 void *__debug_thread_entry(void * data) {
     debug_state_t *debug = data;
-    debug->debug_thread_running = true;
 
-    // Set up socket listener
-    // Wait for initial connection/handshake before entering loop.
-
-    debug->listen_socket_fd = socket(AF_UNIX, SOCK_STREAM, 0);
-
-    struct sockaddr_un local_addr, remote_addr;
-    local_addr.sun_family = AF_UNIX;
-    strcpy(local_addr.sun_path, debug->listen_path); // TODO: Make this dynamic so mulitple servers can exist at a time.
-    unlink(local_addr.sun_path);                     // TODO: Remove this line for the same reason.
-    int len = strlen(local_addr.sun_path) + 1 + sizeof(local_addr.sun_family);
-    bind(debug->listen_socket_fd, (struct sockaddr *)&local_addr, len);
-
-    //
-    // Currently, there can only be 1 connected debugger instance at a time.
-    listen(debug->listen_socket_fd, 16);
 
     bh_buffer_init(&debug->send_buffer, bh_heap_allocator(), 1024);
 
     while (debug->debug_thread_running) {
-        len = sizeof(struct sockaddr_un);
-        debug->client_fd = accept(debug->listen_socket_fd, (void * restrict)&remote_addr, (socklen_t * restrict)&len);
-
+#ifdef _WIN32
+        fd_set listeners;
+        FD_ZERO(&listeners);
+        FD_SET(debug->listen_socket_fd, &listeners);
+        struct timeval timeout = {0, 100000};
+        if (select(0, &listeners, NULL, NULL, &timeout) <= 0) continue;
+        SOCKET fd = accept(debug->listen_socket_fd, NULL, NULL);
+        if (fd == INVALID_SOCKET) continue;
+#else
+        struct pollfd listener = {debug->listen_socket_fd, POLLIN, 0};
+        if (poll(&listener, 1, 100) <= 0) continue;
+        int fd = accept(debug->listen_socket_fd, NULL, NULL);
+        if (fd < 0) continue;
+#endif
+        debug->client_fd = fd;
+#ifdef SO_NOSIGPIPE
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
         debug_session_handler(debug);
 
+#ifdef _WIN32
+        closesocket(debug->client_fd);
+#else
         close(debug->client_fd);
+#endif
     }
-
+#ifdef _WIN32
+    closesocket(debug->listen_socket_fd);
+    DeleteFileA(debug->listen_path);
+#else
     close(debug->listen_socket_fd);
-    unlink(local_addr.sun_path);
+    unlink(debug->listen_path);
+#endif
+    bh_buffer_free(&debug->send_buffer);
     return NULL;
 }
-#else
-typedef int ovm_debug_thread_unused;
-#endif

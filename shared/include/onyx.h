@@ -1,21 +1,7 @@
 #ifndef ONYX_H
 #define ONYX_H
 
-#include <stdint.h>
-
-#if defined(_MSC_VER)
-    #if defined(ONYX_BUILDING)
-        #define API __declspec(dllexport)
-    #else
-        #define API __declspec(dllimport)
-    #endif
-#elif defined(__GNUC__)
-    #define API __attribute__((visibility("default")))
-#else
-    #define API
-    #pragma warning Unknown dynamic link import/export semantics.
-#endif
-
+#include "onyx_execution.h"
 
 typedef struct onyx_context_t onyx_context_t;
 
@@ -65,6 +51,7 @@ typedef enum onyx_option_t {
     /// copies the path and resolves it like a root file at compile time.
     /// Implies ONYX_PLATFORM_CUSTOM with core and executable output.
     ONYX_OPTION_PLATFORM_FILE,
+    ONYX_OPTION_GENERATE_EMBED_INFO,
 } onyx_option_t;
 
 typedef enum onyx_pump_t {
@@ -215,13 +202,5 @@ API void    onyx_compilation_events_write(onyx_context_t *ctx, void *buffer);
 
 API int64_t     onyx_stat(onyx_context_t *ctx, onyx_stat_t stat);
 API const char *onyx_stat_filepath(onyx_context_t *ctx, int32_t file_index);
-
-
-//
-// Running WASM
-//
-
-API void onyx_run_wasm(void *buffer, int32_t buffer_length, int argc, char **argv, int32_t jit_enabled);
-API void onyx_run_wasm_with_debug(void *buffer, int32_t buffer_length, int argc, char **argv, char *socket_path, int32_t jit_enabled);
 
 #endif

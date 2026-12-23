@@ -2,7 +2,6 @@
 // One program, one linear memory, one indirect-call table. The library's
 // data lives on the guest heap. Only indirect-call slots outlive dlclose.
 
-#define ONYX_LIBRARY_RUNTIME_EXTERN
 #define ONYX_LIBRARY_NAME ovm
 #define ONYX_NO_SHORT_NAMES
 
@@ -36,10 +35,10 @@
 
 #define DYLIB_MAX_FILE (64u * 1024u * 1024u)
 
-static char dl_error[512];
-static int ovm_dl_ready;
+#define dl_error (runtime->loader_error)
+#define ovm_dl_ready (runtime->loader_ready)
 
-static void set_error(const char *fmt, ...) {
+static void set_error(OnyxRuntime *runtime, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     bh_snprintf_va(dl_error, sizeof dl_error, fmt, ap);
@@ -331,15 +330,15 @@ static int parse_data_sizes(Rd *r, u32 **sizes, i32 *n) {
     return r->err ? -1 : 0;
 }
 
-static int walk_sections(u8 *file, u32 len, DlSections *sec) {
+static int walk_sections(OnyxRuntime *runtime, u8 *file, u32 len, DlSections *sec) {
     Rd r;
     bh_memset(sec, 0, sizeof *sec);
     if (len < 8 || bh_memcmp(file, "\0asm", 4) != 0) {
-        set_error("not a wasm module");
+        set_error(runtime, "not a wasm module");
         return -1;
     }
     if (file[4] != 1 || file[5] != 0 || file[6] != 0 || file[7] != 0) {
-        set_error("unsupported wasm version");
+        set_error(runtime, "unsupported wasm version");
         return -1;
     }
     rd_init(&r, file + 8, len - 8);
@@ -348,7 +347,7 @@ static int walk_sections(u8 *file, u32 len, DlSections *sec) {
         u32 size;
         Rd body;
         if (rd_u8(&r, &id) != 0 || rd_uleb(&r, &size) != 0 || rd_left(&r) < size) {
-            set_error("truncated wasm section");
+            set_error(runtime, "truncated wasm section");
             return -1;
         }
         rd_init(&body, r.p, size);
@@ -358,7 +357,7 @@ static int walk_sections(u8 *file, u32 len, DlSections *sec) {
             u32 name_len;
             const u8 *name;
             if (rd_uleb(&body, &name_len) != 0 || rd_left(&body) < name_len) {
-                set_error("truncated custom section");
+                set_error(runtime, "truncated custom section");
                 return -1;
             }
             name = body.p;
@@ -381,7 +380,7 @@ static int walk_sections(u8 *file, u32 len, DlSections *sec) {
             sec->code_len = size;
         } else if (id == 11) {
             if (parse_data_sizes(&body, &sec->data_sizes, &sec->ndata) != 0) {
-                set_error("truncated data section");
+                set_error(runtime, "truncated data section");
                 return -1;
             }
             sec->data = (u8 *) (r.p - size);
@@ -389,13 +388,13 @@ static int walk_sections(u8 *file, u32 len, DlSections *sec) {
         }
     }
     if (!sec->code) {
-        set_error("dylib has no code section");
+        set_error(runtime, "dylib has no code section");
         return -1;
     }
     return 0;
 }
 
-static int parse_symbols(Rd *r, DlSym **syms, i32 *nsyms) {
+static int parse_symbols(OnyxRuntime *runtime, Rd *r, DlSym **syms, i32 *nsyms) {
     u32 count, i;
     i32 cap = 0;
     *syms = NULL;
@@ -426,7 +425,7 @@ static int parse_symbols(Rd *r, DlSym **syms, i32 *nsyms) {
                 }
             }
         } else {
-            set_error("unsupported symbol kind %d", kind);
+            set_error(runtime, "unsupported symbol kind %d", kind);
             return -1;
         }
         if (grow_bytes((void **) syms, &cap, *nsyms + 1, sizeof(DlSym)) != 0) {
@@ -438,11 +437,11 @@ static int parse_symbols(Rd *r, DlSym **syms, i32 *nsyms) {
     return r->err ? -1 : 0;
 }
 
-static int parse_segments(Rd *r, DlSeg **segs, i32 *nsegs, u32 *data_sizes, i32 ndata) {
+static int parse_segments(OnyxRuntime *runtime, Rd *r, DlSeg **segs, i32 *nsegs, u32 *data_sizes, i32 ndata) {
     u32 count, i;
     if (rd_uleb(r, &count) != 0) return -1;
     if ((i32) count != ndata) {
-        set_error("linking segment count does not match the data section");
+        set_error(runtime, "linking segment count does not match the data section");
         return -1;
     }
     *segs = NULL;
@@ -455,11 +454,11 @@ static int parse_segments(Rd *r, DlSeg **segs, i32 *nsegs, u32 *data_sizes, i32 
         if (rd_skip_name(r) != 0) return -1;
         if (rd_uleb(r, &align_log2) != 0 || rd_uleb(r, &flags) != 0) return -1;
         if (align_log2 > 16) {
-            set_error("dylib segment alignment is too large");
+            set_error(runtime, "dylib segment alignment is too large");
             return -1;
         }
         if ((flags & SEG_TLS) && align_log2 > 4) {
-            set_error("dylib TLS alignment exceeds 16 bytes");
+            set_error(runtime, "dylib TLS alignment exceeds 16 bytes");
             return -1;
         }
         (*segs)[i].size = data_sizes[i];
@@ -469,16 +468,16 @@ static int parse_segments(Rd *r, DlSeg **segs, i32 *nsegs, u32 *data_sizes, i32 
     return r->err ? -1 : 0;
 }
 
-static int parse_inits(Rd *r, DlSections *sec) {
+static int parse_inits(OnyxRuntime *runtime, Rd *r, DlSections *sec) {
     u32 count;
     if (rd_uleb(r, &count) || count > 100000 || count > rd_left(r) / 2) {
-        set_error("invalid init function count");
+        set_error(runtime, "invalid init function count");
         return -1;
     }
     if (count) {
         sec->inits = bh_alloc_array(bh_heap_allocator(), DlInit, count);
         if (!sec->inits) {
-            set_error("out of memory");
+            set_error(runtime, "out of memory");
             return -1;
         }
     }
@@ -486,7 +485,7 @@ static int parse_inits(Rd *r, DlSections *sec) {
     for (u32 i = 0; i < count; i++) {
         DlInit init;
         if (rd_uleb(r, &init.priority) || rd_uleb(r, &init.symbol)) {
-            set_error("truncated init function entry");
+            set_error(runtime, "truncated init function entry");
             return -1;
         }
 
@@ -499,23 +498,23 @@ static int parse_inits(Rd *r, DlSections *sec) {
         sec->inits[j] = init;
     }
     if (rd_left(r)) {
-        set_error("unexpected trailing data in init function list");
+        set_error(runtime, "unexpected trailing data in init function list");
         return -1;
     }
     return 0;
 }
 
-static int parse_linking(DlSections *sec, DlSym **syms, i32 *nsyms, DlSeg **segs, i32 *nsegs) {
+static int parse_linking(OnyxRuntime *runtime, DlSections *sec, DlSym **syms, i32 *nsyms, DlSeg **segs, i32 *nsegs) {
     Rd r;
     u32 version;
     int saw_syms = 0, saw_inits = 0;
     if (!sec->linking) {
-        set_error("dylib has no linking section");
+        set_error(runtime, "dylib has no linking section");
         return -1;
     }
     rd_init(&r, sec->linking, sec->linking_len);
     if (rd_uleb(&r, &version) != 0 || version != 2) {
-        set_error("unsupported linking version");
+        set_error(runtime, "unsupported linking version");
         return -1;
     }
     *segs = NULL;
@@ -525,43 +524,43 @@ static int parse_linking(DlSections *sec, DlSym **syms, i32 *nsyms, DlSeg **segs
         u32 size;
         Rd sub;
         if (rd_u8(&r, &id) != 0 || rd_uleb(&r, &size) != 0 || rd_left(&r) < size) {
-            set_error("truncated linking section");
+            set_error(runtime, "truncated linking section");
             return -1;
         }
         rd_init(&sub, r.p, size);
         r.p += size;
         if (id == 8) {
-            if (parse_symbols(&sub, syms, nsyms) != 0) {
-                if (!dl_error[0]) set_error("truncated symbol table");
+            if (parse_symbols(runtime, &sub, syms, nsyms) != 0) {
+                if (!dl_error[0]) set_error(runtime, "truncated symbol table");
                 return -1;
             }
             saw_syms = 1;
         } else if (id == 6) { // WASM_INIT_FUNCS
             if (saw_inits) {
-                set_error("duplicate init function list");
+                set_error(runtime, "duplicate init function list");
                 return -1;
             }
-            if (parse_inits(&sub, sec)) return -1;
+            if (parse_inits(runtime, &sub, sec)) return -1;
             saw_inits = 1;
         } else if (id == 5) {
-            if (parse_segments(&sub, segs, nsegs, sec->data_sizes, sec->ndata) != 0) {
-                if (!dl_error[0]) set_error("truncated segment table");
+            if (parse_segments(runtime, &sub, segs, nsegs, sec->data_sizes, sec->ndata) != 0) {
+                if (!dl_error[0]) set_error(runtime, "truncated segment table");
                 return -1;
             }
         }
     }
     if (!saw_syms) {
-        set_error("dylib has no symbol table");
+        set_error(runtime, "dylib has no symbol table");
         return -1;
     }
     if (sec->ndata > 0 && *nsegs == 0) {
-        set_error("dylib data has no linking segments");
+        set_error(runtime, "dylib data has no linking segments");
         return -1;
     }
     return 0;
 }
 
-static int parse_imports(DlSections *sec, DlImport **funcs, i32 *nfuncs, DlImport **globals, i32 *nglobals) {
+static int parse_imports(OnyxRuntime *runtime, DlSections *sec, DlImport **funcs, i32 *nfuncs, DlImport **globals, i32 *nglobals) {
     Rd r;
     u32 count, i;
     i32 fcap = 0, gcap = 0;
@@ -599,7 +598,7 @@ static int parse_imports(DlSections *sec, DlImport **funcs, i32 *nfuncs, DlImpor
             if (grow_bytes((void **) globals, &gcap, *nglobals + 1, sizeof(DlImport)) != 0) goto fail;
             (*globals)[(*nglobals)++] = imp;
         } else {
-            set_error("unsupported import kind");
+            set_error(runtime, "unsupported import kind");
             goto fail;
         }
         continue;
@@ -611,7 +610,7 @@ fail:
     return r.err ? -1 : 0;
 }
 
-static int resolve_symbols(ovm_program_t *parent, DlSym *syms, i32 nsyms,
+static int resolve_symbols(OnyxRuntime *runtime, ovm_program_t *parent, DlSym *syms, i32 nsyms,
         DlImport *func_imps, i32 nfunc_imps, DlImport *global_imps, i32 nglobal_imps) {
     i32 i;
     for (i = 0; i < nsyms; i++) {
@@ -621,31 +620,31 @@ static int resolve_symbols(ovm_program_t *parent, DlSym *syms, i32 nsyms,
             char qualified[1024];
             i32 id;
             if (sym->index >= (u32) nfunc_imps) {
-                set_error("undefined function has no import");
+                set_error(runtime, "undefined function has no import");
                 return -1;
             }
             if (bh_strcmp(func_imps[sym->index].module, "dyn") == 0) {
                 u32 value;
                 if (dynsym_lookup(parent, func_imps[sym->index].name, 1, &value) != 0) {
-                    set_error("undefined symbol %s", func_imps[sym->index].name);
+                    set_error(runtime, "undefined symbol %s", func_imps[sym->index].name);
                     return -1;
                 }
                 id = (i32) value;
             } else {
                 DlImport *imp = &func_imps[sym->index];
                 if (bh_strlen(imp->module) + bh_strlen(imp->name) + 2 > (isize) sizeof qualified) {
-                    set_error("import name is too long");
+                    set_error(runtime, "import name is too long");
                     return -1;
                 }
                 bh_snprintf(qualified, sizeof qualified, "%s.%s", imp->module, imp->name);
                 id = find_func_named(parent, qualified);
                 if (id < 0) {
-                    set_error("undefined symbol %s", qualified);
+                    set_error(runtime, "undefined symbol %s", qualified);
                     return -1;
                 }
             }
             if (id < 0 || id >= bh_arr_length(parent->funcs)) {
-                set_error("undefined symbol resolved outside the parent");
+                set_error(runtime, "undefined symbol resolved outside the parent");
                 return -1;
             }
             sym->resolved = (u32) id;
@@ -654,12 +653,12 @@ static int resolve_symbols(ovm_program_t *parent, DlSym *syms, i32 nsyms,
             u32 value;
             const char *name;
             if (sym->index >= (u32) nglobal_imps) {
-                set_error("undefined global has no import");
+                set_error(runtime, "undefined global has no import");
                 return -1;
             }
             name = global_imps[sym->index].name;
             if (dynsym_lookup(parent, name, 3, &value) != 0) {
-                set_error("undefined symbol %s", name ? name : "");
+                set_error(runtime, "undefined symbol %s", name ? name : "");
                 return -1;
             }
             sym->resolved = value;
@@ -669,7 +668,7 @@ static int resolve_symbols(ovm_program_t *parent, DlSym *syms, i32 nsyms,
             // #shared thread-locals are kind 4 and patched in apply_relocs.
             if (sym->flags & SYM_TLS) continue;
             if (dynsym_lookup(parent, sym->name, 2, &value) != 0) {
-                set_error("undefined symbol %s", sym->name ? sym->name : "");
+                set_error(runtime, "undefined symbol %s", sym->name ? sym->name : "");
                 return -1;
             }
             sym->resolved = value;
@@ -679,14 +678,14 @@ static int resolve_symbols(ovm_program_t *parent, DlSym *syms, i32 nsyms,
     return 0;
 }
 
-static int layout_segments(DlSeg *segs, i32 nsegs, u32 *total, u32 *align_out, u32 *tls_size) {
+static int layout_segments(OnyxRuntime *runtime, DlSeg *segs, i32 nsegs, u32 *total, u32 *align_out, u32 *tls_size) {
     for (i32 i = 0; i < nsegs; i++) {
         u32 al = 1u << segs[i].align_log2;
         u32 *cursor = (segs[i].flags & SEG_TLS) ? tls_size : total;
         if (al > *align_out) *align_out = al;
         u32 next = align_up_u32(*cursor, al);
         if (next < *cursor || next + segs[i].size < next) {
-            set_error("dylib data is too large");
+            set_error(runtime, "dylib data is too large");
             return -1;
         }
         segs[i].off = next;
@@ -724,7 +723,7 @@ static int patch_immediate(u8 *base, u32 len, u32 type, u32 offset, u32 value) {
     return 0;
 }
 
-static int apply_relocs(u8 *payload, u32 len, u8 *reloc, u32 reloc_len,
+static int apply_relocs(OnyxRuntime *runtime, u8 *payload, u32 len, u8 *reloc, u32 reloc_len,
         DlSym *syms, i32 nsyms, DlSeg *segs, i32 nsegs, u32 load_base,
         i32 *slot_of_sym, i32 *next_slot, int *any_slot, ovm_program_t *parent) {
     Rd r;
@@ -745,28 +744,28 @@ static int apply_relocs(u8 *payload, u32 len, u8 *reloc, u32 reloc_len,
             u32 off;
             i64 final;
             if (index >= (u32) nsyms) {
-                set_error("relocation symbol is out of range");
+                set_error(runtime, "relocation symbol is out of range");
                 return -1;
             }
             sym = &syms[index];
             if (sym->kind != SYM_DATA || !(sym->flags & SYM_TLS)) {
-                set_error("TLS relocation requires a thread-local symbol");
+                set_error(runtime, "TLS relocation requires a thread-local symbol");
                 return -1;
             }
             if (!sym->is_undef) {
                 if (sym->index >= (u32) nsegs || !(segs[sym->index].flags & SEG_TLS)
                     || sym->offset > segs[sym->index].size || sym->size > segs[sym->index].size - sym->offset) {
-                    set_error("invalid dylib TLS symbol");
+                    set_error(runtime, "invalid dylib TLS symbol");
                     return -1;
                 }
                 off = segs[sym->index].off + sym->offset;
             } else if (dynsym_lookup(parent, sym->name, 4, &off) != 0) {
-                set_error("undefined symbol %s", sym->name);
+                set_error(runtime, "undefined symbol %s", sym->name);
                 return -1;
             }
             final = (i64) off + (i64) addend;
             if (final < 0 || final > 0xffffffffll) {
-                set_error("data relocation is out of range");
+                set_error(runtime, "data relocation is out of range");
                 return -1;
             }
             value = (u32) final;
@@ -776,14 +775,14 @@ static int apply_relocs(u8 *payload, u32 len, u8 *reloc, u32 reloc_len,
             value = 0;
         } else {
             if (index >= (u32) nsyms) {
-                set_error("relocation symbol is out of range");
+                set_error(runtime, "relocation symbol is out of range");
                 return -1;
             }
             sym = &syms[index];
             if (type == RELOC_FUNCTION_INDEX_LEB || type == RELOC_GLOBAL_INDEX_LEB) {
                 if (type == RELOC_GLOBAL_INDEX_LEB) {
                     if (!sym->has_resolved) {
-                        set_error("unresolved global relocation");
+                        set_error(runtime, "unresolved global relocation");
                         return -1;
                     }
                     value = sym->resolved;
@@ -792,12 +791,12 @@ static int apply_relocs(u8 *payload, u32 len, u8 *reloc, u32 reloc_len,
                 }
             } else if (type == RELOC_TABLE_INDEX_SLEB || type == RELOC_TABLE_INDEX_I32) {
                 if (sym->kind != SYM_FUNCTION) {
-                    set_error("table relocation is not a function");
+                    set_error(runtime, "table relocation is not a function");
                     return -1;
                 }
                 if (slot_of_sym[index] < 0) {
                     if (*next_slot == INT32_MAX) {
-                        set_error("function table exhausted");
+                        set_error(runtime, "function table exhausted");
                         return -1;
                     }
                     slot_of_sym[index] = *next_slot;
@@ -809,40 +808,40 @@ static int apply_relocs(u8 *payload, u32 len, u8 *reloc, u32 reloc_len,
                 u32 addr;
                 i64 final;
                 if (symbol_address(sym, segs, nsegs, load_base, &addr) != 0) {
-                    set_error("unresolved data relocation");
+                    set_error(runtime, "unresolved data relocation");
                     return -1;
                 }
                 final = (i64) addr + (i64) addend;
                 if (final < 0 || final > 0xffffffffll) {
-                    set_error("data relocation is out of range");
+                    set_error(runtime, "data relocation is out of range");
                     return -1;
                 }
                 value = (u32) final;
             } else {
-                set_error("unsupported relocation type %u", type);
+                set_error(runtime, "unsupported relocation type %u", type);
                 return -1;
             }
         }
         if (patch_immediate(payload, len, type, offset, value) != 0) {
-            set_error("relocation offset is outside its section");
+            set_error(runtime, "relocation offset is outside its section");
             return -1;
         }
     }
     return r.err ? -1 : 0;
 }
 
-static int call_allocator(ovm_state_t *state, const char *name, u32 a, u32 b, u32 *out) {
+static int call_allocator(OnyxRuntime *runtime, ovm_state_t *state, const char *name, u32 a, u32 b, u32 *out) {
     u32 id;
     ovm_program_t *p = state->program;
     if (dynsym_lookup(p, name, 1, &id) || id >= (u32) bh_arr_length(p->funcs)
         || p->funcs[id].kind != OVM_FUNC_INTERNAL || p->funcs[id].param_count != 2) {
-        set_error("runtime is missing a compatible %s", name);
+        set_error(runtime, "runtime is missing a compatible %s", name);
         return -1;
     }
     ovm_value_t args[2] = { { .type = OVM_TYPE_I32, .u32 = a }, { .type = OVM_TYPE_I32, .u32 = b } };
     ovm_value_t result = ovm_func_call(state->engine, state, p, id, 2, args);
     if (result.type == OVM_TYPE_ERR) {
-        set_error("%s failed", name);
+        set_error(runtime, "%s failed", name);
         return -1;
     }
     *out = result.u32;
@@ -851,7 +850,7 @@ static int call_allocator(ovm_state_t *state, const char *name, u32 a, u32 b, u3
 
 // Find the first aligned gap among live libraries. Publication reserves
 // the range, so a failed load or dlclose needs no separate TLS bookkeeping.
-static int assign_tls(ovm_state_t *state, ovm_dylib_t *dy, DlSeg *segs, i32 nsegs) {
+static int assign_tls(OnyxRuntime *runtime, ovm_state_t *state, ovm_dylib_t *dy, DlSeg *segs, i32 nsegs) {
     u32 start = 0, offset;
     bh_arr(ovm_dylib_t) libs = state->program->dylibs;
     for (i32 i = 0; i < bh_arr_length(libs); ) {
@@ -861,9 +860,9 @@ static int assign_tls(ovm_state_t *state, ovm_dylib_t *dy, DlSeg *segs, i32 nseg
         start = align_up_u32(other->tls_start + other->tls_size, 16);
         i = 0;
     }
-    if (call_allocator(state, "__ovm_dl_tls", start, dy->tls_size, &offset)) return -1;
+    if (call_allocator(runtime, state, "__ovm_dl_tls", start, dy->tls_size, &offset)) return -1;
     if (offset == 0xffffffffu) {
-        set_error("dylib TLS reserve exhausted (need %u bytes at offset %u)", dy->tls_size, start);
+        set_error(runtime, "dylib TLS reserve exhausted (need %u bytes at offset %u)", dy->tls_size, start);
         return -1;
     }
     dy->tls_start = start;
@@ -873,30 +872,30 @@ static int assign_tls(ovm_state_t *state, ovm_dylib_t *dy, DlSeg *segs, i32 nseg
     return 0;
 }
 
-static int cleanup_guest(ovm_state_t *state, ovm_dylib_t *dy) {
+static int cleanup_guest(OnyxRuntime *runtime, ovm_state_t *state, ovm_dylib_t *dy) {
     if (dy->cleanup_func < 0) return 0;
     ovm_value_t result = ovm_func_call(state->engine, state, state->program, dy->cleanup_func, 0, NULL);
     if (result.type == OVM_TYPE_ERR) {
-        set_error("dylib cache cleanup failed");
+        set_error(runtime, "dylib cache cleanup failed");
         return -1;
     }
     dy->cleanup_func = -1;
     return 0;
 }
 
-static int free_data(ovm_state_t *state, ovm_dylib_t *dy) {
-    if (!dy->load_base) return cleanup_guest(state, dy);
+static int free_data(OnyxRuntime *runtime, ovm_state_t *state, ovm_dylib_t *dy) {
+    if (!dy->load_base) return cleanup_guest(runtime, state, dy);
     u32 id;
     ovm_program_t *p = state->program;
     if (dynsym_lookup(p, "__ovm_dl_free", 1, &id) || id >= (u32) bh_arr_length(p->funcs)
         || p->funcs[id].kind != OVM_FUNC_INTERNAL || p->funcs[id].param_count != 1) {
-        set_error("runtime is missing a compatible __ovm_dl_free");
+        set_error(runtime, "runtime is missing a compatible __ovm_dl_free");
         return -1;
     }
-    if (cleanup_guest(state, dy)) return -1;
+    if (cleanup_guest(runtime, state, dy)) return -1;
     ovm_value_t arg = { .type = OVM_TYPE_I32, .u32 = dy->load_base };
     if (ovm_func_call(state->engine, state, p, id, 1, &arg).type == OVM_TYPE_ERR) {
-        set_error("dylib heap deallocation failed");
+        set_error(runtime, "dylib heap deallocation failed");
         return -1;
     }
     return 0;
@@ -943,16 +942,16 @@ static void unlink_dylib(ovm_program_t *p, ovm_dylib_t *dy) {
     bh_arr_set_length(p->static_integers, release_range(&p->free_ints, bh_arr_length(p->static_integers), dy->ints));
 }
 
-static int splice_functions(ovm_program_t *p, ovm_program_t *temp, ovm_dylib_t *dy,
+static int splice_functions(OnyxRuntime *runtime, ovm_program_t *p, ovm_program_t *temp, ovm_dylib_t *dy,
         DlSym *syms, i32 nsyms, i32 nimports, i32 *map, i32 map_count) {
     i32 ndef = map_count - nimports;
     if (map_count > bh_arr_length(temp->funcs)) {
-        set_error("function map does not match the parsed module");
+        set_error(runtime, "function map does not match the parsed module");
         return -1;
     }
     for (i32 i = 0; i < map_count; i++) {
         if ((temp->funcs[i].kind == OVM_FUNC_INTERNAL) != (i >= nimports)) {
-            set_error("unexpected function layout");
+            set_error(runtime, "unexpected function layout");
             return -1;
         }
     }
@@ -986,7 +985,7 @@ static int splice_functions(ovm_program_t *p, ovm_program_t *temp, ovm_dylib_t *
         }
         fn->name = bh_strdup(bh_heap_allocator(), name);
         if (!fn->name) {
-            set_error("out of memory");
+            set_error(runtime, "out of memory");
             return -1;
         }
     }
@@ -1001,14 +1000,14 @@ static int splice_functions(ovm_program_t *p, ovm_program_t *temp, ovm_dylib_t *
         switch (OVM_INSTR_INSTR(ins)) {
             case OVMI_CALL:
                 if (ins.a < 0 || ins.a >= map_count) {
-                    set_error("dylib calls memory.init");
+                    set_error(runtime, "dylib calls memory.init");
                     return -1;
                 }
                 ins.a = map[ins.a];
                 break;
             case OVMI_IDX_ARR:
                 if (ins.a < 0 || ins.a >= dy->arrays.count) {
-                    set_error("branch table is out of range");
+                    set_error(runtime, "branch table is out of range");
                     return -1;
                 }
                 ins.a += dy->arrays.start;
@@ -1036,10 +1035,10 @@ static void free_imports(DlImport *imps, i32 n) {
     bh_free(bh_heap_allocator(), imps);
 }
 
-static int read_dylib(const char *path, wasm_byte_vec_t *binary) {
+static int read_dylib(OnyxRuntime *runtime, const char *path, wasm_byte_vec_t *binary) {
     bh_file file;
     if (bh_file_open(&file, path) != BH_FILE_ERROR_NONE) {
-        set_error("cannot open '%s'", path);
+        set_error(runtime, "cannot open '%s'", path);
         return -1;
     }
 
@@ -1047,7 +1046,7 @@ static int read_dylib(const char *path, wasm_byte_vec_t *binary) {
     i64 size = bh_file_size(&file);
     if (size < 8 || size > DYLIB_MAX_FILE) {
         bh_file_close(&file);
-        set_error("dylib file is an unexpected size");
+        set_error(runtime, "dylib file is an unexpected size");
         return -1;
     }
 
@@ -1057,7 +1056,7 @@ static int read_dylib(const char *path, wasm_byte_vec_t *binary) {
     bh_file_close(&file);
     if (!ok || bytes_read != size) {
         bh_free(bh_heap_allocator(), data);
-        set_error("cannot read '%s'", path);
+        set_error(runtime, "cannot read '%s'", path);
         return -1;
     }
     binary->size = (size_t) size;
@@ -1065,7 +1064,7 @@ static int read_dylib(const char *path, wasm_byte_vec_t *binary) {
     return 0;
 }
 
-static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path) {
+static u32 load_dylib(OnyxRuntime *runtime, ovm_state_t *state, wasm_store_t *store, const char *path) {
     DlSections sec;
     DlSym *syms = NULL;
     i32 nsyms = 0;
@@ -1088,73 +1087,73 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
     u32 handle = 0;
 
     wasm_byte_vec_t binary = {0};
-    if (read_dylib(path, &binary) != 0) return 0;
-    if (walk_sections((u8 *) binary.data, (u32) binary.size, &sec) != 0) goto fail;
-    if (parse_linking(&sec, &syms, &nsyms, &segs, &nsegs) != 0) goto fail;
-    if (parse_imports(&sec, &func_imps, &nfunc_imps, &global_imps, &nglobal_imps) != 0) {
-        if (!dl_error[0]) set_error("truncated import section");
+    if (read_dylib(runtime, path, &binary) != 0) return 0;
+    if (walk_sections(runtime, (u8 *) binary.data, (u32) binary.size, &sec) != 0) goto fail;
+    if (parse_linking(runtime, &sec, &syms, &nsyms, &segs, &nsegs) != 0) goto fail;
+    if (parse_imports(runtime, &sec, &func_imps, &nfunc_imps, &global_imps, &nglobal_imps) != 0) {
+        if (!dl_error[0]) set_error(runtime, "truncated import section");
         goto fail;
     }
-    if (resolve_symbols(parent, syms, nsyms, func_imps, nfunc_imps, global_imps, nglobal_imps) != 0)
+    if (resolve_symbols(runtime, parent, syms, nsyms, func_imps, nfunc_imps, global_imps, nglobal_imps) != 0)
         goto fail;
-    if (layout_segments(segs, nsegs, &total, &align, &dy.tls_size) != 0) goto fail;
-    if (dy.tls_size && assign_tls(state, &dy, segs, nsegs)) goto fail;
+    if (layout_segments(runtime, segs, nsegs, &total, &align, &dy.tls_size) != 0) goto fail;
+    if (dy.tls_size && assign_tls(runtime, state, &dy, segs, nsegs)) goto fail;
 
     if (total > 0) {
-        if (call_allocator(state, "__ovm_dl_alloc", total, align, &load_base)) goto fail;
+        if (call_allocator(runtime, state, "__ovm_dl_alloc", total, align, &load_base)) goto fail;
         if (!load_base) {
-            set_error("heap allocation failed");
+            set_error(runtime, "heap allocation failed");
             goto fail;
         }
         if ((i64) load_base + (i64) total > state->engine->memory_size) {
-            set_error("dylib data exceeds linear memory");
+            set_error(runtime, "dylib data exceeds linear memory");
             goto fail;
         }
     }
 
     slot_of_sym = bh_alloc_array(bh_heap_allocator(), i32, bh_max(nsyms, 1));
     if (!slot_of_sym) {
-        set_error("out of memory");
+        set_error(runtime, "out of memory");
         goto fail;
     }
     for (i = 0; i < nsyms; i++) slot_of_sym[i] = -1;
     next_slot = bh_arr_length(parent->func_table);
     if (next_slot == 0) next_slot = 1;
 
-    if (apply_relocs(sec.code, sec.code_len, sec.reloc_code, sec.reloc_code_len,
+    if (apply_relocs(runtime, sec.code, sec.code_len, sec.reloc_code, sec.reloc_code_len,
             syms, nsyms, segs, nsegs, load_base, slot_of_sym, &next_slot, &any_slot, parent) != 0) {
-        if (!dl_error[0]) set_error("failed to apply code relocations");
+        if (!dl_error[0]) set_error(runtime, "failed to apply code relocations");
         goto fail;
     }
-    if (apply_relocs(sec.data, sec.data_len, sec.reloc_data, sec.reloc_data_len,
+    if (apply_relocs(runtime, sec.data, sec.data_len, sec.reloc_data, sec.reloc_data_len,
             syms, nsyms, segs, nsegs, load_base, slot_of_sym, &next_slot, &any_slot, parent) != 0) {
-        if (!dl_error[0]) set_error("failed to apply data relocations");
+        if (!dl_error[0]) set_error(runtime, "failed to apply data relocations");
         goto fail;
     }
 
     mod = ovm_parse_dylib(store, &binary);
     if (!mod || !mod->program) {
-        set_error("failed to parse dylib");
+        set_error(runtime, "failed to parse dylib");
         goto fail;
     }
 
     if (total || dy.tls_size) {
         if ((i32) mod->data_count != nsegs || !mod->data_entries) {
-            set_error("dylib data count changed during parse");
+            set_error(runtime, "dylib data count changed during parse");
             goto fail;
         }
         if (total) bh_memset((u8 *) state->engine->memory + load_base, 0, total);
         for (i = 0; i < nsegs; i++) {
             struct wasm_data_t *entry = &mod->data_entries[i];
             if (entry->length != segs[i].size) {
-                set_error("dylib data segment size changed during parse");
+                set_error(runtime, "dylib data segment size changed during parse");
                 goto fail;
             }
             if (segs[i].flags & SEG_TLS) {
                 // Future threads start with zeroed TLS and no dynamic image.
                 for (u32 j = 0; j < entry->length; j++) {
                     if (((u8 *) entry->data)[j]) {
-                        set_error("initialized dylib TLS is unsupported");
+                        set_error(runtime, "initialized dylib TLS is unsupported");
                         goto fail;
                     }
                 }
@@ -1169,17 +1168,17 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
     for (i = 0; i < sec.ninits; i++) {
         DlSym *sym;
         if (sec.inits[i].symbol >= (u32) nsyms) {
-            set_error("init symbol is out of range");
+            set_error(runtime, "init symbol is out of range");
             goto fail;
         }
         sym = &syms[sec.inits[i].symbol];
         if (sym->kind != SYM_FUNCTION || sym->is_undef || sym->index >= (u32) bh_arr_length(mod->program->funcs)) {
-            set_error("init symbol is not a function");
+            set_error(runtime, "init symbol is not a function");
             goto fail;
         }
         if (mod->program->funcs[sym->index].kind != OVM_FUNC_INTERNAL
             || mod->program->funcs[sym->index].param_count != 0) {
-            set_error("init function has parameters");
+            set_error(runtime, "init function has parameters");
             goto fail;
         }
     }
@@ -1191,7 +1190,7 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
     map_count = nfunc_imps + ndef;
     map = bh_alloc_array(bh_heap_allocator(), i32, bh_max(map_count, 1));
     if (!map) {
-        set_error("out of memory");
+        set_error(runtime, "out of memory");
         goto fail;
     }
     for (i = 0; i < nfunc_imps; i++) {
@@ -1205,11 +1204,11 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
             }
         }
         if (!found) {
-            set_error("function import has no symbol");
+            set_error(runtime, "function import has no symbol");
             goto fail;
         }
     }
-    if (splice_functions(parent, mod->program, &dy, syms, nsyms, nfunc_imps, map, map_count))
+    if (splice_functions(runtime, parent, mod->program, &dy, syms, nsyms, nfunc_imps, map, map_count))
         goto fail;
 
     if (any_slot) {
@@ -1220,7 +1219,7 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
             if (syms[i].kind != SYM_FUNCTION) continue;
             widx = syms[i].index;
             if (widx >= (u32) map_count || slot_of_sym[i] >= bh_arr_length(parent->func_table)) {
-                set_error("function table slot is out of range");
+                set_error(runtime, "function table slot is out of range");
                 goto fail;
             }
             parent->func_table[slot_of_sym[i]] = map[widx];
@@ -1240,7 +1239,7 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
             ex.value = (u32) map[syms[i].index];
             if (!bh_strcmp(syms[i].name, "__ovm_dl_cleanup_formatters")) {
                 if (syms[i].index < (u32) nfunc_imps || parent->funcs[ex.value].param_count != 0) {
-                    set_error("invalid dylib cache cleanup function");
+                    set_error(runtime, "invalid dylib cache cleanup function");
                     goto fail;
                 }
                 dy.cleanup_func = (i32) ex.value;
@@ -1277,8 +1276,8 @@ static u32 load_dylib(ovm_state_t *state, wasm_store_t *store, const char *path)
         if (result.type == OVM_TYPE_ERR) {
             if (has_sp) state->registers[sp] = saved_sp;
             const char *reason = state->trap_message;
-            cleanup_guest(state, &dy);
-            set_error("dylib init failed%s%s", reason ? ": " : "", reason ? reason : "");
+            cleanup_guest(runtime, state, &dy);
+            set_error(runtime, "dylib init failed%s%s", reason ? ": " : "", reason ? reason : "");
             goto fail;
         }
     }
@@ -1293,7 +1292,7 @@ fail:
     if (!handle) {
         dy.load_base = load_base;
         dy.cleanup_func = -1; // No init ran, or its failure already ran cleanup.
-        free_data(state, &dy);
+        free_data(runtime, state, &dy);
         unlink_dylib(parent, &dy);
     }
     if (mod) wasm_module_delete(mod);
@@ -1309,19 +1308,19 @@ fail:
     return handle;
 }
 
-static ovm_state_t *live_state(void) {
+static ovm_state_t *live_state(OnyxRuntime *runtime) {
     if (!ovm_dl_ready || !runtime || !runtime->wasm_instance || !runtime->wasm_instance->state) {
-        set_error("dlopen before runtime initialization");
+        set_error(runtime, "dlopen before runtime initialization");
         return NULL;
     }
     if (!runtime->wasm_instance->state->program || !runtime->wasm_instance->state->engine) {
-        set_error("dlopen before runtime initialization");
+        set_error(runtime, "dlopen before runtime initialization");
         return NULL;
     }
     return runtime->wasm_instance->state;
 }
 
-static ovm_dl_export_t *find_export(ovm_dylib_t *dy, const char *name, u8 kind) {
+static ovm_dl_export_t *find_export(OnyxRuntime *runtime, ovm_dylib_t *dy, const char *name, u8 kind) {
     i32 i;
     int mismatch = 0;
     for (i = 0; i < bh_arr_length(dy->exports); i++) {
@@ -1329,12 +1328,12 @@ static ovm_dl_export_t *find_export(ovm_dylib_t *dy, const char *name, u8 kind) 
         if (dy->exports[i].kind == kind) return &dy->exports[i];
         mismatch = 1;
     }
-    if (mismatch) set_error("symbol '%s' has the wrong kind", name);
-    else set_error("undefined symbol %s", name);
+    if (mismatch) set_error(runtime, "symbol '%s' has the wrong kind", name);
+    else set_error(runtime, "undefined symbol %s", name);
     return NULL;
 }
 
-static int copy_guest_str(const wasm_val_vec_t *params, int data_i, int len_i, char *out, u32 cap) {
+static int copy_guest_str(OnyxRuntime *runtime, const wasm_val_vec_t *params, int data_i, int len_i, char *out, u32 cap) {
     u32 len;
     char *src;
     if ((int) params->size <= len_i) return -1;
@@ -1352,39 +1351,39 @@ ONYX_DEF(__dlopen, (WASM_I32, WASM_I32), (WASM_I32)) {
     char path[4097];
     u32 handle = 0;
 
-    state = live_state();
+    state = live_state(runtime);
     if (!state) {
         results->data[0] = WASM_I32_VAL(0);
         return NULL;
     }
-    if (copy_guest_str(params, 0, 1, path, 4096) != 0) {
-        set_error("dlopen path is empty or too long");
+    if (copy_guest_str(runtime, params, 0, 1, path, 4096) != 0) {
+        set_error(runtime, "dlopen path is empty or too long");
         results->data[0] = WASM_I32_VAL(0);
         return NULL;
     }
     store = runtime->wasm_store ? runtime->wasm_store : runtime->wasm_instance->store;
     if (!store) {
-        set_error("dlopen before runtime initialization");
+        set_error(runtime, "dlopen before runtime initialization");
         results->data[0] = WASM_I32_VAL(0);
         return NULL;
     }
     if (state->program->linking) {
-        set_error("recursive library load or close");
+        set_error(runtime, "recursive library load or close");
     } else if (state->program->last_dylib_handle == UINT32_MAX) {
-        set_error("library handles exhausted");
+        set_error(runtime, "library handles exhausted");
     } else {
         state->program->linking = true;
-        handle = load_dylib(state, store, path);
+        handle = load_dylib(runtime, state, store, path);
         state->program->linking = false;
     }
     results->data[0] = WASM_I32_VAL((i32) handle);
     return NULL;
 }
 
-static ovm_dylib_t *find_library(ovm_program_t *p, u32 handle) {
+static ovm_dylib_t *find_library(OnyxRuntime *runtime, ovm_program_t *p, u32 handle) {
     for (i32 i = 0; i < bh_arr_length(p->dylibs); i++)
         if (p->dylibs[i].handle == handle) return &p->dylibs[i];
-    set_error("bad library handle");
+    set_error(runtime, "bad library handle");
     return NULL;
 }
 
@@ -1392,17 +1391,17 @@ static bool owns_func(ovm_dylib_t *dy, i32 id) {
     return id >= dy->funcs.start && id < dy->funcs.start + dy->funcs.count;
 }
 
-static bool close_dylib(ovm_state_t *state, u32 handle) {
+static bool close_dylib(OnyxRuntime *runtime, ovm_state_t *state, u32 handle) {
     ovm_program_t *p = state->program;
-    ovm_dylib_t *dy = find_library(p, handle);
+    ovm_dylib_t *dy = find_library(runtime, p, handle);
     if (!dy) return false;
     if (p->linking) {
-        set_error("recursive library load or close");
+        set_error(runtime, "recursive library load or close");
         return false;
     }
     for (i32 i = 0; i < bh_arr_length(state->stack_frames); i++) {
         if (owns_func(dy, state->stack_frames[i].func_id)) {
-            set_error("library is currently executing");
+            set_error(runtime, "library is currently executing");
             return false;
         }
     }
@@ -1410,13 +1409,13 @@ static bool close_dylib(ovm_state_t *state, u32 handle) {
         ovm_dylib_t *other = &p->dylibs[i];
         for (i32 j = 0; j < bh_arr_length(other->imports); j++) {
             if (owns_func(dy, other->imports[j])) {
-                set_error("library is imported by library %u", other->handle);
+                set_error(runtime, "library is imported by library %u", other->handle);
                 return false;
             }
         }
     }
     p->linking = true;
-    int error = free_data(state, dy);
+    int error = free_data(runtime, state, dy);
     p->linking = false;
     if (error) return false;
     unlink_dylib(p, dy);
@@ -1426,8 +1425,8 @@ static bool close_dylib(ovm_state_t *state, u32 handle) {
 }
 
 ONYX_DEF(__dlclose, (WASM_I32), (WASM_I32)) {
-    ovm_state_t *state = live_state();
-    bool ok = state && close_dylib(state, (u32) params->data[0].of.i32);
+    ovm_state_t *state = live_state(runtime);
+    bool ok = state && close_dylib(runtime, state, (u32) params->data[0].of.i32);
     results->data[0] = WASM_I32_VAL(ok);
     return NULL;
 }
@@ -1439,24 +1438,24 @@ ONYX_DEF(__dlsym_data, (WASM_I32, WASM_I32, WASM_I32), (WASM_I32)) {
     ovm_dylib_t *dy;
     ovm_dl_export_t *ex;
 
-    state = live_state();
+    state = live_state(runtime);
     if (!state) {
         results->data[0] = WASM_I32_VAL(0);
         return NULL;
     }
     dl_error[0] = 0;
     handle = (u32) params->data[0].of.i32;
-    if (copy_guest_str(params, 1, 2, name, 1024) != 0) {
-        set_error("dlsym name is empty or too long");
+    if (copy_guest_str(runtime, params, 1, 2, name, 1024) != 0) {
+        set_error(runtime, "dlsym name is empty or too long");
         results->data[0] = WASM_I32_VAL(0);
         return NULL;
     }
-    dy = find_library(state->program, handle);
+    dy = find_library(runtime, state->program, handle);
     if (!dy) {
         results->data[0] = WASM_I32_VAL(0);
         return NULL;
     }
-    ex = find_export(dy, name, 2);
+    ex = find_export(runtime, dy, name, 2);
     results->data[0] = WASM_I32_VAL(ex ? (i32) ex->value : 0);
     return NULL;
 }
@@ -1469,24 +1468,24 @@ ONYX_DEF(__dlsym_func, (WASM_I32, WASM_I32, WASM_I32), (WASM_I32)) {
     ovm_dl_export_t *ex;
     i32 slot;
 
-    state = live_state();
+    state = live_state(runtime);
     if (!state) {
         results->data[0] = WASM_I32_VAL(0);
         return NULL;
     }
     dl_error[0] = 0;
     handle = (u32) params->data[0].of.i32;
-    if (copy_guest_str(params, 1, 2, name, 1024) != 0) {
-        set_error("dlsym name is empty or too long");
+    if (copy_guest_str(runtime, params, 1, 2, name, 1024) != 0) {
+        set_error(runtime, "dlsym name is empty or too long");
         results->data[0] = WASM_I32_VAL(0);
         return NULL;
     }
-    dy = find_library(state->program, handle);
+    dy = find_library(runtime, state->program, handle);
     if (!dy) {
         results->data[0] = WASM_I32_VAL(0);
         return NULL;
     }
-    ex = find_export(dy, name, 1);
+    ex = find_export(runtime, dy, name, 1);
     if (!ex) {
         results->data[0] = WASM_I32_VAL(0);
         return NULL;
@@ -1495,7 +1494,7 @@ ONYX_DEF(__dlsym_func, (WASM_I32, WASM_I32, WASM_I32), (WASM_I32)) {
         if (bh_arr_length(state->program->func_table) == 0)
             bh_arr_push(state->program->func_table, 0);
         if (bh_arr_length(state->program->func_table) == INT32_MAX) {
-            set_error("function table exhausted");
+            set_error(runtime, "function table exhausted");
             results->data[0] = WASM_I32_VAL(0);
             return NULL;
         }
@@ -1505,7 +1504,7 @@ ONYX_DEF(__dlsym_func, (WASM_I32, WASM_I32, WASM_I32), (WASM_I32)) {
     }
     slot = ex->table_slot;
     if (slot <= 0) {
-        set_error("function '%s' has no table slot", name);
+        set_error(runtime, "function '%s' has no table slot", name);
         results->data[0] = WASM_I32_VAL(0);
         return NULL;
     }

@@ -422,11 +422,10 @@ run_rebuild_command :: (args: [] str)  {
     }
 
     info_print("Rebuild", "{}\n", dep)
-    if success, err := rebuild_native_library(dep); success {
+    if rebuild_native_library(dep) {
         info_print("Rebuilt", "{}\n", dep)
     } else {
-        error_print("Rebuild failed.\n", dep)
-        println(err)
+        error_print("Rebuild failed.\n")
         os.exit(1)
     }
 }
@@ -894,13 +893,12 @@ attempt_remove_native_library :: (package_folder: str) -> bool {
     return true
 }
 
-rebuild_native_library :: (folder: str) -> (bool, str) {
+rebuild_native_library :: (folder: str) -> bool {
     cleaned_folder := get_install_path_of_repo(folder)
 
     attempt_remove_native_library(cleaned_folder)
 
-    success, build_error := run_native_library_installation(cleaned_folder)
-    return success, build_error
+    return run_native_library_installation(cleaned_folder)
 }
 
 get_installed_version_of_package :: (package_path: str) -> SemVer {
@@ -943,13 +941,13 @@ get_install_path_of_repo :: (repo: str) -> str {
     return os.Path.join(config.dependency_source_path, strip_protocol_and_www_from_repo(repo))
 }
 
-run_native_library_installation :: (folder: str) -> (bool, str) {
+run_native_library_installation :: (folder: str) -> bool {
     inner_config := read_config_from_installed_dependency(folder) ?? [] {
         error_print("Failed to parse onyx-pkg.kdl in '{}'.\n", folder)
-        return return false, ""
+        return #from_proc false
     }
 
-    if !inner_config.native_library_build do return true, ""
+    if !inner_config.native_library_build do return true
 
     info_print("Install", "Running installation of '{}'\n", folder);    
 
@@ -957,24 +955,15 @@ run_native_library_installation :: (folder: str) -> (bool, str) {
     cmd  := args[0]
     args  = args[1 .. args.count]
 
-    {
-        build_proc     := os.Process.spawn(cmd, args, starting_directory=folder)
-        build_result   := os.Process.wait(&build_proc)
-
-        build_reader := io.Reader.make(&build_proc)
-        defer io.Reader.free(&build_reader)
-        build_info := build_reader->read_all()
-
-        if build_result != .Success {
-            error_print("Failed to build native library in {}.\n", folder)
-            return false, build_info
-        }
+    if os.command()->path(cmd)->args(args)->dir(folder)->run() != .Success {
+        error_print("Failed to build native library in {}.\n", folder)
+        return false
     }
 
     if !os.Directory.exists(config.dependency_binary_path) {
         if !os.Directory.create(config.dependency_binary_path) {
             error_print("Failed to create native library directory, {}.\n", config.dependency_binary_path)
-            return false, ""
+            return false
         }
     }
 
@@ -986,7 +975,7 @@ run_native_library_installation :: (folder: str) -> (bool, str) {
         error_print("Failed to move native library to final destination.\n {} -> {}\n", source_path, dest_path)
     }
 
-    return success, ""
+    return success
 }
 
 native_library_is_up_to_date :: (folder: str) -> bool {
