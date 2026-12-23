@@ -128,6 +128,16 @@ ovm_program_t *ovm_program_new(ovm_store_t *store) {
 }
 
 void ovm_dylib_destroy(ovm_program_t *program, ovm_dylib_t *dy) {
+    if (dy->debug_info) {
+        debug_lock(dy->debug);
+        debug_info_t **link = &dy->debug->info->next;
+        while (*link && *link != dy->debug_info) link = &(*link)->next;
+        if (*link) *link = dy->debug_info->next;
+        debug_rebind(dy->debug);
+        debug_unlock(dy->debug);
+        debug_info_free(dy->debug_info);
+        free(dy->debug_info);
+    }
     if (dy->jit.mem) {
 #if defined(_BH_WINDOWS)
         VirtualFree(dy->jit.mem, 0, MEM_RELEASE);
@@ -490,7 +500,10 @@ ovm_state_t *ovm_state_new(ovm_engine_t *engine, ovm_program_t *program, bh_allo
 void ovm_state_delete(ovm_state_t *state) {
     ovm_store_t *store = state->store;
 
-    if (state->engine->debug) debug_host_unregister_thread(state->engine->debug, state->debug);
+    if (state->debug) {
+        debug_host_unregister_thread(state->engine->debug, state->debug);
+        state->debug = NULL;
+    }
     bh_arr_free(state->numbered_values);
     bh_arr_free(state->stack_frames);
     bh_arr_free(state->registers);
@@ -700,8 +713,11 @@ static void ovm_wait_for_debugger(ovm_state_t *state) {
 
 static void __ovm_trigger_exception(ovm_state_t *state) {
     if (state->debug) {
+        debug_lock(state->engine->debug);
+        if (state->engine->debug->detached) { debug_unlock(state->engine->debug); return; }
         state->debug->state = debug_state_pausing;
         state->debug->pause_reason = debug_pause_exception;
+        debug_unlock(state->engine->debug);
 
         debug_host_notify(state->engine->debug);
         ovm_wait_for_debugger(state);
@@ -717,11 +733,14 @@ static void __ovm_debug_hook(ovm_engine_t *engine, ovm_state_t *state) {
         return;
     }
 
+    debug_lock(engine->debug);
+    if (engine->debug->detached) { debug_unlock(engine->debug); return; }
     if (state->debug->run_count == 0) {
         state->debug->state = debug_state_pausing;
 
         if (state->debug->started) {
-            state->debug->pause_reason = debug_pause_step;
+            state->debug->pause_reason = state->debug->manual_pause ? debug_pause_manual : debug_pause_step;
+            state->debug->manual_pause = false;
         } else {
             state->debug->pause_reason = debug_pause_entry;
             state->debug->started = 1;
@@ -731,18 +750,19 @@ static void __ovm_debug_hook(ovm_engine_t *engine, ovm_state_t *state) {
     }
 
     if (state->debug->pause_at_next_line) {
-        if (state->debug->pause_within == -1 || state->debug->pause_within == bh_arr_last(state->stack_frames).func_id) {
+        if (state->debug->pause_within == -1 || (state->debug->extra_frames_since_last_pause <= 0 && state->debug->pause_within == bh_arr_last(state->stack_frames).func_id)) {
 
             debug_loc_info_t l1, l2;
-            b32 has_prev = state->pc > 0 && debug_info_lookup_location(engine->debug->info, state->pc - 1, &l1);
-            b32 has_here = debug_info_lookup_location(engine->debug->info, state->pc, &l2);
+            debug_info_t *module = debug_info_at(engine->debug->info, state->pc);
+            b32 has_prev = state->pc > 0 && debug_info_lookup_location(module, state->pc - 1, &l1);
+            b32 has_here = debug_info_lookup_location(module, state->pc, &l2);
             b32 crossed = has_prev && has_here && (l1.file_id != l2.file_id || l1.line != l2.line);
             // Step over and step out remember the line they started on. A
             // call returns onto the next line without a hook on the call
             // instruction, so the two instructions beside this hook can
             // share that new line.
             b32 left_step = state->debug->step_from_valid && has_here
-                && (l2.file_id != state->debug->step_file || l2.line != state->debug->step_line);
+                && (module->code_base != state->debug->step_base || l2.file_id != state->debug->step_file || l2.line != state->debug->step_line);
 
             if (left_step || (!state->debug->step_from_valid && crossed)) {
                 state->debug->pause_at_next_line = false;
@@ -755,7 +775,8 @@ static void __ovm_debug_hook(ovm_engine_t *engine, ovm_state_t *state) {
 
     ovm_assert(engine->debug);
     bh_arr_each(debug_breakpoint_t, bp, engine->debug->breakpoints) {
-        if (bp->instr == (u32) state->pc) {
+        bh_arr_each(u32, pc, bp->pcs) {
+            if (*pc != (u32) state->pc) continue;
             state->debug->state = debug_state_hit_breakpoint;
             state->debug->last_breakpoint_hit = bp->id;
             goto should_wait;
@@ -765,12 +786,15 @@ static void __ovm_debug_hook(ovm_engine_t *engine, ovm_state_t *state) {
     goto shouldnt_wait;
 
     should_wait:
+    debug_unlock(engine->debug);
     debug_host_notify(state->engine->debug);
     ovm_wait_for_debugger(state);
+    debug_lock(engine->debug);
     state->debug->state = debug_state_running;
 
     shouldnt_wait:
     if (state->debug->run_count > 0) state->debug->run_count--;
+    debug_unlock(engine->debug);
 }
 
 #define OVMI_FUNC_NAME(n) ovmi_##n

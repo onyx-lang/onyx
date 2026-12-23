@@ -931,6 +931,8 @@ typedef enum DebugSymLoc {
     DSL_REGISTER = 1,
     DSL_STACK    = 2,
     DSL_GLOBAL   = 3,
+    DSL_TLS      = 4,
+    DSL_WASM_GLOBAL = 5,
 } DebugSymLoc;
 
 typedef struct DebugSymInfo {
@@ -954,6 +956,7 @@ typedef struct DebugContext {
     u32 next_file_id;
 
     bh_arr(DebugSymInfo)  sym_info;
+    bh_arr(DebugSymInfo)  globals;
     bh_arr(DebugSymPatch) sym_patches;
     u32 next_sym_id;
 
@@ -964,6 +967,10 @@ typedef struct DebugContext {
     OnyxToken *last_token;
     b32 last_op_was_rep : 1;
 } DebugContext;
+
+void debug_collect_globals(OnyxWasmModule *module, DebugContext *ctx, const i32 *data_symbols, const i32 *global_symbols);
+u32 output_ovm_debug_sections(OnyxWasmModule *module, bh_buffer *buff, DebugContext *ctx,
+                              const i32 *indices, b32 scratch_locals);
 
 #endif
 

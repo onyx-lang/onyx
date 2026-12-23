@@ -329,6 +329,7 @@ typedef enum AstFlags {
     Ast_Flag_Header_Check_No_Error = BH_BIT(19),
 
     Ast_Flag_Decl_Followed_By_Init = BH_BIT(20),
+    Ast_Flag_Declaration_Assignment = BH_BIT(20), // On the assignment, independent of local zeroing.
 
     Ast_Flag_Param_Symbol_Dirty    = BH_BIT(21),
 

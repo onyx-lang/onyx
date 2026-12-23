@@ -157,6 +157,8 @@ typedef struct ovm_dl_export_t {
 } ovm_dl_export_t;
 
 typedef struct ovm_dylib_t {
+    debug_state_t *debug;
+    debug_info_t *debug_info;
     u32 handle;
     i32 cleanup_func;
     ovm_range_t funcs, code, arrays, ints;

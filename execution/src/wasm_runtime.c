@@ -805,6 +805,7 @@ static void run_program(void *buffer, int32_t length, int argc, char **argv, int
                         const char *socket_path, int32_t jit_enabled) {
 #ifdef ONYX_RUNTIME_LIBRARY
     onyx_run_initialize(debug, socket_path, jit_enabled);
+    if (!wasm_store) exit(1);
     bh_buffer bytes = {0};
     bytes.data = buffer;
     bytes.length = length;

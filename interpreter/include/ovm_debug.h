@@ -6,17 +6,18 @@
 
 #if defined(_BH_LINUX)
     #include <semaphore.h>
+    #include <errno.h>
 
     typedef sem_t semaphore;
 
-    static inline semaphore* semaphore_create(const char *name, int oflag, mode_t mode, unsigned int value) {
-        semaphore *sem = bh_alloc(bh_heap_allocator(), sizeof(*sem));
-        sem_init(sem, 0, value);
+    static inline semaphore* semaphore_create(void) {
+        semaphore *sem = bh_alloc(bh_heap_allocator(), sizeof(semaphore));
+        if (sem_init(sem, 0, 0)) abort();
         return sem;
     }
 
     static inline void semaphore_wait(semaphore* sem) {
-        sem_wait(sem);
+        while (sem_wait(sem) < 0 && errno == EINTR) {}
     }
 
     static inline void semaphore_post(semaphore* sem) {
@@ -27,9 +28,9 @@
 
     typedef dispatch_semaphore_t semaphore;
 
-    static inline semaphore* semaphore_create(const char *name, int oflag, mode_t mode, unsigned int value) {
+    static inline semaphore* semaphore_create(void) {
         semaphore* sem = bh_alloc(bh_heap_allocator(), sizeof(semaphore));
-        *sem = dispatch_semaphore_create(value);
+        *sem = dispatch_semaphore_create(0);
         return sem;
     }
 
@@ -47,10 +48,9 @@
 
     typedef HANDLE semaphore;
 
-    static inline semaphore* semaphore_create(const char *name, int oflag, int mode, unsigned int value) {
-        (void)name; (void)oflag; (void)mode;
+    static inline semaphore* semaphore_create(void) {
         semaphore *sem = bh_alloc(bh_heap_allocator(), sizeof(semaphore));
-        *sem = CreateSemaphoreA(NULL, (LONG)value, 0x7fffffff, NULL);
+        *sem = CreateSemaphoreA(NULL, 0, 0x7fffffff, NULL);
         return sem;
     }
 
@@ -80,6 +80,7 @@ typedef struct debug_func_info_t {
     u32 stack_ptr_idx;
 
     u32 debug_op_offset;
+    u32 first_pc;
 } debug_func_info_t;
 
 typedef struct debug_file_info_t {
@@ -93,7 +94,9 @@ typedef enum debug_sym_loc_kind_t {
     debug_sym_loc_unknown  = 0,
     debug_sym_loc_register = 1,
     debug_sym_loc_stack    = 2,
-    debug_sym_loc_global   = 3
+    debug_sym_loc_global   = 3,
+    debug_sym_loc_tls      = 4,
+    debug_sym_loc_wasm_global = 5
 } debug_sym_loc_kind_t;
 
 typedef struct debug_sym_info_t {
@@ -226,6 +229,9 @@ typedef struct debug_type_info_t {
 
 typedef struct debug_info_t {
     bh_managed_heap heap;
+    struct debug_info_t *next;
+    u32 code_base;
+    i32 func_bias; // Runtime function id minus the module's Wasm index.
     bh_allocator alloc;
 
     bool has_debug_info;
@@ -247,6 +253,7 @@ typedef struct debug_info_t {
 
     // sym_id -> sym info
     bh_arr(debug_sym_info_t) symbols;
+    debug_sym_scope_t globals;
 
     // scope id  -> symbol scope
     bh_arr(debug_sym_scope_t) symbol_scopes;
@@ -255,6 +262,7 @@ typedef struct debug_info_t {
     bh_arr(debug_type_info_t) types;
 } debug_info_t;
 
+debug_info_t *debug_info_at(debug_info_t *root, u32 pc);
 void debug_info_init(debug_info_t *);
 void debug_info_free(debug_info_t *);
 void debug_info_import_file_info(debug_info_t *, u8 *data, u32 len);
@@ -322,12 +330,14 @@ typedef enum debug_pause_reason_t {
     debug_pause_entry = 1,
     debug_pause_step = 2,
     debug_pause_exception = 3,
+    debug_pause_manual = 5,
 } debug_pause_reason_t;
 
 typedef struct debug_breakpoint_t {
     u32 id;
-    u32 instr;
-    u32 file_id;
+    char *path;
+    u32 requested_line;
+    bh_arr(u32) pcs;
     u32 line;
 } debug_breakpoint_t;
 
@@ -347,6 +357,7 @@ typedef struct debug_thread_state_t {
     i32 run_count;
     semaphore* wait_semaphore;
 
+    bool manual_pause;
     bool pause_at_next_line;
     i32 pause_within;
     i32 extra_frames_since_last_pause;
@@ -355,6 +366,7 @@ typedef struct debug_thread_state_t {
     // two instructions around a hook misses that return, because the call
     // itself is not hooked.
     b32 step_from_valid;
+    u32 step_base;
     u32 step_file;
     u32 step_line;
     debug_pause_reason_t pause_reason;
@@ -397,17 +409,21 @@ typedef struct debug_state_t {
     int state_change_pipes[2];
 #endif
     bool launched;
+    bool detached;
     bh_buffer send_buffer;
 } debug_state_t;
 
+#define debug_lock(d) ovm_mutex_lock(&(d)->threads_lock)
+#define debug_unlock(d) ovm_mutex_unlock(&(d)->threads_lock)
+
+void debug_rebind(struct debug_state_t *debug);
 void debug_host_init(debug_state_t *debug, struct ovm_engine_t *ovm_engine);
-void debug_host_destroy(debug_state_t *);
 void debug_host_notify(debug_state_t *);
 void debug_host_start(debug_state_t *debug);
 void debug_host_stop(debug_state_t *debug);
-void debug_host_unregister_thread(debug_state_t *, debug_thread_state_t *);
 u32  debug_host_register_thread(debug_state_t *debug, struct ovm_state_t *ovm_state);
-debug_thread_state_t *debug_host_lookup_thread(debug_state_t *debug, u32 id);
+void debug_host_unregister_thread(debug_state_t *debug, debug_thread_state_t *thread);
+void debug_host_destroy(debug_state_t *debug);
 
 
 
@@ -430,21 +446,27 @@ typedef struct debug_runtime_value_builder_t {
     debug_sym_loc_kind_t base_loc_kind;
     u32 base_loc;
     u32 base_type;
+    u32 preview_depth;
 
     // "it_" refers to the current symbol to be output.
     u32 max_index;
+    u32 preview_end;
+    u32 array_data;
+    u32 array_element;
     u32 it_index;
 
     debug_sym_loc_kind_t it_loc_kind;
     u32 it_loc;
     u32 it_type;
     char *it_name;
+    char name_buffer[256];
     bool it_has_children;
 } debug_runtime_value_builder_t;
 
 void debug_runtime_value_build_init(debug_runtime_value_builder_t *builder, bh_allocator alloc);
 void debug_runtime_value_build_set_location(debug_runtime_value_builder_t *builder, debug_sym_loc_kind_t loc_kind, u32 loc, u32 type, char *name);
 void debug_runtime_value_build_descend(debug_runtime_value_builder_t *builder, u32 index);
+void debug_runtime_value_select_index(debug_runtime_value_builder_t *builder, u32 index);
 bool debug_runtime_value_build_step(debug_runtime_value_builder_t *builder);
 void debug_runtime_value_build_string(debug_runtime_value_builder_t *builder);
 u32  debug_runtime_value_get_it_addr(debug_runtime_value_builder_t *builder);

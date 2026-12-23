@@ -24,7 +24,6 @@ wasm_engine_t *wasm_engine_new_with_config(wasm_config_t *config) {
     }
 
     if (config && config->debug_enabled) {
-        // This should maybe be moved elsewhere?
         debug_state_t *debug  = bh_alloc_item(store->heap_allocator, debug_state_t);
         if (config->embedded) engine->engine->debug = debug;
         else ovm_engine_enable_debug(engine->engine, debug);
@@ -32,7 +31,12 @@ wasm_engine_t *wasm_engine_new_with_config(wasm_config_t *config) {
         debug_host_init(engine->engine->debug, engine->engine);
         debug->listen_path = config->listen_path;
 
-        debug_host_start(engine->engine->debug);
+        debug_host_start(debug);
+        if (!debug->launched) {
+            if (!config->embedded) fprintf(stderr, "Cannot start OVM debugger at %s\n", debug->listen_path);
+            wasm_engine_delete(engine);
+            return NULL;
+        }
     }
 
     return engine;
@@ -42,6 +46,7 @@ void wasm_engine_delete(wasm_engine_t *engine) {
     if (engine->engine->debug) {
         debug_host_destroy(engine->engine->debug);
         bh_free(engine->store->heap_allocator, engine->engine->debug);
+        engine->engine->debug = NULL;
     }
 
     ovm_store_t *store = engine->store;
@@ -54,10 +59,7 @@ void wasm_engine_delete(wasm_engine_t *engine) {
 wasm_engine_t *wasm_embedded_engine(wasm_config_t *config, bool (*interrupt)(void *), void *data) {
     config->embedded = true;
     wasm_engine_t *engine = wasm_engine_new_with_config(config);
-    if (config->debug_enabled && !engine->engine->debug->launched) {
-        wasm_engine_delete(engine);
-        return NULL;
-    }
+    if (!engine) return NULL;
     engine->engine->interrupt = interrupt;
     engine->engine->interrupt_data = data;
     return engine;

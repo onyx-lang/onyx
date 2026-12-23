@@ -128,7 +128,7 @@ void debug_info_builder_step(debug_info_builder_t *builder) {
         debug_file_info_t *file_info = &builder->info->files[info.file_id];
         if (file_info->line_buffer_offset == -1) {
             file_info->line_buffer_offset = builder->next_file_line_offset;
-            builder->next_file_line_offset += file_info->line_count;
+            builder->next_file_line_offset += file_info->line_count + 1;
         }
 
         i32 line_index = file_info->line_buffer_offset + builder->current_line;
@@ -171,6 +171,7 @@ void debug_info_builder_begin_func(debug_info_builder_t *builder, i32 func_idx) 
     // internal, including ones whose op stream happens to start at offset 0.
     if (!func_info->internal) return;
 
+    func_info->first_pc = bh_arr_length(builder->info->instruction_reducer);
     builder->reader_offset = func_info->debug_op_offset;
     assert(builder->data[builder->reader_offset] == 2);
     assert(builder->data[builder->reader_offset+1] == 1);

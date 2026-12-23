@@ -1,0 +1,123 @@
+package main
+
+use core {*}
+use onyx.ovm.debug
+
+// Scrolling margins keep both debugger output and the child's inherited
+// stdout in the console. No capture or replay of program output is needed.
+enter_layout :: () {
+    if ui.layout do return;
+    if !ui.edit {
+        println("Source layout requires an interactive terminal.");
+        return;
+    }
+    print("\x1b[?1049h\x1b[2J");
+    at(ui.rows, 1);
+    ui.layout = true;
+}
+
+leave_layout :: () {
+    if !ui.layout do return;
+    print("\x1b[r\x1b[?25h\x1b[?1049l");
+    io.Stream.flush(&stdio.stream);
+    ui.layout = false;
+    ui.divider = 0;
+}
+
+at :: (row, col: i32) {
+    printf("\x1b[{};{}H", row, col);
+}
+
+panel_title :: (row, col, width: i32, title: str) {
+    at(row, col);
+    label := clip(title, width - 1);
+    printf("{}{}{} ", style(.Accent), label, style(.Dim));
+    for width - cast(i32) label.count - 1 do print("-");
+    print(style(.Normal));
+}
+
+draw_layout :: (db: &Debugger, frames: [] debug.Frame) {
+    // Leave the console intact between commands. Reset the margins while
+    // drawing so a terminal resize cannot scroll the previous source pane.
+    print("\x1b[?25l\x1b[r");
+    defer {
+        at(ui.rows, 1);
+        print("\x1b[?25h");
+        io.Stream.flush(&stdio.stream);
+    }
+    if ui.rows < 12 || ui.cols < 38 {
+        if ui.divider > 1 do print("\x1b[2J");
+        ui.divider = 1;
+        at(1, 1);
+        print("\x1b[2K");
+        print(clip("Enlarge terminal or use layout off", ui.cols - 1));
+        if ui.rows > 2 do printf("\x1b[2;{}r", ui.rows);
+        return;
+    }
+
+    width := ui.cols - 1;
+    console := math.clamp(ui.rows / 4, 3, 12);
+    slots := math.clamp(ui.rows / 6, 1, 8);
+    available := ui.rows - console - slots - 3;
+    ui.source_radius = (available - 1) / 2;
+    if ui.radius >= 0 do ui.source_radius = math.min(ui.radius, ui.source_radius);
+    panels := 3 + 2 * ui.source_radius;
+    divider := panels + slots + 1;
+    split := width / 2;
+    at(math.min(ui.rows - 1, math.max(ui.divider, divider)), ui.cols);
+    ui.divider = divider;
+    print("\x1b[1J");
+
+    if frames {
+        f := frames[db.frame];
+        file := os.Path.basename(f.file);
+        if f.line > 0 && f.file {
+            title := tprintf("SOURCE  {}:{}  {}  #{}", clean(file), f.line, clean(f.name), db.frame);
+            if db.browse != 0 do title = tprintf("BROWSE  {}   stopped at {}", clean(file), f.line);
+            panel_title(1, 1, width, title);
+            at(2, 1);
+            source(db, f, db.browse if db.browse != 0 else f.line, ui.source_radius, paging=true);
+        } else {
+            panel_title(1, 1, width, tprintf("ASSEMBLY  {}  pc {}", clean(f.name), f.pc));
+            for op, i in db.session->disassemble(f.pc, ~~(panels - 2)) {
+                at(2 + i, 1);
+                printf("{}{}{}", style(.Stop) if i == 0 else style(.Normal),
+                       clip(tprintf("{} {}  {}", ">" if i == 0 else " ", op.pc, clean(op.text)), width),
+                       style(.Normal));
+            }
+        }
+    } else {
+        panel_title(1, 1, width, "No stopped frame");
+    }
+
+    panel_title(panels, 1, split - 1, tprintf("STACK  {}", frames.count));
+    panel_title(panels, split + 2, width - split - 1, tprintf("WATCHES  {}", db.watches.count));
+    first := math.clamp(cast(i32) db.frame - slots / 2, 0, math.max(0, cast(i32) frames.count - slots));
+    for i in 0 .. slots {
+        row := panels + i + 1;
+        index := first + i;
+        if index < frames.count {
+            f := frames[index];
+            active := db.frame == cast(u32) index;
+            label := tprintf("{} #{} {}", ">" if active else " ", index, clean(f.name));
+            if f.line > 0 do label = tprintf("{}  {}:{}", label, clean(os.Path.basename(f.file)), f.line);
+            at(row, 1);
+            printf("{}{}{}", style(.Stop) if active else style(.Normal), clip(label, split - 1), style(.Normal));
+        }
+        at(row, split);
+        printf("{}| {}", style(.Dim), style(.Normal));
+        if i < db.watches.count {
+            w := db.watches[i];
+            label := tprintf("{}[{}] {} = {}", "*" if w.changed else " ", w.id, clean(w.expr), w.last);
+            color := Style.Stop if w.changed else Style.Normal if w.available else Style.Dim;
+            printf("{}{}{}", style(color), clip(label, width - split - 1), style(.Normal));
+        } elseif i == 0 {
+            printf("{}{}{}", style(.Dim), clip("watch EXPR", width - split - 1), style(.Normal));
+        }
+    }
+    status := tprintf("OVM  {}  thread {}", db.reason, db.thread);
+    if ui.cols >= 76 do status = tprintf("{}    PgUp/PgDn browse   l center   layout off   h help", status);
+    elseif ui.cols >= 55 do status = tprintf("{}    layout off   h help", status);
+    panel_title(divider, 1, width, status);
+    printf("\x1b[{};{}r", divider + 1, ui.rows);
+}

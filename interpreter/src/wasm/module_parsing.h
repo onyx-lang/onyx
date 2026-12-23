@@ -129,9 +129,9 @@ static inline wasm_valkind_t parse_valtype(build_context *ctx) {
 
 static void parse_custom_section(build_context *ctx) {
     unsigned int section_size = parse_uleb(ctx);
-    if (ctx->module->transient) {
+    require_bytes(ctx, section_size);
+    if (ctx->module->transient && !ctx->module->debug_info) {
         // The loader already consumed the linking and relocation sections.
-        require_bytes(ctx, section_size);
         ctx->offset += section_size;
         return;
     }
@@ -141,6 +141,7 @@ static void parse_custom_section(build_context *ctx) {
 
     char name[256];
     unsigned int name_len = parse_uleb(ctx);
+    if (ctx->offset > end_of_section || name_len > end_of_section - ctx->offset) parse_fail(ctx, "invalid custom section");
     if (name_len < sizeof(name) - 1) {
         require_bytes(ctx, name_len);
         strncpy(name, &((char *) ctx->binary.data)[ctx->offset], name_len);
@@ -149,11 +150,15 @@ static void parse_custom_section(build_context *ctx) {
         ctx->offset += name_len;
         cs.size = end_of_section - ctx->offset;
 
-        unsigned int data_size = end_of_section - ctx->offset;
-        cs.data = bh_alloc_array(ctx->store->arena_allocator, char, data_size);
-        memcpy(cs.data, &((char *) ctx->binary.data)[ctx->offset], data_size);
-
-        shput(ctx->module->custom_sections, name, cs);
+        // Transient input survives through lowering. Only the decoded tables
+        // outlive it, so no copy of the binary is needed for a dylib.
+        cs.data = &((char *) ctx->binary.data)[ctx->offset];
+        if (!ctx->module->transient) {
+            char *copy = bh_alloc_array(ctx->store->arena_allocator, char, cs.size);
+            memcpy(copy, cs.data, cs.size);
+            cs.data = copy;
+            shput(ctx->module->custom_sections, name, cs);
+        }
 
         if (!strcmp(name, "ovm_debug_files")) {
             debug_info_import_file_info(ctx->debug_builder.info, (u8 *)cs.data, cs.size);

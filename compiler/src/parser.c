@@ -2205,6 +2205,7 @@ static i32 parse_possible_symbol_declaration(OnyxParser* parser, AstNode** ret) 
         AstBinaryOp* assignment = make_node(AstBinaryOp, Ast_Kind_Binary_Op);
         assignment->operation = Binary_Op_Assign;
         assignment->token = expect_token(parser, '=');
+        assignment->flags |= Ast_Flag_Declaration_Assignment;
         local->next = (AstNode *) assignment;
 
         AstTyped* expr = parse_expression(parser, 1);

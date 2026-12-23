@@ -39,10 +39,8 @@ void debug_host_init(debug_state_t *debug, struct ovm_engine_t *ovm_engine) {
 #else
     pthread_mutex_init(&debug->threads_lock, NULL);
     debug->state_change_pipes[0] = debug->state_change_pipes[1] = -1;
-    int *pipes = (int *)debug->state_change_pipes;
-    if (pipe(pipes) != 0) {
-        printf("[ERROR] Failed to create thread notification pipes.\n");
-    }
+    if (pipe(debug->state_change_pipes) == 0)
+        fcntl(debug->state_change_pipes[1], F_SETFL, O_NONBLOCK);
 #endif
 }
 
@@ -120,40 +118,28 @@ u32 debug_host_register_thread(debug_state_t *debug, ovm_state_t *ovm_state) {
     debug_thread_state_t *new_thread = bh_alloc(debug->alloc, sizeof(*new_thread));
     memset(new_thread, 0, sizeof(*new_thread));
 
-    new_thread->state = debug_state_starting;
     new_thread->ovm_state = ovm_state;
-    new_thread->run_count = 0;                    // Start threads in stopped state.
-
-    ovm_mutex_lock(&debug->threads_lock);
+    debug_lock(debug);
+    new_thread->run_count = debug->detached ? -1 : 0;
+    new_thread->state = debug->detached ? debug_state_running : debug_state_starting;
     u32 id = debug->next_thread_id++;
     new_thread->id = id;
-
-    char name_buf[256];
-    bh_bprintf(name_buf, 256, "/ovm_thread_%d", new_thread->id);
-    new_thread->wait_semaphore = semaphore_create(name_buf, O_CREAT, 0664, 0);
+    new_thread->wait_semaphore = semaphore_create();
 
     bh_arr_push(debug->threads, new_thread);
     ovm_state->debug = new_thread;
-    ovm_mutex_unlock(&debug->threads_lock);
+    debug_unlock(debug);
     return id;
 }
 
-debug_thread_state_t *debug_host_lookup_thread(debug_state_t *debug, u32 id) {
-    bh_arr_each(debug_thread_state_t *, pthread, debug->threads) {
-        if ((*pthread)->id == id) return *pthread;
-    }
-    return NULL;
-}
-
-
 void debug_host_unregister_thread(debug_state_t *debug, debug_thread_state_t *thread) {
-    ovm_mutex_lock(&debug->threads_lock);
+    debug_lock(debug);
     fori (i, 0, bh_arr_length(debug->threads)) {
         if (debug->threads[i] != thread) continue;
         bh_arr_deleten(debug->threads, i, 1);
         break;
     }
-    ovm_mutex_unlock(&debug->threads_lock);
+    debug_unlock(debug);
 #ifdef _BH_WINDOWS
     CloseHandle(*thread->wait_semaphore);
 #elif defined(_BH_LINUX)

@@ -64,7 +64,7 @@ REM parentheses, which cmd treats as the end of an if block.
 if /I "%RUNTIME%"=="wasmer" goto runtime_wasmer
 
 echo Building with OVM
-set FLAGS=%FLAGS% "/I%PWD%\interpreter\include" /DONYX_RUNTIME_LIBRARY=ovmwasm /DONYX_USE_OVM
+set FLAGS=%FLAGS% "/I%PWD%\interpreter\include" /DONYX_RUNTIME_LIBRARY=ovmwasm /DONYX_USE_OVM /DENABLE_DEBUG_INFO
 set WASM_EXPORT=/DWASM_API_EXTERN=__declspec(dllexport)
 goto runtime_done
 

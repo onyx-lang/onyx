@@ -786,6 +786,14 @@ EMIT_FUNC(structured_jump, AstJump* jump) {
     *pcode = code;
 }
 
+// A declaration followed by its initializer can reuse an old slot. Do not
+// expose that slot to the debugger until the assignment has completed.
+static b32 debug_has_initializer(AstTyped *local) {
+    AstBinaryOp *next = (AstBinaryOp *) local->next;
+    return next && next->kind == Ast_Kind_Binary_Op && next->operation == Binary_Op_Assign &&
+        next->left == local && (next->flags & Ast_Flag_Declaration_Assignment);
+}
+
 EMIT_FUNC(statement, AstNode* stmt) {
     bh_arr(WasmInstruction) code = *pcode;
 
@@ -806,7 +814,18 @@ EMIT_FUNC(statement, AstNode* stmt) {
 
         case Ast_Kind_Directive_Insert: break;
 
-        default:                  emit_expression(mod, &code, (AstTyped *) stmt); break;
+        default:
+            emit_expression(mod, &code, (AstTyped *) stmt);
+#ifdef ENABLE_DEBUG_INFO
+            if (stmt->kind == Ast_Kind_Binary_Op && (stmt->flags & Ast_Flag_Declaration_Assignment)) {
+                AstTyped *local = ((AstBinaryOp *) stmt)->left;
+                if (local->kind == Ast_Kind_Local && local->next == stmt && debug_has_initializer(local)) {
+                    u64 slot = bh_imap_get(&mod->local_map, (u64) local);
+                    debug_introduce_symbol(mod, local->token, local_is_wasm_local(local) ? DSL_REGISTER : DSL_STACK, slot, local->type);
+                }
+            }
+#endif
+            break;
     }
 
     *pcode = code;
@@ -841,7 +860,9 @@ EMIT_FUNC_RETURNING(u64, local_allocation, AstTyped* stmt) {
     bh_imap_put(&mod->local_map, (u64) stmt, local_idx);
 
     if (stmt->kind == Ast_Kind_Local) {
-        if (stmt->token && local_is_wasm_local(stmt)) {
+        if (debug_has_initializer(stmt)) {
+            // Introduced by emit_statement after the store.
+        } else if (stmt->token && local_is_wasm_local(stmt)) {
             debug_introduce_symbol(mod, stmt->token, DSL_REGISTER, local_idx, stmt->type);
         } else {
             debug_introduce_symbol(mod, stmt->token, DSL_STACK, local_idx, stmt->type);
@@ -5660,6 +5681,7 @@ void onyx_wasm_module_initialize(Context *context, OnyxWasmModule *module) {
     module->debug_context->next_sym_id = 0;
     module->debug_context->last_token = NULL;
     module->debug_context->sym_info = NULL;
+    module->debug_context->globals = NULL;
     module->debug_context->sym_patches = NULL;
     module->debug_context->funcs = NULL;
 
@@ -5896,6 +5918,49 @@ static void merge_adjacent_data_segments(OnyxWasmModule *module) {
 
     module->data = merged;
 }
+
+#ifdef ENABLE_DEBUG_INFO
+void debug_collect_globals(OnyxWasmModule *module, DebugContext *ctx, const i32 *data_symbols, const i32 *global_symbols) {
+    // Append globals without introducing them into any lexical scope.
+    // Dylibs carry linking symbol indices until the loader assigns addresses.
+    Context *context = module->context;
+    bh_arr(DebugSymInfo) globals = NULL;
+    bh_arr_new(module->context->gp_alloc, globals, 16);
+    bh_arr_each(AstMemRes *, pm, module->emitted_memres) {
+        AstMemRes *mem = *pm;
+        if (!mem->entity || !mem->entity->package || !mem->token) continue;
+        DebugSymInfo sym = {0};
+        if (mem->threadlocal) {
+            sym.location_type = DSL_TLS;
+            sym.location_num = mem->tls_offset;
+        } else {
+            if (!mem->data_id || mem->data_id > (u32) bh_arr_length(module->data)) continue;
+            if (data_symbols && data_symbols[mem->data_id] < 0) continue;
+            sym.location_type = DSL_GLOBAL;
+            sym.location_num = data_symbols ? data_symbols[mem->data_id] : module->data[mem->data_id - 1].offset_;
+        }
+        sym.name = bh_aprintf(module->context->ast_alloc, "%s.%b", mem->entity->package->name,
+                              mem->token->text, mem->token->length);
+        sym.type = mem->type->id;
+        bh_arr_push(globals, sym);
+    }
+    bh_arr_each(AstGlobal *, pg, module->emitted_globals) {
+        AstGlobal *g = *pg;
+        if (!g->name || !g->type || !bh_imap_has(&module->index_map, (u64) g)) continue;
+        u32 idx = bh_imap_get(&module->index_map, (u64) g);
+        if (global_symbols && (idx >= (u32) bh_arr_length(module->globals) || global_symbols[idx] < 0)) continue;
+        DebugSymInfo sym = {0};
+        sym.name = g->entity && g->entity->package
+            ? bh_aprintf(context->ast_alloc, "%s.%s", g->entity->package->name, g->name)
+            : g->name;
+        sym.type = g->type->id;
+        sym.location_type = DSL_WASM_GLOBAL;
+        sym.location_num = global_symbols ? global_symbols[idx] : idx;
+        bh_arr_push(globals, sym);
+    }
+    ctx->globals = globals;
+}
+#endif
 
 static void dynsym_put_name(bh_buffer *b, const char *s) {
     u32 n = s ? (u32) strlen(s) : 0;
@@ -6268,6 +6333,10 @@ void onyx_wasm_module_link(Context *context, OnyxWasmModule *module, OnyxWasmLin
     // Addresses are already assigned. The dynamic symbol table records them
     // before nearby segments collapse into one copy.
     emit_onyx_dynsym(module);
+#ifdef ENABLE_DEBUG_INFO
+    if (context->options.debug_info_enabled)
+        debug_collect_globals(module, module->debug_context, NULL, NULL);
+#endif
 
     merge_adjacent_data_segments(module);
     emit_function(module, context->builtins.initialize_data_segments);

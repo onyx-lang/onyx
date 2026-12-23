@@ -730,10 +730,15 @@ static i32 output_onyx_libraries_section(OnyxWasmModule* module, bh_buffer* buff
 }
 
 #ifdef ENABLE_DEBUG_INFO
-static i32 output_ovm_debug_sections(OnyxWasmModule* module, bh_buffer* buff) {
-    if (!module->debug_context || !module->context->options.debug_info_enabled) return 0;
+static u32 debug_local_idx(LocalAllocator locals, u64 slot, b32 scratch_locals) {
+    // Dylib global lowering reserves a scratch local in each numeric group.
+    if (scratch_locals) for (i32 i = 0; i < 4; i++) locals.allocated[i]++;
+    return local_lookup_idx(&locals, slot);
+}
 
-    DebugContext *ctx = module->debug_context;
+u32 output_ovm_debug_sections(OnyxWasmModule *module, bh_buffer *buff, DebugContext *ctx,
+                              const i32 *indices, b32 scratch_locals) {
+    if (!ctx || !module->context->options.debug_info_enabled) return 0;
 
     bh_buffer section_buff;
     bh_buffer_init(&section_buff, buff->allocator, 128);
@@ -768,12 +773,18 @@ static i32 output_ovm_debug_sections(OnyxWasmModule* module, bh_buffer* buff) {
         output_custom_section_name("ovm_debug_funcs", &section_buff);
 
         i32 func_count = bh_arr_length(ctx->funcs);
-        output_unsigned_integer(func_count, &section_buff);
+        i32 live_count = 0;
+        bh_arr_each(DebugFuncContext, f, ctx->funcs) {
+            if (!indices || indices[f->func_index] >= 0) live_count++;
+        }
+        output_unsigned_integer(live_count, &section_buff);
 
         fori (i, 0, func_count) {
             DebugFuncContext *func = &ctx->funcs[i];
             // func_index is the defined-function slot. The VM's id includes imports.
-            output_unsigned_integer(func->func_index + (u32) module->next_foreign_func_idx, &section_buff);
+            if (indices && indices[func->func_index] < 0) continue;
+            output_unsigned_integer(indices ? (u32) indices[func->func_index]
+                                            : func->func_index + (u32) module->next_foreign_func_idx, &section_buff);
             output_unsigned_integer(func->file_id, &section_buff);
             output_unsigned_integer(func->line, &section_buff);
             output_name(func->name, func->name_length, &section_buff);
@@ -787,7 +798,7 @@ static i32 output_ovm_debug_sections(OnyxWasmModule* module, bh_buffer* buff) {
             if (func->func_index < (u32) bh_arr_length(module->funcs))
                 locals = &module->funcs[func->func_index].locals;
             if (locals && func->stack_ptr_idx > 0) {
-                u32 local_idx = local_lookup_idx(locals, func->stack_ptr_idx);
+                u32 local_idx = debug_local_idx(*locals, func->stack_ptr_idx, scratch_locals);
                 output_unsigned_integer(local_idx, &section_buff);
             } else {
                 output_unsigned_integer(0, &section_buff);
@@ -812,7 +823,7 @@ static i32 output_ovm_debug_sections(OnyxWasmModule* module, bh_buffer* buff) {
             assert(ctx->sym_info[patch->sym_id].location_type == DSL_REGISTER);
 
             LocalAllocator *locals = &module->funcs[patch->func_idx].locals;
-            ctx->sym_info[patch->sym_id].location_num = local_lookup_idx(locals, patch->local_idx);
+            ctx->sym_info[patch->sym_id].location_num = debug_local_idx(*locals, patch->local_idx, scratch_locals);
         }
 
         bh_buffer_clear(&section_buff);
@@ -820,12 +831,14 @@ static i32 output_ovm_debug_sections(OnyxWasmModule* module, bh_buffer* buff) {
 
         output_custom_section_name("ovm_debug_syms", &section_buff);
 
-        i32 sym_count = bh_arr_length(ctx->sym_info);
+        bh_arr(DebugSymInfo) globals = ctx->globals;
+        i32 local_count = bh_arr_length(ctx->sym_info);
+        i32 sym_count = local_count + bh_arr_length(globals);
         output_unsigned_integer(sym_count, &section_buff);
 
         fori (i, 0, sym_count) {
-            DebugSymInfo *sym = &ctx->sym_info[i];
-            output_unsigned_integer(sym->sym_id, &section_buff);
+            DebugSymInfo *sym = i < local_count ? &ctx->sym_info[i] : &globals[i - local_count];
+            output_unsigned_integer(i < local_count ? sym->sym_id : (u32) i, &section_buff);
             if (sym->name) {
                 output_name(sym->name, strlen(sym->name), &section_buff);
             } else {
@@ -1060,7 +1073,7 @@ static i32 output_ovm_debug_sections(OnyxWasmModule* module, bh_buffer* buff) {
     }
 
     bh_buffer_free(&section_buff);
-    return 0;
+    return 5; // Number of custom sections preceding the relocatable sections.
 }
 #endif
 
@@ -1166,7 +1179,7 @@ void onyx_wasm_module_write_to_buffer(OnyxWasmModule* module, bh_buffer* buffer)
 
 #ifdef ENABLE_DEBUG_INFO
     if (module->context->options.debug_info_enabled) {
-        output_ovm_debug_sections(module, buffer);
+        output_ovm_debug_sections(module, buffer, module->debug_context, NULL, 0);
     }
 #endif
     output_typesection(module, buffer);
