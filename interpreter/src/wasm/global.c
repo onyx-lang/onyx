@@ -3,7 +3,7 @@
 #include "vm.h"
 
 wasm_global_t *wasm_global_new(wasm_store_t *store, const wasm_globaltype_t *type, const wasm_val_t *initial) {
-    wasm_global_t *global = bh_alloc(store->engine->store->arena_allocator, sizeof(*global));
+    wasm_global_t *global = bh_alloc(store->object_allocator, sizeof(*global));
     global->inner.type = wasm_globaltype_as_externtype_const(type);
     global->inner.global.register_index = -1;
     global->inner.global.engine = NULL;

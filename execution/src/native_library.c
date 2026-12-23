@@ -1,0 +1,191 @@
+#ifdef ONYX_RUNTIME_LIBRARY
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#define ONYX_NO_SHORT_NAMES
+#include "bh.h"
+#include "native_library.h"
+
+#ifdef ONYX_USE_OVM
+extern const OnyxLibrary *onyx_library_get_ovm(void);
+#endif
+
+#if defined(_BH_WINDOWS)
+#define LIB_SUFFIX ".dll"
+#elif defined(_BH_DARWIN)
+#define LIB_SUFFIX ".dylib"
+#else
+#define LIB_SUFFIX ".so"
+#endif
+
+// A distributed executable can carry its libraries in a sibling lib/.
+// Resolve the actual executable, independent of cwd and argv[0].
+int onyx_library_directory(char *dir, size_t capacity) {
+    const char *root = getenv("ONYX_PATH");
+    if (root && *root) {
+        int n = snprintf(dir, capacity, "%s/lib", root);
+        return n > 0 && (size_t)n < capacity;
+    }
+
+#ifdef _BH_WINDOWS
+    DWORD len = GetModuleFileNameA(NULL, dir, (DWORD)capacity);
+    if (!len || len >= capacity) return 0;
+    char *slash = strrchr(dir, '\\');
+    if (!slash || slash - dir + 5 > capacity) return 0;
+    strcpy(slash + 1, "lib");
+    return 1;
+#elif defined(_BH_DARWIN) || defined(_BH_LINUX)
+    #ifdef _BH_DARWIN
+        char path[4096];
+        uint32_t size = sizeof(path);
+        if (_NSGetExecutablePath(path, &size)) return 0;
+        char *exe = realpath(path, NULL);
+    #else
+        char *exe = realpath("/proc/self/exe", NULL);
+    #endif
+    if (!exe) return 0;
+    char *slash = strrchr(exe, '/');
+    if (slash) *slash = 0;
+    int n = slash ? snprintf(dir, capacity, "%s/lib", exe) : -1;
+    free(exe);
+    return n > 0 && (size_t)n < capacity;
+#else
+    return 0;
+#endif
+}
+
+#ifdef _BH_WINDOWS
+// Search beside the library for dependencies such as onyx.dll.
+static HMODULE open_dll(const char *path) {
+    char full[4096];
+    DWORD len = path ? GetFullPathNameA(path, sizeof(full), full, NULL) : 0;
+    if (!len || len >= sizeof(full)) return NULL;
+    return LoadLibraryExA(full, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+}
+#endif
+
+// The CLI and native executables also contain statically linked libraries.
+// Resolve both entry points against the same handle, opening a DSO only once.
+static void *open_process_library(char *path, const char *symbol, const char *fallback) {
+#ifdef _BH_WINDOWS
+    HMODULE self = GetModuleHandleA(NULL);
+    if (GetProcAddress(self, symbol) || (fallback && GetProcAddress(self, fallback))) return self;
+    return open_dll(path);
+#else
+    void *self = dlopen(NULL, RTLD_LAZY);
+    if (self) {
+        if (dlsym(self, symbol) || (fallback && dlsym(self, fallback))) return self;
+        dlclose(self);
+    }
+    void *handle = dlopen(path, RTLD_LAZY);
+    if (!handle) printf("dlopen(): %s\n", dlerror());
+    return handle;
+#endif
+}
+
+static void *library_symbol(void *handle, const char *name) {
+    if (!handle) return NULL;
+#ifdef _BH_WINDOWS
+    return GetProcAddress(handle, name);
+#else
+    return dlsym(handle, name);
+#endif
+}
+
+#ifdef USE_DYNCALL
+void *load_native_symbol(char *path, const char *name) {
+    return library_symbol(open_process_library(path, name, NULL), name);
+}
+#endif
+
+void close_native_library(void *handle) {
+#ifdef _BH_WINDOWS
+    FreeLibrary(handle);
+#else
+    dlclose(handle);
+#endif
+}
+
+// Embedded VMs search explicit paths before the installation and never
+// resolve symbols from the host executable.
+static void *open_vm_library(const char *name, const char *const *options, const char *const *paths) {
+    char path[4096], root[4096];
+    const char *env = getenv("ONYX_PATH");
+    const char *defaults[4] = {0};
+    int n = 0;
+    if (onyx_library_directory(root, sizeof(root))) defaults[n++] = root;
+    if (!env || !*env) defaults[n++] = "./lib";
+    defaults[n] = ".";
+    const char *const *groups[] = {options, paths, defaults};
+    bool absolute = *name == '/' || *name == '\\' || (name[0] && name[1] == ':');
+    for (int i = 0; i < 3; i++) {
+        for (const char *const *dir = groups[i]; dir && *dir; dir++) {
+            if (absolute) snprintf(path, sizeof(path), "%s" LIB_SUFFIX, name);
+            else snprintf(path, sizeof(path), "%s/%s" LIB_SUFFIX, *dir, name);
+#ifdef _BH_WINDOWS
+            void *handle = open_dll(path);
+#else
+            void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+#endif
+            if (handle || absolute) return handle;
+        }
+    }
+    return NULL;
+}
+
+static const char *read_descriptor(NativeLibrary *lib, const OnyxLibrary *descriptor) {
+    const char *invalid = "Incompatible native library descriptor";
+    const size_t required = offsetof(OnyxLibrary, functions) + sizeof(descriptor->functions);
+    if (!descriptor || descriptor->abi_version != ONYX_LIBRARY_ABI_VERSION ||
+        descriptor->struct_size < required || !descriptor->functions) return invalid;
+    for (WasmFuncDefinition **p = descriptor->functions; *p; p++) {
+        if (!(*p)->func) return invalid;
+    }
+    lib->functions = descriptor->functions;
+    return NULL;
+}
+
+const char *load_native_library(NativeLibrary *lib, char *name, char **paths, const onyx_run_options_t *vm) {
+    *lib = (NativeLibrary){0};
+    if (!strcmp(name, "ovm")) {
+#ifdef ONYX_USE_OVM
+        return read_descriptor(lib, onyx_library_get_ovm());
+#else
+        // Wasmer ignores the built-in OVM entry in the module.
+        return NULL;
+#endif
+    }
+
+    const char *base = strrchr(name, '/');
+#ifdef _BH_WINDOWS
+    const char *backslash = strrchr(name, '\\');
+    if (backslash && (!base || backslash > base)) base = backslash;
+#endif
+    base = base ? base + 1 : name;
+    char symbol[4096], legacy[sizeof("onyx_library_") + 256];
+    snprintf(symbol, sizeof(symbol), "onyx_library_get_%s", base);
+    if (vm) {
+        lib->handle = open_vm_library(name, vm->paths, (const char *const *)paths);
+    } else {
+        snprintf(legacy, sizeof(legacy), "onyx_library_%s", base);
+        bh_allocator alloc = bh_heap_allocator();
+        char *path = bh_lookup_file(name, ".", LIB_SUFFIX, (const char **)paths, NULL, alloc);
+        lib->handle = open_process_library(path, symbol, legacy);
+        bh_free(alloc, path);
+    }
+
+    // Never fall back to a legacy initializer after finding an invalid descriptor.
+    OnyxLibraryGetter get = library_symbol(lib->handle, symbol);
+    if (get) return read_descriptor(lib, get());
+    if (vm) return "missing library or VM-compatible entry point";
+    lib->legacy = library_symbol(lib->handle, legacy);
+    return lib->legacy ? NULL : "missing native library entry point";
+}
+#endif

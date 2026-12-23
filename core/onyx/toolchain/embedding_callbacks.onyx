@@ -1,0 +1,141 @@
+//+optional-semicolons
+package onyx.toolchain
+
+use core {alloc, memory, io, Result}
+use core.encoding.osad
+use core.alloc.arena
+use onyx.toolchain.native
+
+#package Definition :: struct {
+    module, name: str
+    signature: type_expr
+    proc_data, closure: rawptr
+    adapter: (ctx: &Invocation) -> void
+    packed: bool
+}
+
+#local Invocation :: struct {
+    execution: &Execution
+    event: &ExecutionEvent
+    definition: &Definition
+    reader: &io.Reader
+    allocator: Allocator
+    next: u32
+    failed: bool
+}
+
+/// Register an ordinary Onyx procedure before load. The VM retains a copy
+/// of the procedure value. Callback arguments are borrowed until it returns.
+VM.define :: (self: &VM, module, name: str, f: $F) -> Result(void, VMError) {
+    if f == null_proc do return .{Err=failure(.Host_Error, "Missing host function")}
+    status: RunStatus = ~~native.embed_define_event(self.handle, module, name)
+    if status != .Completed do return .{Err=failure(status, "Cannot register host function")}
+    storage := new(F)
+    *storage = alloc.copy_closure(f, context.allocator)
+    self.definitions << Definition.{str.copy(module), str.copy(name), F, storage, (*storage).closure, #solidify adapt { F=F }, false}
+    return .{Ok=.{}}
+}
+
+#package dispatch_typed :: (x: &Execution, e: &ExecutionEvent) -> bool {
+    for &d in x.vm.definitions {
+        if d.module != e.module || d.name != e.name do continue
+        ctx := Invocation.{execution=x, event=e, definition=d}
+        if d.packed {
+            pool := arena.Arena.make(context.allocator, 4096)
+            defer pool->free()
+            reader, stream := io.Reader.from_string(e.bytes)
+            defer cfree(stream)
+            defer reader->free()
+            ctx.reader = &reader
+            ctx.allocator = pool->as_allocator()
+            d.adapter(&ctx)
+        } else do d.adapter(&ctx)
+        if ctx.failed do x->reply(e.request_id, error="Cannot convert callback value")
+        return true
+    }
+    return false
+}
+
+#local argument :: (ctx: &Invocation, $T: type_expr) -> T {
+    value: T
+    if ctx.reader != null {
+        if !osad.deserialize(&value, T, ctx.reader, ctx.allocator) do ctx.failed = true
+    } else {
+        memory.copy(&value, &ctx.event.args[ctx.next].bits, sizeof T)
+        ctx.next += 1
+    }
+    return value
+}
+
+#local respond :: (ctx: &Invocation, v: $R) {
+    if ctx.reader != null {
+        if osad.serialize(v) as bytes {
+            defer delete(&bytes)
+            ctx.execution->reply_packed(ctx.event.request_id, bytes)
+        } else do ctx.failed = true
+    } else {
+        value := Value.{kind=scalar(R)}
+        local := v
+        memory.copy(&value.bits, &local, sizeof R)
+        ctx.execution->reply(ctx.event.request_id, value)
+    }
+}
+
+#local adapt :: (ctx: &Invocation, $F: type_expr) {
+    call_host(ctx, *cast(&F) ctx.definition.proc_data)
+}
+
+#local invoke :: macro (ctx: &Invocation, $R: type_expr, call: Code) {
+    if !ctx.failed {
+        #if R == void {
+            #unquote call
+            ctx.execution->reply(ctx.event.request_id)
+        } else do respond(ctx, #unquote call)
+    }
+}
+
+// Decode in declaration order and skip the call if any argument failed.
+#local call_host :: #match {
+    (ctx: &Invocation, fn: () -> $R) {
+        invoke(ctx, R, [](fn()))
+    },
+    (ctx: &Invocation, fn: ($A) -> $R) {
+        a := argument(ctx, A)
+        invoke(ctx, R, [](fn(a)))
+    },
+    (ctx: &Invocation, fn: ($A, $B) -> $R) {
+        a := argument(ctx, A)
+        b := argument(ctx, B)
+        invoke(ctx, R, [](fn(a, b)))
+    },
+    (ctx: &Invocation, fn: ($A, $B, $C) -> $R) {
+        a := argument(ctx, A)
+        b := argument(ctx, B)
+        c := argument(ctx, C)
+        invoke(ctx, R, [](fn(a, b, c)))
+    },
+    (ctx: &Invocation, fn: ($A, $B, $C, $D) -> $R) {
+        a := argument(ctx, A)
+        b := argument(ctx, B)
+        c := argument(ctx, C)
+        d := argument(ctx, D)
+        invoke(ctx, R, [](fn(a, b, c, d)))
+    },
+    (ctx: &Invocation, fn: ($A, $B, $C, $D, $E) -> $R) {
+        a := argument(ctx, A)
+        b := argument(ctx, B)
+        c := argument(ctx, C)
+        d := argument(ctx, D)
+        e := argument(ctx, E)
+        invoke(ctx, R, [](fn(a, b, c, d, e)))
+    },
+    (ctx: &Invocation, fn: ($A, $B, $C, $D, $E, $F) -> $R) {
+        a := argument(ctx, A)
+        b := argument(ctx, B)
+        c := argument(ctx, C)
+        d := argument(ctx, D)
+        e := argument(ctx, E)
+        f := argument(ctx, F)
+        invoke(ctx, R, [](fn(a, b, c, d, e, f)))
+    }
+}

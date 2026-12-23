@@ -1,21 +1,18 @@
 #ifndef _OVM_WASM_H
 #define _OVM_WASM_H
 
-#include "wasm.h"
+#include "ovm_wasm_extensions.h"
 #include "vm.h"
 #include "ovm_debug.h"
 
 // Core Utils
 
 struct wasm_config_t {
+    bool embedded;
     bool debug_enabled;
     bool jit_enabled;
-    char *listen_path;
+    const char *listen_path;
 };
-
-void wasm_config_enable_debug(wasm_config_t *config, bool enabled);
-void wasm_config_enable_jit(wasm_config_t *config, bool enabled);
-void wasm_config_set_listen_path(wasm_config_t *config, char *listen_path);
 
 struct wasm_engine_t {
     wasm_config_t *config;
@@ -27,6 +24,7 @@ struct wasm_engine_t {
 };
 
 struct wasm_store_t {
+    bh_allocator object_allocator;
     wasm_engine_t   *engine;
     // Linear memory for every instance in this store. Onyx threads share a
     // store, so they share this engine. A different store does not.
@@ -234,6 +232,7 @@ struct wasm_table_t { wasm_extern_t inner; };
 struct wasm_memory_t { wasm_extern_t inner; };
 
 struct wasm_instance_t {
+    bh_arena worker_arena;
     const wasm_module_t *module;
     wasm_store_t  *store;
 
@@ -246,13 +245,6 @@ struct wasm_instance_t {
 
     ovm_state_t *state;
 };
-
-// A dylib resolves a native import as "module.import" through find_func_named.
-// These publish a library function under that name when the host wasm did not
-// import it. An existing name is left alone.
-int ovm_find_named_func(wasm_instance_t *instance, const char *qualified);
-int ovm_bind_named_host_func(wasm_instance_t *instance, const char *qualified, wasm_func_t *func);
-
 
 bool wasm_functype_equals(wasm_functype_t *a, wasm_functype_t *b);
 

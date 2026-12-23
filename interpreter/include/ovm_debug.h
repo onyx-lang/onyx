@@ -373,7 +373,6 @@ typedef struct debug_thread_state_t {
 
     u32 last_breakpoint_hit;
 
-    u32 state_change_write_fd;
 } debug_thread_state_t;
 
 //
@@ -386,7 +385,7 @@ typedef struct debug_state_t {
     bh_arena tmp_arena;
     bh_allocator tmp_alloc;
 
-    char *listen_path;
+    const char *listen_path;
 
     debug_info_t *info;
     struct ovm_engine_t *ovm_engine;
@@ -398,32 +397,28 @@ typedef struct debug_state_t {
     bh_arr(debug_breakpoint_t) breakpoints;
 
 #if defined(_BH_WINDOWS)
-    HANDLE debug_thread;
+    HANDLE debug_thread, state_changed;
+    CRITICAL_SECTION threads_lock;
+    volatile LONG debug_thread_running;
+    uintptr_t listen_socket_fd, client_fd;
 #else
     pthread_t debug_thread;
-    pthread_mutex_t lock;
+    pthread_mutex_t threads_lock;
+    _Atomic bool debug_thread_running;
+    int listen_socket_fd, client_fd;
+    int state_change_pipes[2];
 #endif
-    bool debug_thread_running;
     bool launched;
     bool detached;
-
-    int listen_socket_fd;
-    int client_fd;
-
     bh_buffer send_buffer;
-
-    u32 state_change_pipes[2];
 } debug_state_t;
 
-#if defined(_BH_WINDOWS)
-#define debug_lock(d) ((void)0)
-#define debug_unlock(d) ((void)0)
-#else
-#define debug_lock(d) pthread_mutex_lock(&(d)->lock)
-#define debug_unlock(d) pthread_mutex_unlock(&(d)->lock)
-#endif
+#define debug_lock(d) ovm_mutex_lock(&(d)->threads_lock)
+#define debug_unlock(d) ovm_mutex_unlock(&(d)->threads_lock)
+
 void debug_rebind(struct debug_state_t *debug);
 void debug_host_init(debug_state_t *debug, struct ovm_engine_t *ovm_engine);
+void debug_host_notify(debug_state_t *);
 void debug_host_start(debug_state_t *debug);
 void debug_host_stop(debug_state_t *debug);
 u32  debug_host_register_thread(debug_state_t *debug, struct ovm_state_t *ovm_state);

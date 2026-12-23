@@ -1,3 +1,7 @@
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 #include "emit.h"
 #include "ovm_wasm.h"
 
@@ -95,7 +99,75 @@ static void aot_pack_rodata(aot_img_t *img, objbuf_t *ro) {
     img->ro_size = ro->len;
 }
 
-#if !defined(__APPLE__)
+#if defined(_WIN32)
+static int aot_write_coff64(aot_img_t *img, const char *path) {
+    FILE *file = fopen(path, "wb");
+    if (!file) return 0;
+
+    objbuf_t text = {0}, ro = {0}, strings = {0};
+    aot_pack_rodata(img, &ro);
+    ob_bytes(&text, img->buf->data, img->buf->len);
+    ob_align(&text, 8);
+
+    // Keep the helper pointers at the end of .text. All RIP-relative
+    // displacements are local, leaving one linker relocation per helper.
+    i32 table = text.len;
+    bh_arr_each(ovm_helper_reloc_t, r, img->buf->helper_relocs) {
+        i32 disp = table + 8 * r->helper - (r->at + 4);
+        memcpy(text.data + r->at, &disp, sizeof disp);
+    }
+
+    const char *names[] = {"onyx_jit_text", "onyx_wasm_len", "onyx_wasm",
+                           "onyx_func_count", "onyx_func_entry_off", "onyx_func_body_off"};
+    i32 offsets[] = {0, img->ro_len_off, img->ro_wasm_off, img->ro_count_off, img->ro_entry_off, img->ro_body_off};
+    enum { defined_count = sizeof(names) / sizeof(*names), count = defined_count + OVM_JIT_H_COUNT };
+    IMAGE_SYMBOL symbols[count] = {0};
+    IMAGE_RELOCATION relocs[OVM_JIT_H_COUNT] = {0};
+    ob_u32(&strings, 0);
+    for (int i = 0; i < count; i++) {
+        IMAGE_SYMBOL *s = &symbols[i];
+        s->StorageClass = IMAGE_SYM_CLASS_EXTERNAL;
+        if (i < defined_count) {
+            s->N.Name.Long = ob_str(&strings, names[i]);
+            s->SectionNumber = i == 0 ? 1 : 2;
+            s->Value = offsets[i];
+        } else {
+            int h = i - defined_count;
+            s->N.Name.Long = ob_str(&strings, helper_c_names[h]);
+            relocs[h].VirtualAddress = text.len;
+            relocs[h].SymbolTableIndex = i;
+            relocs[h].Type = IMAGE_REL_AMD64_ADDR64;
+            ob_u64(&text, 0);
+        }
+    }
+    memcpy(strings.data, &strings.len, 4);
+
+    IMAGE_FILE_HEADER header = {IMAGE_FILE_MACHINE_AMD64, 2};
+    IMAGE_SECTION_HEADER sections[2] = {0};
+    memcpy(sections[0].Name, ".text", 5);
+    sections[0].Characteristics = IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ | IMAGE_SCN_ALIGN_16BYTES;
+    sections[0].PointerToRawData = sizeof header + sizeof sections;
+    sections[0].SizeOfRawData = text.len;
+    sections[0].PointerToRelocations = sections[0].PointerToRawData + text.len;
+    sections[0].NumberOfRelocations = OVM_JIT_H_COUNT;
+    memcpy(sections[1].Name, ".rdata", 6);
+    sections[1].Characteristics = IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_ALIGN_4BYTES;
+    sections[1].PointerToRawData = sections[0].PointerToRelocations + sizeof relocs;
+    sections[1].SizeOfRawData = ro.len;
+    header.PointerToSymbolTable = sections[1].PointerToRawData + ro.len;
+    header.NumberOfSymbols = count;
+
+    int ok = fwrite(&header, sizeof header, 1, file) && fwrite(sections, sizeof sections, 1, file)
+          && fwrite(text.data, text.len, 1, file) && fwrite(relocs, sizeof relocs, 1, file)
+          && fwrite(ro.data, ro.len, 1, file) && fwrite(symbols, sizeof symbols, 1, file)
+          && fwrite(strings.data, strings.len, 1, file);
+    ob_free(&text);
+    ob_free(&ro);
+    ob_free(&strings);
+    return fclose(file) == 0 && ok;
+}
+
+#elif !defined(__APPLE__)
 
 #define ELF64_ST_INFO(b, t) (((b) << 4) + ((t) & 0xf))
 #define ELF64_R_INFO(s, t)  (((u64) (s) << 32) + (u64) (t))
@@ -665,7 +737,9 @@ static int ovm_jit_aot_write_object(ovm_program_t *program, const u8 *wasm, u32 
     img.wasm = wasm;
     img.wasm_len = wasm_len;
 
-#if defined(__APPLE__)
+#if defined(_WIN32)
+    int ok = aot_write_coff64(&img, path);
+#elif defined(__APPLE__)
     int ok = aot_write_macho64(&img, path);
 #else
     int ok = aot_write_elf64(&img, path);
@@ -681,7 +755,7 @@ static int ovm_jit_aot_write_object(ovm_program_t *program, const u8 *wasm, u32 
 int ovm_native_compile_wasm(const void *wasm, u32 wasm_len, const char *obj_path) {
     if (!wasm || wasm_len == 0 || !obj_path) return 0;
 
-#if !defined(__aarch64__) && !defined(__arm64__) && !defined(__x86_64__)
+#if !defined(__aarch64__) && !defined(__arm64__) && !defined(__x86_64__) && !defined(_M_X64)
     return 0;
 #endif
 

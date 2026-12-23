@@ -813,6 +813,7 @@ typedef struct OnyxWasmModule {
     u32 memory_min_size;
     u32 memory_max_size;
 
+    bh_buffer embed_info;
     Table(WasmCustomSection) custom_sections;
 
     bh_arr(JsPartial)     js_partials;
@@ -895,11 +896,6 @@ void onyx_wasm_module_write_to_buffer(OnyxWasmModule* module, bh_buffer* buffer)
 void onyx_wasm_module_write_to_file(OnyxWasmModule* module, bh_file file);
 void onyx_wasm_module_write_js_partials_to_buffer(OnyxWasmModule* module, bh_buffer* buffer);
 void onyx_wasm_module_write_js_partials_to_file(OnyxWasmModule* module, bh_file file);
-
-#ifdef ONYX_RUNTIME_LIBRARY
-void onyx_run_initialize(b32 debug_enabled, const char *debug_socket, b32 jit_enabled);
-b32 onyx_run_wasm_code(bh_buffer code_buffer, int argc, char *argv[]);
-#endif
 
 #ifdef ENABLE_DEBUG_INFO
 

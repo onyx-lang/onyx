@@ -15,6 +15,14 @@ enum {
     R12 = 12, R13 = 13, R14 = 14, R15 = 15
 };
 
+// Helper calls and the outer entry use the platform C ABI. Nested bodies
+// share the pinned registers and reserve their own outgoing call space.
+#ifdef _WIN32
+enum { ARG1 = RCX, ARG2 = RDX, ARG3 = R8, CALL_SPACE = 8 + 32 };
+#else
+enum { ARG1 = RDI, ARG2 = RSI, ARG3 = RDX, CALL_SPACE = 8 };
+#endif
+
 enum {
     CC_B = 0x2, CC_AE = 0x3, CC_E = 0x4, CC_NE = 0x5,
     CC_BE = 0x6, CC_A = 0x7, CC_P = 0xA, CC_NP = 0xB,
@@ -57,19 +65,19 @@ static void x64_pop(ovm_emit_buf_t *b, int r) {
     x64_u8(b, (u8) (0x58 + reg7(r)));
 }
 
-/* call leaves rsp % 16 == 8; SysV needs 0 before the next call. */
+/* call leaves rsp % 16 == 8; both ABIs need 0 before the next call. */
 static void x64_align_body(ovm_emit_buf_t *b) {
     x64_u8(b, 0x48);
     x64_u8(b, 0x83);
     x64_u8(b, 0xEC);
-    x64_u8(b, 0x08); // sub rsp, 8
+    x64_u8(b, CALL_SPACE);
 }
 
 static void x64_unalign_body(ovm_emit_buf_t *b) {
     x64_u8(b, 0x48);
     x64_u8(b, 0x83);
     x64_u8(b, 0xC4);
-    x64_u8(b, 0x08); // add rsp, 8
+    x64_u8(b, CALL_SPACE);
 }
 
 static void x64_mov_rr(ovm_emit_buf_t *b, int dst, int src) {
@@ -225,8 +233,8 @@ static void x64_call_slow(ovm_emit_buf_t *b, ovm_program_t *program, i32 idx) {
     (void) program;
     // An index, not &program->code[idx]. Loading a dylib appends instructions
     // and can reallocate that array, which would leave a baked pointer dangling.
-    x64_mov_rr(b, RDI, R13);
-    x64_mov_imm32(b, RSI, (u32) idx);
+    x64_mov_rr(b, ARG1, R13);
+    x64_mov_imm32(b, ARG2, (u32) idx);
     if (b->aot) x64_call_helper(b, OVM_JIT_H_SLOW, 0);
     else        x64_call_abs(b, (u64)(uintptr_t) ovm_jit_slow_idx);
     x64_reload_pins(b);
@@ -239,8 +247,8 @@ static void x64_prologue(ovm_emit_buf_t *b) {
     x64_push(b, R12);
     x64_push(b, R13);
     x64_push(b, R14);
-    x64_mov_rr(b, R14, RDI);
-    x64_mov_rr(b, R13, RSI);
+    x64_mov_rr(b, R14, ARG1);
+    x64_mov_rr(b, R13, ARG2);
     x64_reload_pins(b);
 }
 
@@ -592,15 +600,15 @@ static void x64_emit_divmod(ovm_emit_buf_t *b, int wide, int is_signed, int want
 }
 
 static void x64_emit_copy(ovm_emit_buf_t *b, i32 dest, i32 src, i32 count) {
-    x64_slot_ld(b, RDI, dest, 0);
-    x64_slot_ld(b, RSI, src, 0);
-    x64_slot_ld(b, RDX, count, 0);
-    x64_alu_rr(b, 0x85, RDI, RDI, 0);
+    x64_slot_ld(b, ARG1, dest, 0);
+    x64_slot_ld(b, ARG2, src, 0);
+    x64_slot_ld(b, ARG3, count, 0);
+    x64_alu_rr(b, 0x85, ARG1, ARG1, 0);
     i32 z1 = x64_jcc8(b, CC_E);
-    x64_alu_rr(b, 0x85, RSI, RSI, 0);
+    x64_alu_rr(b, 0x85, ARG2, ARG2, 0);
     i32 z2 = x64_jcc8(b, CC_E);
-    x64_alu_rr(b, 0x01, RDI, R12, 1);
-    x64_alu_rr(b, 0x01, RSI, R12, 1);
+    x64_alu_rr(b, 0x01, ARG1, R12, 1);
+    x64_alu_rr(b, 0x01, ARG2, R12, 1);
     x64_call_helper(b, OVM_JIT_H_MEMMOVE, (u64)(uintptr_t) memmove);
     x64_reload_pins(b);
     x64_patch_rel8(b, z1);
@@ -608,12 +616,12 @@ static void x64_emit_copy(ovm_emit_buf_t *b, i32 dest, i32 src, i32 count) {
 }
 
 static void x64_emit_fill(ovm_emit_buf_t *b, i32 dest, i32 byte, i32 count) {
-    x64_slot_ld(b, RDI, dest, 0);
-    x64_slot_ld(b, RSI, byte, 0);
-    x64_slot_ld(b, RDX, count, 0);
-    x64_alu_rr(b, 0x85, RDI, RDI, 0);
+    x64_slot_ld(b, ARG1, dest, 0);
+    x64_slot_ld(b, ARG2, byte, 0);
+    x64_slot_ld(b, ARG3, count, 0);
+    x64_alu_rr(b, 0x85, ARG1, ARG1, 0);
     i32 z = x64_jcc8(b, CC_E);
-    x64_alu_rr(b, 0x01, RDI, R12, 1);
+    x64_alu_rr(b, 0x01, ARG1, R12, 1);
     x64_call_helper(b, OVM_JIT_H_MEMSET, (u64)(uintptr_t) memset);
     x64_reload_pins(b);
     x64_patch_rel8(b, z);
@@ -637,9 +645,9 @@ static void x64_emit_copysign(ovm_emit_buf_t *b, int dbl, i32 r, i32 a, i32 ba) 
 }
 
 static void x64_emit_call_fast(ovm_emit_buf_t *b, int helper, u64 jit_addr, u32 a, i32 result_vn) {
-    x64_mov_rr(b, RDI, R13);
-    x64_mov_imm32(b, RSI, a);
-    x64_mov_imm64(b, RDX, (u64)(i64) result_vn);
+    x64_mov_rr(b, ARG1, R13);
+    x64_mov_imm32(b, ARG2, a);
+    x64_mov_imm64(b, ARG3, (u64)(i64) result_vn);
     x64_call_helper(b, helper, jit_addr);
     x64_alu_rr(b, 0x85, RAX, RAX, 1);
     i32 z = x64_jcc8(b, CC_E);
@@ -736,6 +744,14 @@ static void x64_emit_one(ovm_emit_buf_t *b, ovm_program_t *program, i32 idx, ovm
     u32 ty = OVM_INSTR_TYPE(*ins);
     int wide = (ty == OVM_TYPE_I64);
 
+    if (b->embedded && (op == OVMI_DIV || op == OVMI_DIV_S || op == OVMI_REM || op == OVMI_REM_S || op == OVMI_BREAK)) {
+        x64_call_slow(b, program, idx);
+        return;
+    }
+    if (b->embedded && ((op >= OVMI_BR && op <= OVMI_BRI_NZ) || (op >= OVMI_BR_EQ && op <= OVMI_BR_GE_S))) {
+        x64_mov_rr(b, ARG1, R13);
+        x64_call_abs(b, (u64)(uintptr_t) ovm_check_interrupt);
+    }
     switch (op) {
         case OVMI_NOP:
             break;
@@ -919,8 +935,8 @@ static void x64_emit_one(ovm_emit_buf_t *b, ovm_program_t *program, i32 idx, ovm
             break;
 
         case OVMI_RETURN:
-            x64_slot_ld(b, RSI, ins->a, 1);
-            x64_mov_rr(b, RDI, R13);
+            x64_slot_ld(b, ARG2, ins->a, 1);
+            x64_mov_rr(b, ARG1, R13);
             x64_call_helper(b, OVM_JIT_H_RETURN, (u64)(uintptr_t) ovm_jit_return);
             x64_unalign_body(b);
             x64_u8(b, 0xC3);

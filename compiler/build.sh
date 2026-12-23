@@ -44,12 +44,11 @@ fi
 
 if [ ! -z ${ONYX_RUNTIME_LIBRARY+x} ]; then
     FLAGS="$FLAGS -DONYX_RUNTIME_LIBRARY=$ONYX_RUNTIME_LIBRARY"
-    C_FILES="${C_FILES}wasm_runtime "
 
     case "${ONYX_RUNTIME_LIBRARY}" in
         ovmwasm)
             LIBS="../shared/lib/$ONYX_ARCH/lib/libovmwasm.a $LIBS"
-            FLAGS="$FLAGS -DUSE_OVM_DEBUGGER"
+            FLAGS="$FLAGS -DONYX_USE_OVM"
             ;;
 
         wasmer)
@@ -89,7 +88,7 @@ case "$ONYX_ARCH" in
         LIBRARY_BUILD_ARGS=""
         AUTOCOMPILER_BUILD_ARGS="-Wl,-rpath,\$ORIGIN"
         # ELF executables do not export globals to dlsym(NULL) unless asked.
-        # onyx_library_ovm has no ovm.so; `onyx run` resolves it from this binary.
+        # Allow the process runner to find statically linked native libraries.
         # Export only this prefix. -rdynamic also exports the wasm engine, and a
         # later dlopen of libonyx.so then interposes those symbols and crashes.
         EXE_LINK_ARGS="-Wl,--export-dynamic-symbol=onyx_library_*"
@@ -110,10 +109,15 @@ esac
 
 echo "Compiling libonyx.$suffix"
 OBJECTS=""
-for c_file in $(echo "$C_FILES" | sed 's/ /\n/g;s/\([a-zA-Z_0-9]*\)\n/src\/\1.c\n/g;s/\n/ /g'); do
-    obj="$(basename "$c_file").o"
-    invoke_cc "$FLAGS" "$INCLUDES" -fPIC -o "$obj" -c "$c_file"
-    OBJECTS="$OBJECTS $obj"
+for unit in $C_FILES; do
+    invoke_cc "$FLAGS" "$INCLUDES" -fPIC -o "$unit.c.o" -c "src/$unit.c"
+    OBJECTS="$OBJECTS $unit.c.o"
+done
+
+for unit in embedding wasm_runtime native_library; do
+    invoke_cc "$FLAGS" -I../shared/include -I../shared/include/dyncall -I../interpreter/include \
+        -fPIC -o "$unit.c.o" -c "../execution/src/$unit.c"
+    OBJECTS="$OBJECTS $unit.c.o"
 done
 
 # Keep cli/main.c's DWARF in a real object file. Passing the .c file on the
@@ -142,7 +146,7 @@ invoke_cc -shared -fPIC "$FLAGS" -o "libonyx.$suffix" "$OBJECTS" "$LIBS" "$LIBRA
 
 echo "Compiling onyx auto-compiler"
 invoke_cc -shared -fPIC "$FLAGS" "$INCLUDES" \
-    -Wno-int-conversion \
+    -I../execution/bindings -Wno-int-conversion \
     -o "onyx_autocompiler.$suffix" \
     src/autocompiler_binding.c \
     -L. -lonyx \

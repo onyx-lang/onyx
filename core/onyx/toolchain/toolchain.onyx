@@ -206,17 +206,12 @@ Builder.update_compilation_info :: (use self: &#Self, info: &CompilationInfo, al
 
 
 
-/// Runs a WebAssembly module with the Onyx runtime.
+/// Legacy CLI-style execution. Use execute or VM for independent instances and captured I/O.
 run_wasm :: (wasm_bytes: [] u8, args: [] str, jit_enabled := 0) {
     argv := alloc.array_from_stack(cptr(u8), args.length)
     for v, i in args {
         argv[i] = cptr.make(v.data)
     }
-
-    //
-    // TODO:
-    // Consider use cases that might want to capture stdio
-    // of the "embedded" wasm process?
 
     native.onyx_run_wasm(wasm_bytes, argv.length, argv.data, jit_enabled)
 }

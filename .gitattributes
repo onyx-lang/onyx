@@ -1,0 +1,4 @@
+# These fixtures are embedded verbatim by #file_contents and parsed using LF.
+tests/aoc-*/input/*.txt text eol=lf
+# The multiline string in this test is hashed byte for byte.
+tests/stdlib/hmac_sha256.onyx text eol=lf

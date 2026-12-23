@@ -1,14 +1,19 @@
 
-#if !defined(_WIN32)
+#ifdef _WIN32
+#include <winsock2.h>
+#include <afunix.h>
+#endif
 #include "ovm_debug.h"
 #include "vm.h"
 
 #include <string.h>
+#ifndef _WIN32
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <assert.h>
 #include <poll.h>
+#endif
 
 
 #define CMD_NOP 0
@@ -687,13 +692,19 @@ static int command_size(const char *p, u32 available) {
 }
 
 static void debug_session_handler(debug_state_t *debug) {
+#ifdef _WIN32
+    SOCKET fd = debug->client_fd;
+    HANDLE events[] = {debug->state_changed, WSACreateEvent()};
+    if (!events[1]) return;
+    if (WSAEventSelect(fd, events[1], FD_READ | FD_WRITE | FD_CLOSE)) {
+        WSACloseEvent(events[1]);
+        return;
+    }
+#else
     int fd = debug->client_fd;
     fcntl(fd, F_SETFL, O_NONBLOCK);
-#ifdef SO_NOSIGPIPE
-    int yes = 1;
-    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
-#endif
     struct pollfd fds[] = {{ debug->state_change_pipes[0], POLLIN, 0 }, { fd, POLLIN, 0 }};
+#endif
     char input[MAX_COMMAND];
     int used = 0;
     bh_buffer *out = &debug->send_buffer;
@@ -708,7 +719,20 @@ static void debug_session_handler(debug_state_t *debug) {
         }
     }
     debug_unlock(debug);
-    while (true) {
+    while (debug->debug_thread_running) {
+#ifdef _WIN32
+        DWORD signal = WaitForMultipleObjects(2, events, FALSE, INFINITE);
+        if (signal == WAIT_FAILED) break;
+        if (signal == WAIT_OBJECT_0 + 1) {
+            WSANETWORKEVENTS network;
+            if (WSAEnumNetworkEvents(fd, events[1], &network) || (network.lNetworkEvents & FD_CLOSE)) break;
+        }
+        if (!out->length) {
+            int n = recv(fd, input + used, sizeof(input) - used, 0);
+            if (n == 0 || (n < 0 && WSAGetLastError() != WSAEWOULDBLOCK)) break;
+            if (n > 0) used += n;
+        }
+#else
         fds[1].events = out->length ? POLLOUT : POLLIN;
         if (poll(fds, 2, -1) < 0) {
             if (errno == EINTR) continue;
@@ -725,6 +749,7 @@ static void debug_session_handler(debug_state_t *debug) {
             char notifications[128];
             (void) read(fds[0].fd, notifications, sizeof(notifications));
         }
+#endif
         debug_lock(debug);
         if (!debug->debug_thread_running) { debug_unlock(debug); break; }
         int consumed = 0, size;
@@ -763,13 +788,24 @@ static void debug_session_handler(debug_state_t *debug) {
 #ifdef MSG_NOSIGNAL
             flags = MSG_NOSIGNAL;
 #endif
-            int n = send(fd, out->data, out->length, flags);
+            int n = send(fd, (const char *)out->data, out->length, flags);
+#ifdef _WIN32
+            if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK) continue;
+#else
             if (n < 0 && (errno == EAGAIN || errno == EINTR)) continue;
+#endif
             if (n <= 0) break;
+#ifdef _WIN32
+            // Rearm reads and continue partial sends without waiting for another edge.
+            SetEvent(debug->state_changed);
+#endif
             out->length -= n;
             memmove(out->data, out->data + n, out->length);
         }
     }
+#ifdef _WIN32
+    WSACloseEvent(events[1]);
+#endif
     debug_lock(debug);
     debug->detached = true;
     while (bh_arr_length(debug->breakpoints)) remove_breakpoint(debug, 0);
@@ -783,25 +819,45 @@ static void debug_session_handler(debug_state_t *debug) {
 
 void *__debug_thread_entry(void *data) {
     debug_state_t *debug = data;
-    int fd = debug->listen_socket_fd;
-    bh_buffer_init(&debug->send_buffer, debug->alloc, 1024);
-    for (;;) {
-        debug_lock(debug);
-        bool running = debug->debug_thread_running;
-        debug_unlock(debug);
-        if (!running) break;
-        struct pollfd listener = {fd, POLLIN, 0};
+
+
+    bh_buffer_init(&debug->send_buffer, bh_heap_allocator(), 1024);
+
+    while (debug->debug_thread_running) {
+#ifdef _WIN32
+        fd_set listeners;
+        FD_ZERO(&listeners);
+        FD_SET(debug->listen_socket_fd, &listeners);
+        struct timeval timeout = {0, 100000};
+        if (select(0, &listeners, NULL, NULL, &timeout) <= 0) continue;
+        SOCKET fd = accept(debug->listen_socket_fd, NULL, NULL);
+        if (fd == INVALID_SOCKET) continue;
+#else
+        struct pollfd listener = {debug->listen_socket_fd, POLLIN, 0};
         if (poll(&listener, 1, 100) <= 0) continue;
-        debug->client_fd = accept(fd, NULL, NULL);
-        if (debug->client_fd < 0) continue;
+        int fd = accept(debug->listen_socket_fd, NULL, NULL);
+        if (fd < 0) continue;
+#endif
+        debug->client_fd = fd;
+#ifdef SO_NOSIGPIPE
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
         debug_session_handler(debug);
+
+#ifdef _WIN32
+        closesocket(debug->client_fd);
+#else
         close(debug->client_fd);
+#endif
     }
-    bh_buffer_free(&debug->send_buffer);
-    close(fd);
+#ifdef _WIN32
+    closesocket(debug->listen_socket_fd);
+    DeleteFileA(debug->listen_path);
+#else
+    close(debug->listen_socket_fd);
     unlink(debug->listen_path);
+#endif
+    bh_buffer_free(&debug->send_buffer);
     return NULL;
 }
-#else
-typedef int ovm_debug_thread_unused;
-#endif

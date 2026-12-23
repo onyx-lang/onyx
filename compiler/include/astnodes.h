@@ -2356,6 +2356,7 @@ struct CompileOptions {
 
     b32 debug_session;
     b32 debug_info_enabled;
+    b32 embed_info_enabled;
     b32 stack_trace_enabled;
 };
 
