@@ -45,6 +45,8 @@ Set :: struct (Elem_Type: type_expr) where SetValue(Elem_Type) {
     }
 }
 
+/// A module defining `Item` can use `#inject Set.Set_Operations(Item)` to provide
+/// `hash(Item) -> u32` and `eq(Item, Item) -> bool`. Equal items must hash identically.
 Set.Set_Operations :: struct (T: type_expr) {}
 Set.Set_Operations.hash :: macro t => core.hash.hash(t)
 Set.Set_Operations.eq   :: macro (x, y) => x == y

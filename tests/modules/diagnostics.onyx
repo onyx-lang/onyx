@@ -46,6 +46,8 @@ f :: () { x: a.Cell; y: b.Cell = x; }
     reject(import_site, "#shared", "package example\n#shared state: i32");
     reject(import_site, "#export", "package example\n#export \"x\" () {}");
     reject(import_site, "outside its instance", "package example\nuse core\ncore.leaked :: 1");
+    reject(import_site, "outside its instance", "package example\n#inject Map.Key_Operations(str) { leaked :: 1 }");
+    reject(import_site, "outside its instance", "package example\nKey :: i32\n#inject Set.Set_Operations(Key) { leaked :: 1 }");
     reject("f :: () { a :: #import \"fixtures:counter.src\" (T=i32) }", "file-level");
     println("ok");
 }

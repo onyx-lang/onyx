@@ -5881,6 +5881,26 @@ CHECK_FUNC(static_if, AstIf* static_if) {
     return Check_Complete;
 }
 
+// A specialization such as Map.Key_Operations(MyKey) has its own scope.
+// Only a type defined by this instance makes it private to the instance.
+// Check the resolved declaration so a local alias of a shared key cannot qualify.
+static b32 module_owns_specialization(Module *module, Type *type) {
+    if (type->kind != Type_Kind_Struct) return 0;
+    bh_arr_each(AstPolySolution, sln, type->Struct.poly_sln) {
+        if (sln->kind != PSK_Type || !sln->type) continue;
+        // Structural types (e.g. [] u8) can share a cached type across modules.
+        Type *key = sln->type;
+        if (key->kind != Type_Kind_Distinct && key->kind != Type_Kind_Struct &&
+            key->kind != Type_Kind_Enum && key->kind != Type_Kind_Union) continue;
+        AstType *decl = key->ast_type;
+        if (key->kind == Type_Kind_Struct && key->Struct.constructed_from) decl = key->Struct.constructed_from;
+        if (key->kind == Type_Kind_Union && key->Union.constructed_from) decl = key->Union.constructed_from;
+        if (decl && decl->entity && decl->entity->package && decl->entity->package->module == module)
+            return 1;
+    }
+    return 0;
+}
+
 CHECK_FUNC(process_directive, AstNode* directive) {
     Package *owner = context->checker.current_entity->package;
     Module *module = owner ? owner->module : NULL;
@@ -6117,11 +6137,20 @@ CHECK_FUNC(process_directive, AstNode* directive) {
 
         if (in_module) {
             AstNode *dest = strip_aliases((AstNode *) inject->dest);
+            // A call may still be waiting to resolve to a concrete type.
+            if (dest_status == Check_Yield && dest && dest->kind == Ast_Kind_Call) return Check_Yield;
             if (!dest || dest->kind == Ast_Kind_Symbol || dest->kind == Ast_Kind_Field_Access)
                 YIELD(inject->token->pos, "Waiting for the injection destination.");
             Package *target = dest->kind == Ast_Kind_Package ? ((AstPackage *) dest)->package
                             : dest->entity ? dest->entity->package : NULL;
-            if (!target || target->module != module)
+            b32 owned = target && target->module == module;
+            if (!owned && dest->kind == Ast_Kind_Poly_Call_Type) {
+                Type *type = type_build_from_ast(context, (AstType *) dest);
+                if (!type) YIELD_ERROR(inject->token->pos, "Waiting for the injection destination.");
+                if (type == (Type *) &context->node_that_signals_failure) return Check_Error;
+                owned = module_owns_specialization(module, type);
+            }
+            if (!owned)
                 ERROR(inject->token->pos, "An imported module cannot inject declarations outside its instance.");
         }
 

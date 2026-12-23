@@ -1,0 +1,13 @@
+Key :: #distinct str
+
+#inject Map.Key_Operations(Key) {
+    hash :: (x: Key) -> u32 { return 0; }
+    eq :: (a, b: Key) -> bool { return str.equal_insensitive(~~a, ~~b); }
+}
+
+Item :: struct { value: i32 }
+
+#inject Set.Set_Operations(Item) {
+    hash :: (x: Item) -> u32 { return 0; }
+    eq :: (a, b: Item) -> bool { return a.value == b.value; }
+}

@@ -1,0 +1,19 @@
+package main
+use core {*}
+
+first :: #import "./key.src" ()
+second :: #import "./key.src" ()
+
+main :: () {
+    m: Map(first.Key, i32)
+    defer delete(&m);
+    m->put(first.Key.{"Test"}, 123);
+    println(m->get(first.Key.{"test"}));
+    println(m->get(first.Key.{"other"}));
+
+    s: Set(second.Item)
+    defer delete(&s);
+    s->insert(.{42});
+    println(s->has(.{42}));
+    println(s->has(.{43}));
+}

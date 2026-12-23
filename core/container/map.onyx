@@ -1,5 +1,5 @@
-/// Associate unique keys with values. Define equality and a consistent [[core.hash.hash]]
-/// for custom keys. A lookup that borrows an entry should be repeated after insertions or
+/// Associate unique keys with values. Customize hashing and equality through
+/// `Map.Key_Operations(K)`. A lookup that borrows an entry should be repeated after insertions or
 /// removals.
 ///
 /// Check for an absent key separately from a stored zero.
@@ -26,8 +26,7 @@ use core {Optional}
 use core.intrinsics.onyx { __initialize }
 
 /// Map is a generic hash-map implementation that uses chaining.
-/// Values can be of any type. Keys must of a type that supports
-/// the core.hash.hash, and the '==' operator.
+/// Values can be of any type. Keys use `core.hash.hash` and `==` by default.
 @conv.Custom_Format.{ #solidify format_map {K=Key_Type, V=Value_Type} }
 Map :: struct (Key_Type: type_expr, Value_Type: type_expr) where ValidKey(Key_Type) {
     /// Owns the bucket and entry arrays.
@@ -52,6 +51,8 @@ Map :: struct (Key_Type: type_expr, Value_Type: type_expr) where ValidKey(Key_Ty
 }
 
 /// Key comparison and hashing hooks used to choose and search buckets.
+/// A module defining `Key` can use `#inject Map.Key_Operations(Key)` to provide
+/// `hash(Key) -> u32` and `eq(Key, Key) -> bool`. Equal keys must hash identically.
 Map.Key_Operations :: struct (K: type_expr) {}
 /// Computes the hash used for bucket selection. Equal keys must hash identically.
 Map.Key_Operations.hash :: macro t => core.hash.hash(t)
@@ -59,10 +60,6 @@ Map.Key_Operations.hash :: macro t => core.hash.hash(t)
 Map.Key_Operations.eq   :: macro (a, b) => a == b
 
 #local ValidKey :: interface (T: type_expr) {
-    // In order to use a certain type as a key in a Map, you must
-    // provide an implementation of core.hash.hash() for that type,
-    // and you must provide an operator overload for ==.
-
     t as T;
 
     { Map.Key_Operations(T).hash(t) } -> u32;
