@@ -2103,6 +2103,9 @@ AstPolyCallType* convert_call_to_polycall(Context *context, AstCall* call) {
         }
     }
 
+    bh_arr_each(AstNamedValue *, named, call->args.named_values)
+        bh_arr_push(pct->params, (AstNode *) *named);
+
     return pct;
 }
 

@@ -2875,11 +2875,15 @@ static AstType* parse_type_impl(OnyxParser* parser) {
                 break;
             }
 
+            // A member of a specialization can itself take arguments,
+            // as in Outer(i32).Inner(). Use the same suffix parser for both.
+            case '.':
             case Token_Type_Symbol: {
-                AstTyped* symbol_node = make_node(AstTyped, Ast_Kind_Symbol);
-                symbol_node->token = expect_token(parser, Token_Type_Symbol);
-
-                *next_insertion = (AstType *) symbol_node;
+                if (parser->curr->type == Token_Type_Symbol) {
+                    AstTyped* symbol_node = make_node(AstTyped, Ast_Kind_Symbol);
+                    symbol_node->token = expect_token(parser, Token_Type_Symbol);
+                    *next_insertion = (AstType *) symbol_node;
+                }
 
                 while (consume_token_if_next(parser, '.')) {
                     AstFieldAccess* field = make_node(AstFieldAccess, Ast_Kind_Field_Access);
@@ -2892,23 +2896,17 @@ static AstType* parse_type_impl(OnyxParser* parser) {
                 if (parser->curr->type == '(' && parser->parse_calls) {
                     OnyxToken* paren_token = expect_token(parser, '(');
 
-                    bh_arr(AstNode *) params = NULL;
-                    bh_arr_new(parser->context->gp_alloc, params, 2);
-
-                    while (!consume_token_if_next(parser, ')')) {
-                        if (parser->hit_unexpected_token) break;
-
-                        AstNode* t = (AstNode *) parse_expression(parser, 0);
-                        bh_arr_push(params, t);
-
-                        if (parser->curr->type != ')')
-                            expect_token(parser, ',');
-                    }
+                    Arguments args = {0};
+                    arguments_initialize(parser->context, &args);
+                    parse_arguments(parser, ')', &args);
 
                     AstPolyCallType* pc_type = make_node(AstPolyCallType, Ast_Kind_Poly_Call_Type);
                     pc_type->token = paren_token;
                     pc_type->callee = *next_insertion;
-                    pc_type->params = params;
+                    pc_type->params = (AstNode **) args.values;
+                    bh_arr_each(AstNamedValue *, named, args.named_values)
+                        bh_arr_push(pc_type->params, (AstNode *) *named);
+                    bh_arr_free(args.named_values);
 
                     *next_insertion = (AstType *) pc_type;
                 }
@@ -2982,6 +2980,9 @@ static AstType* parse_type_impl(OnyxParser* parser) {
             }
 
             case '#': {
+                // An explicit #type prefix is redundant in a type position.
+                if (parse_possible_directive(parser, "type")) break;
+
                 if (parse_possible_directive(parser, "Self")) {
                     if (parser->injection_point == NULL) {
                         ONYX_ERROR((peek_token(-2))->pos, Error_Critical, "#Self is only allowed in an #inject block.");
@@ -3010,17 +3011,6 @@ static AstType* parse_type_impl(OnyxParser* parser) {
                     }
                     break;
                 }
-            }
-
-            case '.': {
-                consume_token(parser);
-                AstFieldAccess* field = make_node(AstFieldAccess, Ast_Kind_Field_Access);
-                field->token = expect_token(parser, Token_Type_Symbol);
-                field->expr  = (AstTyped *) *next_insertion;
-
-                *next_insertion = (AstType *) field;
-                type_can_be_done = 1;
-                break;
             }
 
             default:

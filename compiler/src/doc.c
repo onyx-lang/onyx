@@ -183,28 +183,45 @@ void type_node_write(Context *context, bh_buffer *buffer, void *vnode) {
             bh_buffer_write_string(buffer, ((AstPolyUnionType *) node)->name);
             return;
 
-        case Ast_Kind_Poly_Call_Type:
-            if (((AstPolyCallType *) node)->callee == (AstType *) context->builtins.optional_type) {
+        case Ast_Kind_Named_Value:
+            bh_buffer_append(buffer, node->token->text, node->token->length);
+            bh_buffer_write_string(buffer, " = ");
+            type_node_write(context, buffer, poly_named_argument((AstNamedValue *) node));
+            return;
+
+        case Ast_Kind_Poly_Call_Type: {
+            AstPolyCallType *call = (AstPolyCallType *) node;
+            if (call->callee == (AstType *) context->builtins.optional_type) {
                 bh_buffer_write_string(buffer, "? ");
-                type_node_write(context, buffer, ((AstPolyCallType *) node)->params[0]);
+                type_node_write(context, buffer, call->params[0]);
                 return;
             }
 
-            type_node_write(context, buffer, ((AstPolyCallType *) node)->callee);
+            type_node_write(context, buffer, call->callee);
             if (node->flags & Ast_Flag_Poly_Call_From_Auto) return;
 
             bh_buffer_write_byte(buffer, '(');
 
-            bh_arr_each(AstNode *, param, ((AstPolyCallType *) node)->params) {
-                if (param != ((AstPolyCallType *) node)->params) {
-                    bh_buffer_write_string(buffer, ", ");
+            b32 first = 1;
+            AstPolyStructParam *params = NULL;
+            fori (i, 0, bh_arr_length(call->params)) {
+                if (!call->params[i]) {
+                    params = poly_type_params((AstType *) strip_aliases((AstNode *) call->callee));
+                    continue;
                 }
-
-                type_node_write(context, buffer, *param);
+                if (!first) bh_buffer_write_string(buffer, ", ");
+                first = 0;
+                if (params) {
+                    OnyxToken *name = params[i].token;
+                    bh_buffer_append(buffer, name->text, name->length);
+                    bh_buffer_write_string(buffer, " = ");
+                }
+                type_node_write(context, buffer, call->params[i]);
             }
 
             bh_buffer_write_byte(buffer, ')');
             return;
+        }
 
         case Ast_Kind_Type_Compound:
             bh_buffer_write_byte(buffer, '(');

@@ -1,4 +1,4 @@
-use core {*}
+use core {package, *}
 
 // Force collisions to exercise both hashing and equality.
 Insensitive :: struct {
@@ -16,6 +16,7 @@ KeyOps :: struct {
 
 default_map :: (m: &Map($K, $V)) => m->has("abc")
 operations :: (m: Map) => m.Ops
+key_type :: (m: core.map.Map(Value_Type=$V, Key_Type=$K)) => K
 
 main :: () {
     // No omitted argument elsewhere should be needed to shorten these.
@@ -34,10 +35,11 @@ main :: () {
 
     normal := Map.make(str, i32);
     defer delete(&normal);
+    assert(key_type(normal) == str, "qualified named type pattern");
     normal["ABC"] = 123;
     assert(!default_map(&normal), "ordinary key comparison");
 
-    m := make(Map(str, i32, Insensitive));
+    m := make(Map(str, i32, Ops=Insensitive));
     defer delete(&m);
     m["ABC"] = 123;
     m["other"] = 42;

@@ -3214,7 +3214,8 @@ CHECK_FUNC(field_access, AstFieldAccess** pfield) {
     //
     //         - brendanfh 03 January 2025
     //
-    check_expression(context, &field->expr);
+    CheckStatus precheck = check_expression(context, &field->expr);
+    if (precheck == Check_Error || precheck == Check_Failed) return precheck;
     AstTyped *expr;
     {
         expr = (AstTyped *) strip_aliases((AstNode *) field->expr);
@@ -3993,13 +3994,12 @@ CHECK_FUNC(insert_directive, AstDirectiveInsert** pinsert, b32 expected_expressi
     context->cloner.cloning_code_block = 0;
 
     bh_arr_each(AstNode *, pnode, captured_entities) {
-        add_entities_for_node(
-            &context->entities,
-            NULL,
-            *pnode,
-            context->checker.current_entity->scope,
-            context->checker.current_entity->package
-        );
+        // A loop body is unquoted inside __for_expansion. Its static
+        // conditions still belong to the scope where the body was written.
+        Scope *scope = context->checker.current_entity->scope;
+        if ((*pnode)->kind == Ast_Kind_Static_If && code_block->enclosing_scope)
+            scope = code_block->enclosing_scope;
+        add_entities_for_node(&context->entities, NULL, *pnode, scope, context->checker.current_entity->package);
     }
 
     bh_arr_free(captured_entities);
@@ -4640,17 +4640,6 @@ CHECK_FUNC(polyproc, AstFunction* pp) {
     return Check_Complete;
 }
 
-static void attach_poly_type_scope(AstNode *value, Scope *parent) {
-    if (!value || !parent) return;
-
-    Scope **slot = NULL;
-    if (value->kind == Ast_Kind_Struct_Type) slot = &((AstStructType *) value)->scope;
-    else if (value->kind == Ast_Kind_Union_Type) slot = &((AstUnionType *) value)->scope;
-    else if (value->kind == Ast_Kind_Enum_Type) slot = &((AstEnumType *) value)->scope;
-    else if (value->kind == Ast_Kind_Distinct_Type) slot = &((AstDistinctType *) value)->scope;
-    if (slot && *slot) (*slot)->parent = parent;
-}
-
 static Scope *poly_binding_scope(Context *context, AstFunction *func) {
     // Sibling bindings have to see each other, and $T. They must not be
     // inserted into poly_scope: a macro expansion copies that scope and then
@@ -4707,7 +4696,7 @@ static void queue_cloned_function_entities(Context *context, AstFunction *func) 
             // still finds the outer symbol.
             if (!bindings) bindings = poly_binding_scope(context, func);
             AstNode *value = ((AstBinding *) *node)->node;
-            attach_poly_type_scope(value, bindings);
+            reparent_poly_type_scope(value, bindings);
             if (value && value->entity == NULL)
                 add_entities_for_node(&context->entities, NULL, value, bindings, func->entity->package);
             add_entities_for_node(&context->entities, NULL, *node, bindings, func->entity->package);
@@ -5796,6 +5785,43 @@ static AstTyped *intern_poly_literal(Context *context, PolyDefault *inst, AstTyp
     return value;
 }
 
+// Type annotations and expression calls both put names after positional
+// arguments. Leave holes for defaults to resolve in declaration order.
+static CheckStatus check_poly_argument_names(Context *context, AstPolyCallType *call, AstPolyStructParam *params) {
+    if (!bh_arr_length(call->params) || !bh_arr_last(call->params) || bh_arr_last(call->params)->kind != Ast_Kind_Named_Value)
+        return Check_Success;
+
+    i32 count = bh_arr_length(params);
+    AstNode **ordered = NULL;
+    bh_arr_new(context->gp_alloc, ordered, count);
+    fori (i, 0, count) bh_arr_push(ordered, NULL);
+
+    bh_arr_each(AstNode *, arg, call->params) {
+        if ((*arg)->kind != Ast_Kind_Named_Value) {
+            i32 i = arg - call->params;
+            if (i >= count) ERROR(call->token->pos, "Too many positional type arguments.");
+            ordered[i] = *arg;
+            continue;
+        }
+
+        OnyxToken *name = (*arg)->token;
+        i32 i = 0;
+        while (i < count && !token_equals(params[i].token, name)) i++;
+        if (i == count) ERROR_(name->pos, "Unknown type parameter '%b'.", name->text, name->length);
+        if (ordered[i]) ERROR_(name->pos, "Type parameter '%b' was supplied more than once.", name->text, name->length);
+        ordered[i] = poly_named_argument((AstNamedValue *) *arg);
+    }
+
+    fori (i, 0, count) {
+        if (ordered[i] || params[i].default_value) continue;
+        OnyxToken *name = params[i].token;
+        ERROR_(call->token->pos, "Missing required type parameter '%b'.", name->text, name->length);
+    }
+    while (bh_arr_length(ordered) && !bh_arr_last(ordered)) bh_arr_pop(ordered);
+    call->params = ordered;
+    return Check_Success;
+}
+
 static CheckStatus check_poly_defaults(Context *context, AstPolyCallType *call, AstType *callee, AstPolyStructParam *params) {
     i32 count = bh_arr_length(params);
     i32 supplied = bh_arr_length(call->params);
@@ -5843,7 +5869,7 @@ static CheckStatus check_poly_defaults(Context *context, AstPolyCallType *call, 
             }
         }
 
-        AstPolySolution sln = { .poly_sym = (AstNode *) param, .is_default = i >= supplied };
+        AstPolySolution sln = { .poly_sym = (AstNode *) param, .is_default = i >= supplied || !call->params[i] };
         if (node_is_type(arg)) {
             sln.kind = PSK_Type;
             sln.type = type_build_from_ast(context, (AstType *) arg);
@@ -6010,7 +6036,9 @@ CHECK_FUNC(type, AstType** ptype) {
             AstType *callee = (AstType *) strip_aliases((AstNode *) pc_node->callee);
             AstPolyStructParam *params = poly_type_params(callee);
 
+            CHECK(poly_argument_names, pc_node, params);
             bh_arr_each(AstNode *, param, pc_node->params) {
+                if (!*param) continue;
                 if (node_is_type(*param)) {
                     CHECK(type, (AstType **) param);
                 } else {

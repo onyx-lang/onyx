@@ -1,0 +1,45 @@
+use core {*}
+
+wrap :: (x: $T) => {
+    Local :: struct (U: type_expr = T) { value: U; }
+    return Local().{x};
+}
+
+Outer :: struct (T: type_expr, N: i32 = sizeof T) {
+    Inner :: struct (U: type_expr = T, M: i32 = N + 1) {
+        values: [M] U;
+        count :: () => M
+    }
+    Message :: union (U: type_expr = T) { Value: U; Empty: void; }
+}
+
+walk :: macro ($enabled: bool, total: &i32) {
+    for n in 1 .. 3 {
+        #if enabled {
+            *total += n;
+        } else {
+            *total -= n;
+        }
+    }
+}
+
+main :: () {
+    assert(wrap(42).value == 42, "local default");
+    assert(wrap("ok").value == "ok", "second local specialization");
+
+    a: Outer(i32).Inner();
+    b: Outer(i64).Inner();
+    assert(a.U == i32 && a.M == 5, "inner defaults");
+    assert(b.U == i64 && b.M == 9, "independent inner defaults");
+    assert(Outer(i64).Inner().count() == 9, "inner binding");
+    assert(Outer(i32).Inner() == Outer(i32).Inner(i32, 5), "same specialization");
+    assert(Outer(i32).Inner(str, 3) != Outer(i64).Inner(str, 3), "different parents");
+    assert(Outer(str).Message().U == str && Outer(i32).Message().U == i32, "union defaults");
+
+    total := 0;
+    walk(true, &total);
+    assert(total == 3, "enabled loop");
+    walk(false, &total);
+    assert(total == 0, "disabled loop");
+    println("Nested scopes passed");
+}

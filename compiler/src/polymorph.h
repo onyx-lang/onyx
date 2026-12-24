@@ -474,9 +474,11 @@ static PolySolveResult solve_poly_type(Context *context, AstNode* target, AstTyp
                     }
 
                     if (builtin_elem != NULL) {
+                        AstNode *arg = pt_builtin->params[0];
+                        if (arg->kind == Ast_Kind_Named_Value) arg = poly_named_argument((AstNamedValue *) arg);
                         bh_arr_push(elem_queue, ((PolySolveElem) {
                             .kind = PSK_Type,
-                            .type_expr = (AstType *) pt_builtin->params[0],
+                            .type_expr = (AstType *) arg,
                             .actual = builtin_elem,
                         }));
                         break;
@@ -498,21 +500,22 @@ static PolySolveResult solve_poly_type(Context *context, AstNode* target, AstTyp
                     if (!missing->default_value) break;
                 }
 
-                fori (i, 0, bh_arr_length(pt->params)) {
-                    PolySolutionKind kind = slns[i].kind;
-                    if (kind == PSK_Type) {
-                        bh_arr_push(elem_queue, ((PolySolveElem) {
-                            .kind = kind,
-                            .type_expr = (AstType *) pt->params[i],
-                            .actual = slns[i].type,
-                        }));
-                    } else {
-                        bh_arr_push(elem_queue, ((PolySolveElem) {
-                            .kind = kind,
-                            .type_expr = (AstType *) pt->params[i],
-                            .value = slns[i].value,
-                        }));
+                bh_arr_each(AstNode *, param, pt->params) {
+                    AstNode *arg = *param;
+                    if (!arg) continue;
+                    i32 i = param - pt->params;
+                    // The template may still be unresolved here. Use the
+                    // concrete type's parameter names without rewriting it.
+                    if (arg->kind == Ast_Kind_Named_Value) {
+                        i = 0;
+                        while (i < bh_arr_length(slns) && !token_equals(slns[i].poly_sym->token, arg->token)) i++;
+                        if (i == bh_arr_length(slns)) continue;
+                        arg = poly_named_argument((AstNamedValue *) arg);
                     }
+                    PolySolveElem child = { .kind = slns[i].kind, .type_expr = (AstType *) arg };
+                    if (child.kind == PSK_Type) child.actual = slns[i].type;
+                    else child.value = slns[i].value;
+                    bh_arr_push(elem_queue, child);
                 }
 
                 break;

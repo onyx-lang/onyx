@@ -451,7 +451,13 @@ AstNode* ast_clone(Context *context, void* n) {
                 AstPolyStructType *poly = (AstPolyStructType *) nn;
                 poly->concrete_structs = NULL;
                 poly->poly_body_entities = NULL;
-                poly->deferred_bindings = NULL;
+                // Defaults can refer to the enclosing specialization. Its
+                // sibling clones must never reuse those resolved arguments.
+                poly->poly_params = bh_arr_copy(context->gp_alloc, src->poly_params);
+                bh_arr_each(AstPolyStructParam, param, poly->poly_params) {
+                    param->specializations = NULL;
+                    param->checking_default = 0;
+                }
                 if (src->scope) {
                     OnyxFilePos pos = { 0 };
                     if (src->token) pos = src->token->pos;

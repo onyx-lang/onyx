@@ -31,6 +31,7 @@ inc :: (x: i32) => x + 1
 alias :: inc
 alias_again :: alias
 
+named_size :: (v: Vec(N=$N, T=$T)) => N
 default_size :: (v: Vec($T)) => v.N
 any_size :: (v: Vec) => v.N
 error_type :: (c: Choice($T)) => c.E
@@ -46,6 +47,11 @@ main :: () {
     println(Vec(f32, 4));
     println(Tagged(i16, Choice(i16, str)));
     println(Tagged(i32, Choice(i64)));
+    named: Vec(N=4);
+    assert(named_size(named) == 4, "named argument in a type and pattern");
+    assert(Vec(N=4) == Vec(f32, 4), "named argument in an expression");
+    assert(Layout(i32, N=7).M == 9, "skip an earlier default");
+    assert(Choice(E=bool, T=i32) == Choice(i32, bool), "out-of-order union arguments");
     assert(Vec() == Vec(f32, 3), "all defaults");
     assert(Vec(i32, 3) == Vec(i32), "trailing default");
     assert(Configured() == Configured(Config.{1}), "aggregate default");

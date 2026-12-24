@@ -19,6 +19,11 @@ expect_error :: (source, expected: str) {
 }
 
 main :: () {
+    expect_error("X :: struct(N: i32 = 3) {} main :: () { n := X(typo=4).N; }", "Unknown type parameter 'typo'");
+    expect_error("X :: struct(N: i32 = 3) {} main :: () { n := X(N=missing).N; }", "Unable to resolve symbol 'missing'");
+    expect_error("X :: struct(N: i32 = 3) {} main :: () { a: X(1, N=2); }", "supplied more than once");
+    expect_error("X :: struct(N: i32 = 3) {} main :: () { a: X(N=1, N=2); }", "supplied more than once");
+    expect_error("X :: union(T: type_expr, E: type_expr=str) { A:T; } main :: () { a: X(E=i32); }", "Missing required type parameter 'T'");
     expect_error("X :: struct(A: i32 = 0, B: i32) {} main :: () {}", "cannot follow a defaulted parameter");
     expect_error("X :: struct(T: type_expr = 3) {} main :: () { x: X(); }", "Expected a default of type");
     expect_error("x: i32; X :: struct(N: i32 = x) {} main :: () { a: X(); }", "known at compile time");

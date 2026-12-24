@@ -603,7 +603,7 @@ void scope_clear(Scope* scope) {
     if (scope->symbols.hashes) bh_imap_clear(&scope->symbols);
 }
 
-static void reparent_poly_type_scope(AstNode *value, Scope *parent) {
+void reparent_poly_type_scope(AstNode *value, Scope *parent) {
     if (!value || !parent) return;
 
     Scope **slot = NULL;
@@ -629,8 +629,7 @@ void introduce_deferred_poly_bindings(Context *context, bh_arr(AstNode *) nodes,
         }
         if ((*node)->kind != Ast_Kind_Binding) continue;
         AstNode *value = ((AstBinding *) *node)->node;
-        if (value && value->kind != Ast_Kind_Poly_Struct_Type && value->kind != Ast_Kind_Poly_Union_Type)
-            reparent_poly_type_scope(value, scope);
+        reparent_poly_type_scope(value, scope);
         if (value && value->entity == NULL)
             add_entities_for_node(&context->entities, NULL, value, scope, package);
         add_entities_for_node(&context->entities, NULL, *node, scope, package);

@@ -42,6 +42,7 @@ AstNode* try_symbol_raw_resolve_from_node(Context *context, AstNode* node, char*
 AstNode* try_symbol_resolve_from_node(Context *context, AstNode* node, OnyxToken* token);
 AstNode* try_symbol_raw_resolve_from_type(Context *context, Type *type, char* symbol);
 AstNode* try_symbol_resolve_from_type(Context *context, Type *type, OnyxToken *token);
+void reparent_poly_type_scope(AstNode *value, Scope *parent);
 Scope *get_scope_from_node(Context *context, AstNode *node);
 Scope *get_scope_from_node_or_create(Context *context, AstNode *node);
 

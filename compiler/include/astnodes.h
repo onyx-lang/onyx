@@ -1157,7 +1157,8 @@ struct AstPolyCallType {
     Type *resolved_type;
     bh_arr(AstPolySolution) solutions;
 
-    // NOTE: These nodes can be either AstTypes, or AstTyped expressions.
+    // Positional expressions followed by AstNamedValues. Checking puts them
+    // in declaration order, with NULL for any skipped default.
     bh_arr(AstNode *) params;
 };
 struct AstUnionType {
@@ -3016,6 +3017,12 @@ static inline b32 node_is_type(AstNode* node) {
 
 static inline b32 node_is_auto_cast(AstNode* node) {
     return (node->kind == Ast_Kind_Unary_Op) && (((AstUnaryOp *) node)->operation == Unary_Op_Auto_Cast);
+}
+
+static inline AstNode *poly_named_argument(AstNamedValue *named) {
+    AstTyped *value = named->value;
+    if (value && value->kind == Ast_Kind_Argument) value = ((AstArgument *) value)->value;
+    return (AstNode *) value;
 }
 
 static inline AstPolyStructParam *poly_type_params(AstType *type) {
