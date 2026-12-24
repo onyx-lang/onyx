@@ -3103,6 +3103,31 @@ static void type_create_scope(OnyxParser *parser, Scope ** scope, OnyxToken* tok
     }
 }
 
+static AstPolyStructParam *parse_poly_type_params(OnyxParser *parser) {
+    bh_arr(AstPolyStructParam) params = NULL;
+    bh_arr_new(parser->context->gp_alloc, params, 1);
+    b32 optional = 0;
+    while (!consume_token_if_next(parser, ')')) {
+        if (parser->hit_unexpected_token) return NULL;
+        AstPolyStructParam param = {0};
+        param.token = expect_token(parser, Token_Type_Symbol);
+        expect_token(parser, ':');
+        param.type_node = parse_type(parser);
+        if (parser->hit_unexpected_token) return NULL;
+        if (consume_token_if_next(parser, '=')) {
+            OnyxToken *start = parser->curr;
+            param.default_value = parse_expression(parser, 0);
+            param.default_text = doc_source(parser, start);
+            optional = 1;
+        } else if (optional) {
+            ONYX_ERROR(param.token->pos, Error_Critical, "A required type parameter cannot follow a defaulted parameter.");
+        }
+        bh_arr_push(params, param);
+        if (parser->curr->type != ')') expect_token(parser, ',');
+    }
+    return params;
+}
+
 static AstStructType* parse_struct(OnyxParser* parser) {
     OnyxToken *s_token = expect_token(parser, Token_Type_Keyword_Struct);
 
@@ -3123,26 +3148,8 @@ static AstStructType* parse_struct(OnyxParser* parser) {
 
     // Parse polymorphic parameters
     if (consume_token_if_next(parser, '(')) {
-        bh_arr(AstPolyStructParam) poly_params = NULL;
-        bh_arr_new(parser->context->gp_alloc, poly_params, 1);
-
-        while (!consume_token_if_next(parser, ')')) {
-            if (parser->hit_unexpected_token) return NULL;
-
-            OnyxToken* sym_token = expect_token(parser, Token_Type_Symbol);
-            expect_token(parser, ':');
-
-            AstType* param_type = parse_type(parser);
-
-            bh_arr_push(poly_params, ((AstPolyStructParam) {
-                .token = sym_token,
-                .type_node = param_type,
-                .type = NULL,
-            }));
-
-            if (parser->curr->type != ')')
-                expect_token(parser, ',');
-        }
+        AstPolyStructParam *poly_params = parse_poly_type_params(parser);
+        if (!poly_params) return NULL;
 
         poly_struct = make_node(AstPolyStructType, Ast_Kind_Poly_Struct_Type);
         poly_struct->token = s_token;
@@ -3353,26 +3360,8 @@ static AstUnionType* parse_union(OnyxParser* parser) {
     }
 
     if (consume_token_if_next(parser, '(')) {
-        bh_arr(AstPolyStructParam) poly_params = NULL;
-        bh_arr_new(parser->context->gp_alloc, poly_params, 1);
-
-        while (!consume_token_if_next(parser, ')')) {
-            if (parser->hit_unexpected_token) return NULL;
-
-            OnyxToken* sym_token = expect_token(parser, Token_Type_Symbol);
-            expect_token(parser, ':');
-
-            AstType* param_type = parse_type(parser);
-
-            bh_arr_push(poly_params, ((AstPolyStructParam) {
-                .token = sym_token,
-                .type_node = param_type,
-                .type = NULL,
-            }));
-
-            if (parser->curr->type != ')')
-                expect_token(parser, ',');
-        }
+        AstPolyStructParam *poly_params = parse_poly_type_params(parser);
+        if (!poly_params) return NULL;
 
         poly_union = make_node(AstPolyUnionType, Ast_Kind_Poly_Union_Type);
         poly_union->token = union_token;

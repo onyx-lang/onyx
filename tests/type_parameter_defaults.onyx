@@ -1,0 +1,60 @@
+use core {*}
+
+Vec :: struct (T: type_expr = f32, N: i32 = 1 + 2) { data: [N] T; }
+Choice :: union (T: type_expr, E: type_expr = str) { Value: T; Error: E; }
+Config :: struct { n: i32; }
+Configured :: struct (config: Config = Config.{1}) {}
+ArrayConfig :: struct (items: [2] i32 = i32.[1, 2]) {}
+Options :: struct (scale: f32 = 2.5, name: str = "test", enabled: bool = true) {}
+
+Layout :: struct (T: type_expr, U: type_expr = T, N: i32 = sizeof U, M: i32 = N + 2) { data: [M] U; }
+Setting :: struct (T: type_expr, initial: T = 1) { value: T = initial; }
+Outcome :: union (T: type_expr, E: type_expr = T) { Value: T; Error: E; }
+Tagged :: struct (T: type_expr, Tag: type_expr = Choice(T)) {}
+Policy :: struct (T: type_expr, O: type_expr = T.Ops) {}
+Link :: struct (T: type_expr, U: type_expr = T) { value: U; }
+Recursive :: struct { next: Link(&Recursive); }
+Holder :: struct { Ops :: i64 }
+size_for :: ($T: type_expr, $U: type_expr = T, $N: i32 = sizeof U) => N
+
+default_size :: (v: Vec($T)) => v.N
+any_size :: (v: Vec) => v.N
+error_type :: (c: Choice($T)) => c.E
+
+main :: () {
+    // Both the first and the later use should print the same short name.
+    println(Vec(f32, 3));
+    println(Vec());
+    println(Choice(i32));
+    println(Choice(i32, str));
+    println(Outcome(i64, i64));
+    println(Outcome(i64, str));
+    println(Vec(f32, 4));
+    println(Tagged(i16, Choice(i16, str)));
+    println(Tagged(i32, Choice(i64)));
+    assert(Vec() == Vec(f32, 3), "all defaults");
+    assert(Vec(i32, 3) == Vec(i32), "trailing default");
+    assert(Configured() == Configured(Config.{1}), "aggregate default");
+    assert(Configured() != Configured(Config.{2}), "aggregate override");
+    assert(ArrayConfig() == ArrayConfig(i32.[1, 2]) && ArrayConfig() != ArrayConfig(i32.[2, 1]), "array defaults");
+    assert(Options() == Options(2.5, "test", true), "literal defaults");
+    assert(Choice(i32) == Choice(i32, str), "union default");
+    assert(Choice(i32) != Choice(i32, bool), "union override");
+
+    a: Vec(i32);
+    b: Vec(i32, 4);
+    c: Choice(i32) = .{ Value = 1 };
+    assert(default_size(a) == 3, "partial pattern");
+    assert(any_size(b) == 4, "bare pattern");
+    assert(error_type(c) == str, "union pattern");
+    r: Recursive;
+    assert(r.next.U == &Recursive, "recursive member");
+    assert(Layout(i32) == Layout(i32, i32, 4, 6), "chained type and value defaults");
+    assert(Layout(i64).M == 10 && Layout(i32).M == 6, "separate specializations");
+    assert(Layout(i32, i64).N == 8 && Layout(i32, i64, 7).M == 9, "overridden dependencies");
+    assert(Setting(i64) == Setting(i64, 1), "dependent parameter type");
+    assert(Outcome(i32) == Outcome(i32, i32) && Outcome(str).E == str, "union dependencies");
+    assert(Policy(Holder).O == i64 && Policy(i32, str).O == str, "unused default");
+    assert(size_for(i32) == 4 && size_for(i64) == 8 && size_for(i64, i32) == 4, "procedure defaults");
+    println("Type parameter defaults passed");
+}

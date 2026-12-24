@@ -1,6 +1,7 @@
-/// Associate unique keys with values. Customize hashing and equality through
-/// `Map.Key_Operations(K)`. A lookup that borrows an entry should be repeated after insertions or
-/// removals.
+/// Associate unique keys with values. Use `Map(K, V, Ops)` or `Map.make(K, V, Ops=Ops)`
+/// to supply `Ops.hash(K) -> u32` and `Ops.eq(K, K) -> bool` for one map type.
+/// By default, maps use `Map.Key_Operations(K)`. Repeat a lookup that borrows
+/// an entry after insertions or removals.
 ///
 /// Check for an absent key separately from a stored zero.
 ///
@@ -27,8 +28,8 @@ use core.intrinsics.onyx { __initialize }
 
 /// Map is a generic hash-map implementation that uses chaining.
 /// Values can be of any type. Keys use `core.hash.hash` and `==` by default.
-@conv.Custom_Format.{ #solidify format_map {K=Key_Type, V=Value_Type} }
-Map :: struct (Key_Type: type_expr, Value_Type: type_expr) where ValidKey(Key_Type) {
+@conv.Custom_Format.{ #solidify format_map {K=Key_Type, V=Value_Type, O=Ops} }
+Map :: struct (Key_Type: type_expr, Value_Type: type_expr, Ops: type_expr = Map.Key_Operations(Key_Type)) where ValidKey(Key_Type, Ops) {
     /// Owns the bucket and entry arrays.
     allocator : Allocator;
 
@@ -59,11 +60,11 @@ Map.Key_Operations.hash :: macro t => core.hash.hash(t)
 /// Tests key equivalence within a bucket.
 Map.Key_Operations.eq   :: macro (a, b) => a == b
 
-#local ValidKey :: interface (T: type_expr) {
+#local ValidKey :: interface (T: type_expr, Ops: type_expr) {
     t as T;
 
-    { Map.Key_Operations(T).hash(t) } -> u32;
-    { Map.Key_Operations(T).eq(t, t) } -> bool;
+    { Ops.hash(t) } -> u32;
+    { Ops.eq(t, t) } -> bool;
 }
 
 
@@ -75,18 +76,18 @@ builtin.Map :: Map
 ///
 ///     m := make(Map(str, i32));
 #overload
-__make_overload :: macro (x: &Map($K, $V), allocator := context.allocator) =>
-    #this_package.Map.make(K, V, allocator);
+__make_overload :: macro (x: &Map($K, $V, $O), allocator := context.allocator) =>
+    #this_package.Map.make(K, V, allocator, O);
 
 /// Creates and initializes a new map using the types provided.
-Map.make :: macro ($Key: type_expr, $Value: type_expr, allocator := context.allocator) -> Map(Key, Value) {
-    map : Map(Key, Value);
+Map.make :: macro ($Key: type_expr, $Value: type_expr, allocator := context.allocator, $Ops: type_expr = Map(Key, Value).Ops) -> Map(Key, Value, Ops) {
+    map : Map(Key, Value, Ops);
     #this_package.Map.init(&map, allocator);
     return map;
 }
 
 /// Initializes a map.
-Map.init :: (map: &Map($K, $V), allocator := context.allocator) {
+Map.init :: (map: &Map($K, $V, $O), allocator := context.allocator) {
     __initialize(map);
 
     map.allocator = allocator;
@@ -111,7 +112,7 @@ Map.free :: (use map: &Map) {
 Map.copy :: #match #local {}
 
 #overload
-Map.copy :: (oldMap: &Map, allocator: ? Allocator = .None) -> Map(oldMap.Key_Type, oldMap.Value_Type) {
+Map.copy :: (oldMap: &Map, allocator: ? Allocator = .None) -> Map(oldMap.Key_Type, oldMap.Value_Type, oldMap.Ops) {
     newMap: typeof *oldMap;
     newMap.allocator = allocator ?? oldMap.allocator;
     newMap.hashes = Array.copy(oldMap.hashes, newMap.allocator);
@@ -121,7 +122,7 @@ Map.copy :: (oldMap: &Map, allocator: ? Allocator = .None) -> Map(oldMap.Key_Typ
 }
 
 #overload
-Map.copy :: (oldMap: Map, allocator: ? Allocator = .None) -> Map(oldMap.Key_Type, oldMap.Value_Type) {
+Map.copy :: (oldMap: Map, allocator: ? Allocator = .None) -> Map(oldMap.Key_Type, oldMap.Value_Type, oldMap.Ops) {
     newMap: typeof oldMap
     newMap.allocator = allocator ?? oldMap.allocator
     newMap.hashes = Array.copy(oldMap.hashes, newMap.allocator)
@@ -239,7 +240,7 @@ Map.empty :: (use map: &Map) -> bool {
 
 /// Helper procedure to nicely format a Map when printing.
 /// Rarely ever called directly, instead used by conv.format_any.
-Map.format_map :: (output: &conv.Format_Output, format: &conv.Format, x: &Map($K, $V)) {
+Map.format_map :: (output: &conv.Format_Output, format: &conv.Format, x: &Map($K, $V, $O)) {
     if format.pretty_printing {
         output->write("{\n");
         for& x.entries {
@@ -263,8 +264,8 @@ Map.format_map :: (output: &conv.Format_Output, format: &conv.Format, x: &Map($K
 ///         .{ "test", 123 },
 ///         .{ "foo",  456 },
 ///     ]);
-Map.literal :: ($Key: type_expr, $Value: type_expr, values: [] MapLiteralValue(Key, Value)) => {
-    m := Map.make(Key, Value);
+Map.literal :: ($Key: type_expr, $Value: type_expr, values: [] MapLiteralValue(Key, Value), $Ops: type_expr = Map(Key, Value).Ops) => {
+    m := Map.make(Key, Value, Ops=Ops);
     for & values {
         m->put(it.key, it.value);
     }
@@ -296,7 +297,7 @@ Map.as_iter :: (m: &Map) =>
 
 /// Allows for looping over a map with a for-loop
 #overload
-__for_expansion :: macro (map: Map($K, $V), $flags: __For_Expansion_Flags, $body: Code) where (body.capture_count == 2) {
+__for_expansion :: macro (map: Map($K, $V, $O), $flags: __For_Expansion_Flags, $body: Code) where (body.capture_count == 2) {
     m        := map
     m_data   := m.entries.data
     m_length := m.entries.length
@@ -313,7 +314,7 @@ __for_expansion :: macro (map: Map($K, $V), $flags: __For_Expansion_Flags, $body
 }
 
 #overload
-__for_expansion :: macro (map: &Map($K, $V), $flags: __For_Expansion_Flags, $body: Code) where (body.capture_count == 2) {
+__for_expansion :: macro (map: &Map($K, $V, $O), $flags: __For_Expansion_Flags, $body: Code) where (body.capture_count == 2) {
     m := map
     i := 0
     while i < m.entries.length {
@@ -331,11 +332,11 @@ __for_expansion :: macro (map: &Map($K, $V), $flags: __For_Expansion_Flags, $bod
 //
 // Helper operator overloads for accessing values, accessing
 // values by pointer, and setting values.
-#operator []  macro (map: Map($K, $V), key: K) -> ?V     { return #this_package.Map.get(&map, key); }
+#operator []  macro (map: Map($K, $V, $O), key: K) -> ?V     { return #this_package.Map.get(&map, key); }
 /// Borrows the stored value or returns null for a missing key. Mutations can invalidate the pointer.
-#operator &[] macro (map: Map($K, $V), key: K) -> &V     { return #this_package.Map.get_ptr(&map, key); }
+#operator &[] macro (map: Map($K, $V, $O), key: K) -> &V     { return #this_package.Map.get_ptr(&map, key); }
 /// Associates the key with the supplied value, replacing any previous value.
-#operator []= macro (map: Map($K, $V), key: K, value: V) { #this_package.Map.put(&map, key, value); }
+#operator []= macro (map: Map($K, $V, $O), key: K, value: V) { #this_package.Map.put(&map, key, value); }
 
 //
 // Private symbols
@@ -353,12 +354,11 @@ __for_expansion :: macro (map: &Map($K, $V), $flags: __For_Expansion_Flags, $bod
         hash        : u32 = 0;
     }
 
-    lookup :: (use map: &Map($K, $V), key: map.Key_Type) -> MapLookupResult {
+    lookup :: (use map: &Map($K, $V, $O), key: map.Key_Type) -> MapLookupResult {
         if hashes.data == null do Map.init(map);
         lr := MapLookupResult.{};
 
-        Ops :: Map.Key_Operations(K)
-        hash_value: u32 = Ops.hash(key);
+        hash_value: u32 = O.hash(key);
         lr.hash = hash_value;
 
         lr.hash_index = hash_value % hashes.count;
@@ -366,7 +366,7 @@ __for_expansion :: macro (map: &Map($K, $V), $flags: __For_Expansion_Flags, $bod
 
         while lr.entry_index >= 0 {
             if entries[lr.entry_index].hash == hash_value {
-                if Ops.eq(entries[lr.entry_index].key, key) do return lr;
+                if O.eq(entries[lr.entry_index].key, key) do return lr;
             }
 
             lr.entry_prev = lr.entry_index;

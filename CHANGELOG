@@ -22,12 +22,16 @@ Additions:
     - Trigonometry
     - Floating point ops
     - Linear algebra
+- Compile-time procedure parameters can use earlier arguments like `$U: type_expr = T`
+- `Map(K, V, Ops)` and `Set(T, Ops)` accept an optional type providing `hash` and `eq`
 - `Map.Key_Operations` and `Set.Set_Operations`
     - Define hash and equality for map/set without operator overloading
     - Needed for working with modules
+- Expanded Windows support for JIT and native executable compilation
+- Trailing compile-time parameters on structs and unions can have defaults that refer to earlier parameters
+    - `Vec :: struct(T: type_expr = f32, N: i32 = 3) { data: [N] T; }` allows `Vec()` and `Vec(i32)`
 - `#cproc` procedure type for just storing a function pointer
     - Useful when passing a function to an `#object` where the C-ABI doesn't support closure
-- Expanded Windows support for JIT and native executable compilation
 
 Changes:
 - Bindings in polymorphic procedure/type bodies can now see polymorphic variables

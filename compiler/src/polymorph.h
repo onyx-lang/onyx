@@ -13,6 +13,10 @@ void insert_poly_sln_into_scope(Context *context, Scope* scope, AstPolySolution 
 
     switch (sln->kind) {
         case PSK_Type:
+            if (!sln->type) {
+                node = (AstNode *) sln->ast_type;
+                break;
+            }
             node = onyx_ast_node_new(context->ast_alloc, sizeof(AstTypeRawAlias), Ast_Kind_Type_Raw_Alias);
             ((AstTypeRawAlias *) node)->token = sln->poly_sym->token;
             ((AstTypeRawAlias *) node)->to = sln->type;
@@ -69,7 +73,7 @@ static void poly_key_printf(char **p, char *end, const char *fmt, ...) {
 
 // Owned string on the context heap. Callers keep the pointer across
 // nested solidify/lookup (and two threads must not share a scratch key).
-static char* build_poly_slns_unique_key(Context *context, bh_arr(AstPolySolution) slns) {
+char* build_poly_slns_unique_key(Context *context, bh_arr(AstPolySolution) slns) {
     char key_buf[1024];
     char *p = key_buf;
     char *end = key_buf + sizeof(key_buf) - 1;
@@ -84,7 +88,8 @@ static char* build_poly_slns_unique_key(Context *context, bh_arr(AstPolySolution
         poly_key_append(&p, end, "=", 1);
 
         if (sln->kind == PSK_Type) {
-            poly_key_printf(&p, end, "@%d", sln->type->id);
+            if (sln->type) poly_key_printf(&p, end, "@%d", sln->type->id);
+            else poly_key_printf(&p, end, "pending:%p", sln->ast_type);
         } else if (sln->kind == PSK_Value) {
             if (sln->value->kind == Ast_Kind_NumLit) {
                 poly_key_printf(&p, end, "NUMLIT:%l", ((AstNumLit *) sln->value)->value.l);
@@ -456,9 +461,14 @@ static PolySolveResult solve_poly_type(Context *context, AstNode* target, AstTyp
                 if (elem.actual->kind == Type_Kind_Struct) slns = elem.actual->Struct.poly_sln;
                 if (elem.actual->kind == Type_Kind_Union)  slns = elem.actual->Union.poly_sln;
 
-                if (bh_arr_length(slns) != bh_arr_length(((AstPolyCallType *) elem.type_expr)->params)) break;
-
                 AstPolyCallType* pt = (AstPolyCallType *) elem.type_expr;
+                // Infer only explicitly mentioned variables. The concrete
+                // procedure header will check the omitted defaults for equality.
+                if (bh_arr_length(pt->params) > bh_arr_length(slns)) break;
+                if (bh_arr_length(pt->params) < bh_arr_length(slns)) {
+                    AstPolyStructParam *missing = (AstPolyStructParam *) slns[bh_arr_length(pt->params)].poly_sym;
+                    if (!missing->default_value) break;
+                }
 
                 fori (i, 0, bh_arr_length(pt->params)) {
                     PolySolutionKind kind = slns[i].kind;
@@ -510,7 +520,7 @@ static PolySolveResult solve_poly_type(Context *context, AstNode* target, AstTyp
 // and solve for the argument that matches the parameter. This is needed because polymorphic
 // procedure resolution has to happen before the named arguments are placed in their correct
 // positions.
-static AstTyped* lookup_param_in_arguments(AstFunction* func, AstPolyParam* param, Arguments* args, OnyxError* err_msg) {
+AstTyped* lookup_param_in_arguments(AstFunction* func, AstPolyParam* param, Arguments* args, OnyxError* err_msg) {
     bh_arr(AstTyped *) arg_arr = args->values;
     bh_arr(AstNamedValue *) named_values = args->named_values;
 
@@ -1366,6 +1376,76 @@ b32 potentially_convert_function_to_polyproc(Context *context, AstFunction *func
 // The above documentation is very incorrect but I don't want to fix it right now. Basically, polymorphic
 // structures now have a delay instantiation phase and are not forced to be completed immediately.
 
+// Inspect the declaration without checking an unused default. For example,
+// T.Ops need not exist if the caller supplies its own operations type.
+static AstNode *default_name_ref(Context *context, Scope *scope, AstNode *expr) {
+    if (!expr) return NULL;
+    if (expr->kind == Ast_Kind_Symbol)
+        return strip_aliases(symbol_resolve(context, scope, expr->token));
+    if (expr->kind == Ast_Kind_Field_Access) {
+        AstFieldAccess *field = (AstFieldAccess *) expr;
+        AstNode *base = default_name_ref(context, scope, (AstNode *) field->expr);
+        if (!base || !field->token) return NULL;
+        return strip_aliases(try_symbol_resolve_from_node(context, base, field->token));
+    }
+    return expr;
+}
+
+static b32 matches_default_argument(Context *context, Scope *scope, AstNode *expr, AstPolySolution *actual) {
+    expr = default_name_ref(context, scope, expr);
+    if (!expr) return 0;
+    if (actual->kind == PSK_Value) {
+        AstTyped *value = actual->value;
+        if (expr == (AstNode *) value) return 1;
+        if (expr->kind != value->kind) return 0;
+        if (expr->kind == Ast_Kind_StrLit) return token_equals(expr->token, value->token);
+        if (expr->kind != Ast_Kind_NumLit) return 0;
+        AstNumLit literal = *(AstNumLit *) expr;
+        // An out-of-range default is harmless when overridden. Check that
+        // the conversion is possible before committing it on the copy.
+        return value->type && convert_numlit_to_type(context, &literal, value->type, 0)
+            && convert_numlit_to_type(context, &literal, value->type, 1)
+            && literal.value.l == ((AstNumLit *) value)->value.l;
+    }
+
+    Type *type = actual->type;
+    if (expr->kind == Ast_Kind_Call) {
+        AstCall *call = (AstCall *) expr;
+        AstNode *callee = default_name_ref(context, scope, (AstNode *) call->callee);
+        if (!callee || !type_constructed_from_poly(type, (AstType *) callee)) return 0;
+        AstPolySolution *args = type->kind == Type_Kind_Struct ? type->Struct.poly_sln : type->Union.poly_sln;
+        i32 supplied = bh_arr_length(call->args.values);
+        if (bh_arr_length(call->args.named_values) || supplied > bh_arr_length(args)) return 0;
+        fori (i, 0, supplied) {
+            AstArgument *arg = (AstArgument *) call->args.values[i];
+            if (!arg || arg->kind != Ast_Kind_Argument) return 0;
+            if (!matches_default_argument(context, scope, (AstNode *) arg->value, &args[i])) return 0;
+        }
+        fori (i, supplied, bh_arr_length(args)) {
+            if (!args[i].is_default) return 0;
+        }
+        return 1;
+    }
+
+    if (!node_is_type(expr)) return 0;
+    AstType *ref = strip_type_aliases((AstType *) expr);
+    if (ref->kind == Ast_Kind_Type_Raw_Alias) return ((AstTypeRawAlias *) ref)->to == type;
+    return ref && (ref == type->ast_type || (ref->type_id && ref->type_id == type->id));
+}
+
+// A computed default may only become known after the first explicit use.
+// Remember omissions on the shared specialization, including the request
+// that started construction, even if a different request finishes first.
+static b32 record_poly_defaults(AstPolySolution *stored, AstPolySolution *request) {
+    b32 changed = 0;
+    for (i32 i = bh_arr_length(request) - 1; i >= 0 && request[i].is_default; i--) {
+        if (stored[i].is_default) continue;
+        stored[i].is_default = 1;
+        changed = 1;
+    }
+    return changed;
+}
+
 char* build_poly_struct_name(Context *context, char *name, Type* type) {
     char name_buf[512];
     fori (i, 0, 512) name_buf[i] = 0;
@@ -1385,9 +1465,23 @@ char* build_poly_struct_name(Context *context, char *name, Type* type) {
     if (type->kind == Type_Kind_Union)  slns = type->Union.poly_sln;
 
 
+    // Keep the full concrete argument list for identity and reflection, but
+    // abbreviate trailing defaults in the name even when supplied explicitly.
+    i32 visible = bh_arr_length(slns);
+    Scope *scope = type->kind == Type_Kind_Struct ? type->Struct.scope : type->Union.scope;
+    while (visible > 0) {
+        AstPolySolution *sln = &slns[visible - 1];
+        AstPolyStructParam *param = (AstPolyStructParam *) sln->poly_sym;
+        if (!sln->is_default && !matches_default_argument(context, scope->parent,
+                (AstNode *) param->default_value, sln)) break;
+        sln->is_default = 1;
+        visible--;
+    }
+
     strncat(name_buf, name, 511);
     strncat(name_buf, "(", 511);
-    bh_arr_each(AstPolySolution, ptype, slns) {
+    fori (i, 0, visible) {
+        AstPolySolution *ptype = &slns[i];
         if (ptype != slns)
             strncat(name_buf, ", ", 511);
 
@@ -1483,15 +1577,7 @@ Type* polymorphic_struct_lookup(Context *context, AstPolyStructType* ps_type, bh
         sh_new_arena(ps_type->concrete_structs);
     }
 
-    if (bh_arr_length(slns) != bh_arr_length(ps_type->poly_params)) {
-        ONYX_ERROR(pos, Error_Critical, "Wrong number of arguments for '%s'. Expected %d, got %d.",
-            ps_type->name,
-            bh_arr_length(ps_type->poly_params),
-            bh_arr_length(slns));
-
-        return NULL;
-    }
-
+    assert(bh_arr_length(slns) == bh_arr_length(ps_type->poly_params));
     i32 i = 0;
     bh_arr_each(AstPolySolution, sln, slns) {
         sln->poly_sym = (AstNode *) &ps_type->poly_params[i];
@@ -1517,8 +1603,10 @@ Type* polymorphic_struct_lookup(Context *context, AstPolyStructType* ps_type, bh
         b32 first_construction = cs_type->Struct.constructed_from == NULL;
         cs_type->Struct.constructed_from = (AstType *) ps_type;
         
-        if (cs_type->Struct.poly_sln == NULL) cs_type->Struct.poly_sln = bh_arr_copy(context->gp_alloc, slns);
-        if (cs_type->Struct.name == NULL)     cs_type->Struct.name = build_poly_struct_name(context, ps_type->name, cs_type);
+        if (!cs_type->Struct.poly_sln)
+            cs_type->Struct.poly_sln = bh_arr_copy(context->gp_alloc, concrete_struct->polymorphic_arguments);
+        if (record_poly_defaults(cs_type->Struct.poly_sln, slns) || !cs_type->Struct.name)
+            cs_type->Struct.name = build_poly_struct_name(context, ps_type->name, cs_type);
         name_concrete_type_bindings(context, concrete_struct->scope, cs_type->Struct.name);
         if (first_construction) compilation_log_emit_type(context, cs_type);
 
@@ -1563,15 +1651,7 @@ Type* polymorphic_union_lookup(Context *context, AstPolyUnionType* pu_type, bh_a
         sh_new_arena(pu_type->concrete_unions);
     }
 
-    if (bh_arr_length(slns) != bh_arr_length(pu_type->poly_params)) {
-        ONYX_ERROR(pos, Error_Critical, "Wrong number of arguments for '%s'. Expected %d, got %d.",
-            pu_type->name,
-            bh_arr_length(pu_type->poly_params),
-            bh_arr_length(slns));
-
-        return NULL;
-    }
-
+    assert(bh_arr_length(slns) == bh_arr_length(pu_type->poly_params));
     i32 i = 0;
     bh_arr_each(AstPolySolution, sln, slns) {
         sln->poly_sym = (AstNode *) &pu_type->poly_params[i];
@@ -1597,8 +1677,10 @@ Type* polymorphic_union_lookup(Context *context, AstPolyUnionType* pu_type, bh_a
         b32 first_construction = cu_type->Union.constructed_from == NULL;
         cu_type->Union.constructed_from = (AstType *) pu_type;
         
-        if (cu_type->Union.poly_sln == NULL) cu_type->Union.poly_sln = bh_arr_copy(context->gp_alloc, slns);
-        cu_type->Union.name = build_poly_struct_name(context, pu_type->name, cu_type);
+        if (!cu_type->Union.poly_sln)
+            cu_type->Union.poly_sln = bh_arr_copy(context->gp_alloc, concrete_union->polymorphic_arguments);
+        if (record_poly_defaults(cu_type->Union.poly_sln, slns) || first_construction)
+            cu_type->Union.name = build_poly_struct_name(context, pu_type->name, cu_type);
         name_concrete_type_bindings(context, concrete_union->scope, cu_type->Union.name);
         if (first_construction) compilation_log_emit_type(context, cu_type);
 

@@ -629,7 +629,7 @@ static b32 write_doc_structure(Context *context, bh_buffer *buffer, AstBinding *
 
             write_string(buffer, param->token->length, param->token->text);
             write_string(buffer, type_buf.length, (char *) type_buf.data);
-            write_cstring(buffer, "");
+            write_cstring(buffer, param->default_text ? param->default_text : "");
         }
 
         // Constraints
@@ -699,7 +699,7 @@ static b32 write_doc_union_type(Context *context, bh_buffer *buffer, AstBinding 
 
             write_string(buffer, param->token->length, param->token->text);
             write_string(buffer, type_buf.length, (char *) type_buf.data);
-            write_cstring(buffer, "");
+            write_cstring(buffer, param->default_text ? param->default_text : "");
         }
 
         // Constraints

@@ -1130,6 +1130,10 @@ struct AstStructMember {
 };
 struct AstPolyStructParam {
     AstTyped_base;
+    AstTyped *default_value;
+    const char *default_text;
+    b32 checking_default;
+    Table(struct PolyDefault *) specializations;
 };
 struct AstPolyStructType {
     AstType_base;
@@ -1151,6 +1155,7 @@ struct AstPolyCallType {
 
     AstType* callee;
     Type *resolved_type;
+    bh_arr(AstPolySolution) solutions;
 
     // NOTE: These nodes can be either AstTypes, or AstTyped expressions.
     bh_arr(AstNode *) params;
@@ -1527,6 +1532,7 @@ static inline b32 poly_param_from_return(AstPolyParam *param) {
 
 struct AstPolySolution {
     PolySolutionKind kind;
+    b32 is_default;
     AstNode* poly_sym;
 
     union {
@@ -2847,6 +2853,8 @@ const char* node_get_type_name(Context *context, void* node);
 b32 static_if_resolution(Context *context, AstIf* static_if);
 
 void insert_poly_sln_into_scope(Context *context, Scope* scope, AstPolySolution *sln);
+char *build_poly_slns_unique_key(Context *context, bh_arr(AstPolySolution) slns);
+AstTyped *lookup_param_in_arguments(AstFunction *func, AstPolyParam *param, Arguments *args, OnyxError *err_msg);
 TypeMatch find_polymorphic_sln(Context *context, AstPolySolution *out, AstPolyParam *param, AstFunction *func, PolyProcLookupMethod pp_lookup, ptr actual, OnyxError* err_msg);
 AstFunction* polymorphic_proc_lookup(Context *context, AstFunction* pp, PolyProcLookupMethod pp_lookup, ptr actual, OnyxToken* tkn);
 AstFunction* polymorphic_proc_solidify(Context *context, AstFunction* pp, bh_arr(AstPolySolution) slns, OnyxToken* tkn);
@@ -3005,6 +3013,12 @@ static inline b32 node_is_type(AstNode* node) {
 
 static inline b32 node_is_auto_cast(AstNode* node) {
     return (node->kind == Ast_Kind_Unary_Op) && (((AstUnaryOp *) node)->operation == Unary_Op_Auto_Cast);
+}
+
+static inline AstPolyStructParam *poly_type_params(AstType *type) {
+    if (type->kind == Ast_Kind_Poly_Struct_Type) return ((AstPolyStructType *) type)->poly_params;
+    if (type->kind == Ast_Kind_Poly_Union_Type) return ((AstPolyUnionType *) type)->poly_params;
+    return NULL;
 }
 
 static inline b32 node_is_addressable_literal(AstNode* node) {

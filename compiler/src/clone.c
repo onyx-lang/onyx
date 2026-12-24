@@ -505,6 +505,7 @@ AstNode* ast_clone(Context *context, void* n) {
             AstPolyCallType* pcd = (AstPolyCallType *) nn;
             AstPolyCallType* pcs = (AstPolyCallType *) node;
 
+            pcd->solutions = NULL;
             pcd->callee = (AstType *) ast_clone(context, pcs->callee);
             pcd->params = NULL;
             bh_arr_new(context->gp_alloc, pcd->params, bh_arr_length(pcs->params));

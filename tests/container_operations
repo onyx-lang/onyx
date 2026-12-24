@@ -1,0 +1,6 @@
+Map(i64, i8)
+Set(i16)
+Map([] u8, i32, Insensitive)
+{ "ABC" => 456 }
+456
+foo

@@ -1,0 +1,10 @@
+Vec()
+Vec()
+Choice(i32)
+Choice(i32)
+Outcome(i64)
+Outcome(i64, [] u8)
+Vec(f32, 4)
+Tagged(i16)
+Tagged(i32, Choice(i64))
+Type parameter defaults passed

@@ -639,24 +639,47 @@ static Type* type_build_from_ast_inner(Context *context, AstType* type_node, b32
                 return NULL;
             }
 
-            bh_arr(AstPolySolution) slns = NULL;
-            bh_arr_new(context->gp_alloc, slns, bh_arr_length(pc_type->params));
-            bh_arr_each(AstNode *, given, pc_type->params) {
-                if (node_is_type(*given)) {
-                    Type* param_type = type_build_from_ast_inner(context, (AstType *) *given, 1);
-
-                    // LEAK LEAK LEAK
-                    if (param_type == NULL) return NULL;
-
-                    bh_arr_push(slns, ((AstPolySolution) {
-                        .kind     = PSK_Type,
-                        .type     = param_type,
-                    }));
-                } else {
-                    bh_arr_push(slns, ((AstPolySolution) {
-                        .kind  = PSK_Value,
-                        .value = (AstTyped *) *given,
-                    }));
+            AstPolyStructParam *params = poly_type_params(pc_type->callee);
+            // Normalize omitted arguments before looking up the specialization.
+            // Keep the source argument list intact for cloning and inference.
+            i32 supplied = bh_arr_length(pc_type->params);
+            i32 count = bh_arr_length(params);
+            if (supplied > count || (supplied < count && !params[supplied].default_value)) {
+                i32 required = count;
+                while (required && params[required - 1].default_value) required--;
+                char *name = pc_type->callee->kind == Ast_Kind_Poly_Struct_Type
+                    ? ((AstPolyStructType *) pc_type->callee)->name
+                    : ((AstPolyUnionType *) pc_type->callee)->name;
+                if (required == count)
+                    ONYX_ERROR(pc_type->token->pos, Error_Critical, "Wrong number of arguments for '%s'. Expected %d, got %d.", name, count, supplied);
+                else
+                    ONYX_ERROR(pc_type->token->pos, Error_Critical, "Wrong number of arguments for '%s'. Expected %d to %d, got %d.", name, required, count, supplied);
+                return NULL;
+            }
+            // Calls with defaults have already built their solutions in order
+            // so each later argument can refer to the preceding ones.
+            bh_arr(AstPolySolution) slns = pc_type->solutions;
+            if (count && params[count - 1].default_value) {
+                if (bh_arr_length(slns) != count) return NULL;
+                bh_arr_each(AstPolySolution, sln, slns) {
+                    if (sln->kind != PSK_Type || sln->type) continue;
+                    sln->type = type_build_from_ast_inner(context, sln->ast_type, 1);
+                    if (!sln->type) return NULL;
+                    sln->ast_type = NULL;
+                }
+            } else {
+                bh_arr_new(context->gp_alloc, slns, count);
+                bh_arr_each(AstNode *, arg, pc_type->params) {
+                    if (node_is_type(*arg)) {
+                        Type *t = type_build_from_ast_inner(context, (AstType *) *arg, 1);
+                        if (!t) {
+                            bh_arr_free(slns);
+                            return NULL;
+                        }
+                        bh_arr_push(slns, ((AstPolySolution) { .kind = PSK_Type, .type = t }));
+                    } else {
+                        bh_arr_push(slns, ((AstPolySolution) { .kind = PSK_Value, .value = (AstTyped *) *arg }));
+                    }
                 }
             }
 
@@ -686,7 +709,7 @@ static Type* type_build_from_ast_inner(Context *context, AstType* type_node, b32
 
             // This should be copied in the previous function.
             // CLEANUP: Maybe don't copy it and just use this one since it is allocated on the heap?
-            bh_arr_free(slns);
+            if (!pc_type->solutions) bh_arr_free(slns);
 
             if (!concrete) return NULL;
             if (concrete == (Type *) &context->node_that_signals_failure) return concrete;

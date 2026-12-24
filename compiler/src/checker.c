@@ -4622,15 +4622,6 @@ CHECK_FUNC(polyproc, AstFunction* pp) {
     pp->flags |= Ast_Flag_Comptime;
     pp->parent_scope_of_poly_proc = context->checker.current_scope;
 
-    bh_arr_each(AstPolyParam, p, pp->poly_params) {
-        if (p->kind != PPK_Baked_Value) continue;
-
-        AstParam *param = &pp->params[p->idx];
-        if (param->default_value != NULL) {
-            CHECK(expression, &param->default_value);
-        }
-    }
-
     compilation_log_ensure_poly_template_params(context, pp);
 
     if (pp->scope) scope_enter(context, pp->scope);
@@ -5714,6 +5705,154 @@ CHECK_FUNC(memres, AstMemRes* memres) {
     return Check_Complete;
 }
 
+// Non-numeric value arguments normally use AST identity in the specialization
+// cache. Intern matching literals so explicit and omitted arguments agree.
+static b32 same_poly_literal(AstTyped *a, AstTyped *b) {
+    if (a == b) return 1;
+    if (!a || !b || a->kind != b->kind || !a->type || a->type != b->type) return 0;
+
+    switch (a->kind) {
+        case Ast_Kind_Zero_Value: return 1;
+        case Ast_Kind_NumLit: return ((AstNumLit *) a)->value.l == ((AstNumLit *) b)->value.l;
+        case Ast_Kind_StrLit: return token_equals(a->token, b->token);
+        case Ast_Kind_Array_Literal: {
+            AstTyped **x = ((AstArrayLiteral *) a)->values;
+            AstTyped **y = ((AstArrayLiteral *) b)->values;
+            if (bh_arr_length(x) != bh_arr_length(y)) return 0;
+            fori (i, 0, bh_arr_length(x))
+                if (!same_poly_literal(x[i], y[i])) return 0;
+            return 1;
+        }
+        case Ast_Kind_Struct_Literal: {
+            ValueWithOffset *x = ((AstStructLiteral *) a)->values_to_initialize;
+            ValueWithOffset *y = ((AstStructLiteral *) b)->values_to_initialize;
+            if (!x || !y || bh_arr_length(x) != bh_arr_length(y)) return 0;
+            fori (i, 0, bh_arr_length(x))
+                if (x[i].offset != y[i].offset || !same_poly_literal(x[i].value, y[i].value)) return 0;
+            return 1;
+        }
+        default: return 0;
+    }
+}
+
+// One instance per prefix of concrete arguments. The declaration AST must
+// remain untouched when a different specialization or a checker retry uses it.
+typedef struct PolyDefault {
+    Scope *scope;
+    AstType *type_node;
+    Type *type;
+    AstTyped *value;
+    bh_arr(AstTyped *) literals;
+    b32 checked;
+} PolyDefault;
+
+static CheckStatus check_poly_default(Context *context, PolyDefault *inst, AstPolyStructParam *param, b32 omitted) {
+    if (!inst->type) {
+        CHECK(type, &inst->type_node);
+        inst->type = type_build_from_ast(context, inst->type_node);
+        if (!inst->type) YIELD(param->token->pos, "Waiting for type of default parameter.");
+    }
+    if (!omitted || inst->checked) return Check_Success;
+    if (!inst->value) inst->value = (AstTyped *) ast_clone(context, param->default_value);
+    // A type argument can be checked before its layout is available, as
+    // when a recursive field defaults to a pointer to its enclosing type.
+    if (inst->value->kind == Ast_Kind_Symbol) CHECK(symbol, (AstNode **) &inst->value);
+    if (inst->type == context->types.basic[Basic_Kind_Type_Index] && node_is_type((AstNode *) inst->value)) {
+        CHECK(type, (AstType **) &inst->value);
+        inst->checked = 1;
+        return Check_Success;
+    }
+    CHECK(expression, &inst->value);
+    TYPE_CHECK(&inst->value, inst->type) {
+        ERROR_(inst->value->token->pos, "Expected a default of type '%s', got '%s'.",
+            type_get_name(context, inst->type), node_get_type_name(context, inst->value));
+    }
+    if (!(inst->value->flags & Ast_Flag_Comptime))
+        ERROR(inst->value->token->pos, "A type parameter default must be known at compile time.");
+    inst->checked = 1;
+    return Check_Success;
+}
+
+static AstTyped *intern_poly_literal(Context *context, PolyDefault *inst, AstTyped *value) {
+    if (value->kind == Ast_Kind_Size_Of || value->kind == Ast_Kind_Align_Of) {
+        AstNumLit *num = make_int_literal(context, get_expression_integer_value(context, value, NULL));
+        num->token = value->token;
+        num->type = value->type;
+        return (AstTyped *) num;
+    }
+    if (value->kind != Ast_Kind_StrLit && value->kind != Ast_Kind_Struct_Literal &&
+        value->kind != Ast_Kind_Array_Literal) return value;
+    bh_arr_each(AstTyped *, old, inst->literals)
+        if (same_poly_literal(*old, value)) return *old;
+    if (!inst->literals) bh_arr_new(context->gp_alloc, inst->literals, 1);
+    bh_arr_push(inst->literals, value);
+    return value;
+}
+
+static CheckStatus check_poly_defaults(Context *context, AstPolyCallType *call, AstType *callee, AstPolyStructParam *params) {
+    i32 count = bh_arr_length(params);
+    i32 supplied = bh_arr_length(call->params);
+    if (!count || !params[count - 1].default_value || supplied > count ||
+        (supplied < count && !params[supplied].default_value)) return Check_Success;
+
+    Scope *scope = callee->kind == Ast_Kind_Poly_Struct_Type
+        ? ((AstPolyStructType *) callee)->scope : ((AstPolyUnionType *) callee)->scope;
+    if (!call->solutions) bh_arr_new(context->ast_alloc, call->solutions, count);
+    fori (i, bh_arr_length(call->solutions), count) {
+        AstPolyStructParam *param = &params[i];
+        AstNode *arg = i < supplied ? call->params[i] : NULL;
+        PolyDefault *inst = NULL;
+        if (param->default_value) {
+            if (!param->specializations) sh_new_arena(param->specializations);
+            char *key = build_poly_slns_unique_key(context, call->solutions);
+            inst = shget(param->specializations, key);
+            if (!inst) {
+                inst = bh_alloc_item(context->ast_alloc, PolyDefault);
+                *inst = (PolyDefault) {
+                    .type_node = (AstType *) ast_clone(context, param->type_node),
+                    .scope = scope_create(context, scope, param->token->pos),
+                };
+                bh_arr_each(AstPolySolution, prev, call->solutions)
+                    insert_poly_sln_into_scope(context, inst->scope, prev);
+                shput(param->specializations, key, inst);
+            }
+            bh_free(context->gp_alloc, key);
+            if (!inst->type || (!arg && !inst->checked)) {
+                if (param->checking_default && !arg) ERROR(param->token->pos, "Recursive type parameter default.");
+                if (!arg) param->checking_default = 1;
+                scope_enter(context, inst->scope);
+                CheckStatus cs = check_poly_default(context, inst, param, !arg);
+                scope_leave(context);
+                if (!arg) param->checking_default = 0;
+                if (cs != Check_Success) return cs;
+            }
+            if (!arg) arg = (AstNode *) inst->value;
+            else if (!node_is_type(arg)) {
+                TYPE_CHECK((AstTyped **) &call->params[i], inst->type) {
+                    ERROR_(arg->token->pos, "Expected type parameter of type '%s', got '%s'.",
+                        type_get_name(context, inst->type), node_get_type_name(context, (AstTyped *) arg));
+                }
+                arg = call->params[i];
+            }
+        }
+
+        AstPolySolution sln = { .poly_sym = (AstNode *) param, .is_default = i >= supplied };
+        if (node_is_type(arg)) {
+            sln.kind = PSK_Type;
+            sln.type = type_build_from_ast(context, (AstType *) arg);
+            // A recursive member may refer to its enclosing type before that
+            // type is ready. Preserve the checked expression until layout.
+            if (!sln.type) sln.ast_type = (AstType *) arg;
+        } else {
+            sln.kind = PSK_Value;
+            sln.value = (AstTyped *) arg;
+            if (inst) sln.value = intern_poly_literal(context, inst, sln.value);
+        }
+        bh_arr_push(call->solutions, sln);
+    }
+    return Check_Success;
+}
+
 CHECK_FUNC(type, AstType** ptype) {
     if (ptype == NULL || *ptype == NULL) return Check_Success;
 
@@ -5861,17 +6000,22 @@ CHECK_FUNC(type, AstType** ptype) {
             AstPolyCallType* pc_node = (AstPolyCallType *) type;
 
             CHECK(type, &pc_node->callee);
+            AstType *callee = (AstType *) strip_aliases((AstNode *) pc_node->callee);
+            AstPolyStructParam *params = poly_type_params(callee);
 
             bh_arr_each(AstNode *, param, pc_node->params) {
                 if (node_is_type(*param)) {
                     CHECK(type, (AstType **) param);
                 } else {
                     CHECK(expression, (AstTyped **) param);
+                    i32 i = param - pc_node->params;
+                    if (i < bh_arr_length(params) && params[i].default_value) continue;
                     resolve_expression_type(context, (AstTyped *) *param);
                     fill_in_type(context, (AstTyped *) *param);
                 }
             }
 
+            CHECK(poly_defaults, pc_node, callee, params);
             break;
         }
 
@@ -6706,6 +6850,15 @@ CHECK_FUNC(polyquery, AstPolyQuery *query) {
         // Return-only variables are solved later, from that expected type.
         if (query->pp_lookup == PPLM_By_Arguments_Partial && poly_param_from_return(param)) {
             goto poly_query_done;
+        }
+
+        // Resolve omitted baked defaults on the query's cloned header, where
+        // the preceding type and value solutions have already been introduced.
+        if (param->kind == PPK_Baked_Value && query->pp_lookup == PPLM_By_Arguments) {
+            AstTyped **def = &query->function_header->params[param->idx].default_value;
+            if (*def && lookup_param_in_arguments(query->function_header, param, query->given, NULL) == *def) {
+                CHECK(expression, def);
+            }
         }
 
         i32 poly_error_mark = bh_arr_length(context->errors.errors);

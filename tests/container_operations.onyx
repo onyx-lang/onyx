@@ -1,0 +1,67 @@
+use core {*}
+
+// Force collisions to exercise both hashing and equality.
+Insensitive :: struct {
+    hash :: (s: str) -> u32 { return 0; }
+    eq :: (a, b: str) => str.equal_insensitive(a, b)
+}
+
+// This key cannot satisfy the default operations. Explicit operations
+// must bypass the default on both the constructor and the container.
+Key :: struct { id: i32; }
+KeyOps :: struct {
+    hash :: (k: Key) -> u32 { return 0; }
+    eq :: (a, b: Key) => a.id == b.id
+}
+
+default_map :: (m: &Map($K, $V)) => m->has("abc")
+operations :: (m: Map) => m.Ops
+
+main :: () {
+    // No omitted argument elsewhere should be needed to shorten these.
+    println(Map(i64, i8, Map.Key_Operations(i64)));
+    println(Set(i16, Set.Set_Operations(i16)));
+    println(Map(str, i32, Insensitive));
+    assert(Map(str, i32) == Map(str, i32, Map.Key_Operations(str)), "default map ops");
+    assert(Set(str) == Set(str, Set.Set_Operations(str)), "default set ops");
+    keys := Map.make(Key, i32, Ops=KeyOps);
+    defer delete(&keys);
+    keys[Key.{1}] = 42;
+    assert(keys[Key.{1}]->unwrap() == 42, "explicit key operations");
+    unique := Set.from(Key.[.{1}, .{1}], Ops=KeyOps);
+    defer delete(&unique);
+    assert(unique.entries.count == 1, "explicit set operations");
+
+    normal := Map.make(str, i32);
+    defer delete(&normal);
+    normal["ABC"] = 123;
+    assert(!default_map(&normal), "ordinary key comparison");
+
+    m := make(Map(str, i32, Insensitive));
+    defer delete(&m);
+    m["ABC"] = 123;
+    m["other"] = 42;
+    m["abc"] = 456;
+    assert(m.entries.count == 2 && m["ABC"]->unwrap() == 456, "replace equivalent key");
+    m->remove("OTHER");
+    n := m->copy();
+    defer delete(&n);
+    assert(operations(n) == Insensitive && n["abc"]->unwrap() == 456, "map copy");
+    println(n);
+    for k, v in n do println(v);
+
+    literal := Map.literal(str, i32, .[ .{ "a", 2 } ], Ops=Insensitive);
+    defer delete(&literal);
+    assert(literal["A"]->unwrap() == 2, "literal");
+
+    s := make(Set(str, Insensitive));
+    defer delete(&s);
+    s << "foo";
+    t := s->copy();
+    defer delete(&t);
+    assert(t->has("FOO"), "set copy");
+    for item in t do println(item);
+    items := Set.from(str.["a", "A"], Ops=Insensitive);
+    defer delete(&items);
+    assert(items.entries.count == 1, "deduplicate");
+}

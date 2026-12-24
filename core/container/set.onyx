@@ -1,6 +1,8 @@
 /// Track membership without duplicate values. Elements need both a hash operation and
 /// equality. Keep the fields that determine either operation stable while an element
-/// belongs to the set.
+/// belongs to the set. Use `Set(T, Ops)` or `Set.make(T, Ops=Ops)` to supply
+/// `Ops.hash(T) -> u32` and `Ops.eq(T, T) -> bool` for one set type.
+/// By default, sets use `Set.Set_Operations(T)`.
 ///
 /// Insert the same element twice, then remove it once.
 ///
@@ -25,7 +27,7 @@ use core.math
 use core {Optional}
 
 /// Hash table storing one representative per distinct value. Equal values must hash identically.
-Set :: struct (Elem_Type: type_expr) where SetValue(Elem_Type) {
+Set :: struct (Elem_Type: type_expr, Ops: type_expr = Set.Set_Operations(Elem_Type)) where SetValue(Elem_Type, Ops) {
     /// Owns buckets and entries.
     allocator : Allocator;
 
@@ -51,11 +53,11 @@ Set.Set_Operations :: struct (T: type_expr) {}
 Set.Set_Operations.hash :: macro t => core.hash.hash(t)
 Set.Set_Operations.eq   :: macro (x, y) => x == y
 
-#local SetValue :: interface (T: type_expr) {
+#local SetValue :: interface (T: type_expr, Ops: type_expr) {
     t as T;
 
-    { Set.Set_Operations(T).hash(t) } -> u32;
-    { Set.Set_Operations(T).eq(t, t) } -> bool;
+    { Ops.hash(t) } -> u32;
+    { Ops.eq(t, t) } -> bool;
 }
 
 /// Convenient name for [[core.set.Set]].
@@ -63,15 +65,15 @@ builtin.Set :: Set
 
 
 /// Allocates an empty set for T.
-Set.make :: ($T: type_expr, allocator := context.allocator) -> Set(T) {
-    set : Set(T);
+Set.make :: ($T: type_expr, allocator := context.allocator, $Ops: type_expr = Set(T).Ops) -> Set(T, Ops) {
+    set : Set(T, Ops);
     Set.init(&set, allocator=allocator);
     return set;
 }
 
 /// Collects the distinct values of the slice into a new set.
-Set.from :: (arr: [] $T, allocator := context.allocator) -> Set(T) {
-    set : Set(T)
+Set.from :: (arr: [] $T, allocator := context.allocator, $Ops: type_expr = Set(T).Ops) -> Set(T, Ops) {
+    set : Set(T, Ops)
     Set.init(&set, allocator=allocator)
 
     for a in arr {
@@ -83,10 +85,10 @@ Set.from :: (arr: [] $T, allocator := context.allocator) -> Set(T) {
 
 #overload
 builtin.__make_overload :: macro (x: &Set, allocator := context.allocator) =>
-    #this_package.Set.make(x.Elem_Type, allocator = allocator);
+    #this_package.Set.make(x.Elem_Type, allocator = allocator, Ops=x.Ops);
 
 /// Initializes buckets and entries with the supplied allocator.
-Set.init :: (set: &Set($T), allocator := context.allocator) {
+Set.init :: (set: &Set($T, $O), allocator := context.allocator) {
     set.allocator = allocator;
 
     memory.alloc_slice(&set.hashes, 8, allocator=allocator);
@@ -105,8 +107,8 @@ Set.delete :: (use set: &Set) {
 builtin.delete :: Set.delete
 
 /// Allocates a new set with the same elements.
-Set.copy :: (old: &Set, allocator := context.allocator) -> Set(old.Elem_Type) {
-    out: Set(old.Elem_Type);
+Set.copy :: (old: &Set, allocator := context.allocator) -> Set(old.Elem_Type, old.Ops) {
+    out: Set(old.Elem_Type, old.Ops);
     out.allocator = allocator;
     out.hashes = Array.copy(old.hashes, allocator);
     out.entries = Array.copy(&old.entries, allocator);
@@ -126,7 +128,7 @@ Set.insert :: (use set: &Set, value: set.Elem_Type) {
 }
 
 /// Adds the value if an equal element is absent.
-#operator << macro (set: Set($T), value: T) {
+#operator << macro (set: Set($T, $O), value: T) {
     #this_package.Set.insert(&set, value);
 }
 
@@ -204,7 +206,7 @@ core.iter.as_iter :: Set.as_iter
 
 /// Allows for looping over a Set with a for-loop
 #overload
-__for_expansion :: macro (set: Set($T), $flags: __For_Expansion_Flags, $body: Code) where (body.capture_count == 1) {
+__for_expansion :: macro (set: Set($T, $O), $flags: __For_Expansion_Flags, $body: Code) where (body.capture_count == 1) {
     s      := set
     s_data := s.entries.data
     s_len  := s.entries.length
@@ -221,7 +223,7 @@ __for_expansion :: macro (set: Set($T), $flags: __For_Expansion_Flags, $body: Co
 }
 
 #overload
-__for_expansion :: macro (set: &Set($T), $flags: __For_Expansion_Flags, $body: Code) where (body.capture_count == 1) {
+__for_expansion :: macro (set: &Set($T, $O), $flags: __For_Expansion_Flags, $body: Code) where (body.capture_count == 1) {
     s := set
     i := 0
     while i < s.entries.length {
@@ -247,13 +249,12 @@ __for_expansion :: macro (set: &Set($T), $flags: __For_Expansion_Flags, $body: C
         hash        : u32 = 0;
     }
 
-    lookup :: (use set: &Set($T), value: T) -> SetLookupResult {
+    lookup :: (use set: &Set($T, $O), value: T) -> SetLookupResult {
         // A zeroed set is empty. The first lookup builds the tables, the same way Map does.
         if hashes.data == null do Set.init(set);
         lr := SetLookupResult.{};
 
-        Ops :: Set.Set_Operations(T)
-        hash_value: u32 = Ops.hash(value); // You cannot have a set of this type without defining a hash function.
+        hash_value: u32 = O.hash(value); // You cannot have a set of this type without defining a hash function.
         lr.hash = hash_value;
 
         lr.hash_index = hash_value % hashes.count;
@@ -261,7 +262,7 @@ __for_expansion :: macro (set: &Set($T), $flags: __For_Expansion_Flags, $body: C
 
         while lr.entry_index >= 0 {
             if entries[lr.entry_index].hash == hash_value {
-                if Ops.eq(entries[lr.entry_index].value, value) do return lr;
+                if O.eq(entries[lr.entry_index].value, value) do return lr;
             }
 
             lr.entry_prev = lr.entry_index;

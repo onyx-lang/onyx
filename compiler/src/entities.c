@@ -329,10 +329,15 @@ static Entity* retry_pop(EntityHeap* entities) {
 static inline u64 entity_sort_key(Entity* e) {
     u64 phase = (e->state <= Entity_State_Parse && e->macro_attempts == 0) ? 1
               : (e->state <  Entity_State_Code_Gen) ? 2 : 3;
+    // When both retry in the same wave, bind specialization members before
+    // an interface check can select a fallback from the generic type.
+    u32 priority = e->type;
+    if (e->macro_attempts && e->type == Entity_Type_Process_Directive && e->expr->kind == Ast_Kind_Injection)
+        priority = Entity_Type_Interface;
     return (phase << 56)
          | ((u64) e->macro_attempts << 32)
          | ((u64) e->state << 24)
-         | ((u64) e->type << 16)
+         | ((u64) priority << 16)
          | (u64) (e->micro_attempts & 0xffff);
 }
 

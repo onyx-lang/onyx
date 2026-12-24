@@ -1,0 +1,36 @@
+#load "core:onyx/toolchain/module"
+
+use core {*}
+use onyx.toolchain { Builder }
+
+expect_error :: (source, expected: str) {
+    b := Builder.make();
+    defer b->destroy();
+    root := os.env("ONYX_PATH")->unwrap();
+    defer str.free(root);
+    b->map_dir("core", tprintf("{}/core", root));
+    b->set_platform(.ONYX);
+    b->inject_source(source);
+    b->compile();
+    for err in b->get_errors() {
+        if str.contains(err.message, expected) do return;
+    }
+    assert(false, tprintf("Expected diagnostic '{}' for {}", expected, source));
+}
+
+main :: () {
+    expect_error("X :: struct(A: i32 = 0, B: i32) {} main :: () {}", "cannot follow a defaulted parameter");
+    expect_error("X :: struct(T: type_expr = 3) {} main :: () { x: X(); }", "Expected a default of type");
+    expect_error("x: i32; X :: struct(N: i32 = x) {} main :: () { a: X(); }", "known at compile time");
+    expect_error("X :: struct(T: type_expr = U, U: type_expr = i32) {} main :: () { a: X(); }", "Unable to resolve symbol");
+    expect_error("X :: struct(T: type_expr = X()) {} main :: () { a: X(); }", "Recursive type parameter default");
+    expect_error("X :: struct(N: i32, T: type_expr = X(N + 1)) {} main :: () { a: X(0); }", "Recursive type parameter default");
+    expect_error("X :: union(T: type_expr, E: type_expr = str) { A: T; } main :: () { a: X(); }", "Expected 1 to 2, got 0");
+    expect_error("X :: struct(N: i32 = 1) {} main :: () { a: X(1, 2); }", "Expected 0 to 1, got 2");
+    expect_error("""
+X :: struct(T: type_expr, N: i32 = 1) { value: T; }
+f :: (x: X($T)) {}
+main :: () { a: X(i32, 2); f(a); }
+""", "expects a value of type");
+    println("Type parameter diagnostics passed");
+}
