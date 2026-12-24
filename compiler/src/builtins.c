@@ -537,16 +537,6 @@ void initialize_builtins(Context *context) {
 
     context->builtins.init_procedures = NULL;
     bh_arr_new(context->gp_alloc, context->builtins.init_procedures, 4);
-
-    fori (i, 0, Binary_Op_Count) {
-        context->operator_overloads[i] = NULL;
-        bh_arr_new(context->gp_alloc, context->operator_overloads[i], 4);
-    }
-
-    fori (i, 0, Unary_Op_Count) {
-        context->unary_operator_overloads[i] = NULL;
-        bh_arr_new(context->gp_alloc, context->unary_operator_overloads[i], 4);
-    }
 }
 
 void initalize_special_globals(Context *context) {

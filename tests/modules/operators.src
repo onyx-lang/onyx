@@ -1,0 +1,20 @@
+#package_parameters(Offset: i32 = 0)
+
+Unit :: #distinct i32
+Mode :: enum { Fast; Slow; }
+Choice :: union (T: type_expr) { Value: T; }
+
+Vec :: struct (T: type_expr) { x: T }
+
+#operator + (a, b: Vec($T)) -> Vec(T) {
+    return .{a.x + b.x + cast(T) Offset};
+}
+#operator * (a: $T, b: Vec(T)) => a * b.x
+#operator [] macro (v: Vec($T), i: i32) => v.x + i
+#operator []= macro (v: Vec($T), i: i32, x: T) { v.x = x + i; }
+#operator []= macro (dst: [] i32, i: i32, v: Vec(i32)) { dst[i] = v.x; }
+#operator &[] macro (v: Vec($T), i: i32) => &v.x
+#operator ! (v: Vec($T)) => v.x
+
+// A broad overload must only participate for this instance's operands.
+#operator - #order 50 (a: $T, b: $U) => Offset

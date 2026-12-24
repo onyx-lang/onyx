@@ -41,7 +41,24 @@ f :: () { x: a.Cell; y: b.Cell = x; }
 #package_parameters counter(T=i64)
 """, "already specified");
     import_site :: "a :: #import \"fixtures:counter.src\" ()"
-    reject(import_site, "#operator", "package example\n#operator + (x, y: i32) -> i32 { return x; }");
+    reject("""
+a :: #import "fixtures:operators.src" ()
+b :: #import "fixtures:operators.src" ()
+f :: () { x: a.Vec(i32); y: b.Vec(i32); z := x + y; }
+""", "not understood")
+    reject("""
+a :: #import "fixtures:counter.src" ()
+b :: #import "fixtures:counter.src" ()
+f :: () { x: a.Key; y: b.Key; z := x + y; }
+""", "Ambiguous operator", """
+Key :: struct { v: i32 }
+#operator + (a: $T, b: $U) => 1
+""")
+    reject("""
+lib :: #import "fixtures:operators.src" ()
+Other :: struct { x: i32 }
+f :: () { x: Other; y := x - x; }
+""", "not understood")
     reject(import_site, "#shared_for_dylib", "package example\n#shared_for_dylib");
     reject(import_site, "#shared", "package example\n#shared state: i32");
     reject(import_site, "#export", "package example\n#export \"x\" () {}");

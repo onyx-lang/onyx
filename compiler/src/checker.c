@@ -1563,8 +1563,87 @@ static void report_bad_binaryop(Context *context, AstBinaryOp* binop) {
             node_get_type_name(context, binop->right));
 }
 
+// Only nominal declarations have a defining module. A specialization belongs
+// to the generic declaration, regardless of where it was instantiated.
+static Module *nominal_module(Type *type) {
+    if (!type) return NULL;
+    AstType *decl = type->ast_type;
+    switch (type->kind) {
+        case Type_Kind_Struct:
+            if (type->Struct.constructed_from) decl = type->Struct.constructed_from;
+            break;
+        case Type_Kind_Union:
+            if (type->Union.constructed_from) decl = type->Union.constructed_from;
+            break;
+        case Type_Kind_Enum:
+        case Type_Kind_Distinct: break;
+        default: return NULL;
+    }
+    return decl && decl->entity && decl->entity->package ? decl->entity->package->module : NULL;
+}
+
+// At most the global set and three operand modules (for []=).
+typedef struct OperatorCandidates {
+    OverloadOption *lists[4];
+    i32 count;
+} OperatorCandidates;
+
+static void add_operator_candidates(OperatorCandidates *c, Module *module, i32 op) {
+    if (!module || !module->operators) return;
+    OverloadOption *list = module->operators->options[op];
+    if (!list) return;
+    fori (i, 0, c->count) if (c->lists[i] == list) return;
+    c->lists[c->count++] = list;
+}
+
+// Operator declarations are single procedures or macros, so unlike #match
+// their sorted lists can be searched directly without flattening a graph.
+static AstTyped *match_operator(Context *context, OperatorCandidates *c, Arguments *args, OnyxToken *token) {
+    Arguments scratch;
+    arguments_clone(context, &scratch, args);
+    i32 next[4] = {0};
+    AstTyped *match = NULL;
+    u64 order = 0;
+    for (;;) {
+        i32 best = -1;
+        fori (i, 0, c->count) {
+            if (next[i] >= bh_arr_length(c->lists[i])) continue;
+            if (best < 0 || c->lists[i][next[i]].order < c->lists[best][next[best]].order) best = i;
+        }
+        if (best < 0) break;
+        OverloadOption option = c->lists[best][next[best]++];
+        if (match && option.order != order) break;
+        AstTyped *candidate = probe_overload_arguments(context, option.option, args, &scratch);
+        if (!candidate) continue;
+        if (candidate == (AstTyped *) &context->node_that_signals_a_yield) {
+            match = candidate;
+            break;
+        }
+        if (match && match != candidate) {
+            ONYX_ERROR(token->pos, Error_Critical, "Ambiguous operator overload. Use #order to give one declaration priority.");
+            ONYX_ERROR(match->token->pos, Error_Critical, "One matching operator is here.");
+            ONYX_ERROR(candidate->token->pos, Error_Critical, "Another matching operator is here.");
+            match = (AstTyped *) &context->node_that_signals_failure;
+            break;
+        }
+        match = candidate;
+        order = option.order;
+        // Keep the first match within each module.
+        next[best] = bh_arr_length(c->lists[best]);
+    }
+    bh_arr_free(scratch.values);
+    return match;
+}
+
 static AstCall* binaryop_try_operator_overload(Context *context, AstBinaryOp* binop, AstTyped* third_argument) {
-    if (bh_arr_length(context->operator_overloads[binop->operation]) == 0) return &context->checker.__op_maybe_overloaded;
+    i32 op = binop->operation;
+    if (!context->has_operator[op]) return &context->checker.__op_maybe_overloaded;
+    OperatorCandidates candidates = {0};
+    add_operator_candidates(&candidates, &context->global_module, op);
+    add_operator_candidates(&candidates, nominal_module(binop->left->type), op);
+    add_operator_candidates(&candidates, nominal_module(binop->right->type), op);
+    if (third_argument) add_operator_candidates(&candidates, nominal_module(third_argument->type), op);
+    if (!candidates.count) return NULL;
 
     if (binop->overload_args == NULL || binop->overload_args->values[1] == NULL) {
         if (binop->overload_args == NULL) {
@@ -1596,7 +1675,8 @@ static AstCall* binaryop_try_operator_overload(Context *context, AstBinaryOp* bi
         if (third_argument != NULL) binop->overload_args->values[2] = (AstTyped *) make_argument(context, third_argument);
     }
 
-    AstTyped* overload = find_matching_overload_by_arguments(context, context->operator_overloads[binop->operation], binop->overload_args, &context->operator_overload_cache[binop->operation]);
+    AstTyped* overload = match_operator(context, &candidates, binop->overload_args, binop->token);
+    if (overload == (AstTyped *) &context->node_that_signals_failure) return (AstCall *) overload;
     if (overload == NULL || overload == (AstTyped *) &context->node_that_signals_a_yield) return (AstCall *) overload;
 
     AstCall* implicit_call = onyx_ast_node_new(context->ast_alloc, sizeof(AstCall), Ast_Kind_Call);
@@ -1610,7 +1690,11 @@ static AstCall* binaryop_try_operator_overload(Context *context, AstBinaryOp* bi
 }
 
 static AstCall* unaryop_try_operator_overload(Context *context, AstUnaryOp* unop) {
-    if (bh_arr_length(context->unary_operator_overloads[unop->operation]) == 0) return &context->checker.__op_maybe_overloaded;
+    i32 op = Binary_Op_Count + unop->operation;
+    OperatorCandidates candidates = {0};
+    add_operator_candidates(&candidates, &context->global_module, op);
+    add_operator_candidates(&candidates, nominal_module(unop->expr->type), op);
+    if (!candidates.count) return NULL;
 
     if (unop->overload_args == NULL || unop->overload_args->values[0] == NULL) {
         if (unop->overload_args == NULL) {
@@ -1622,7 +1706,8 @@ static AstCall* unaryop_try_operator_overload(Context *context, AstUnaryOp* unop
         unop->overload_args->values[0] = (AstTyped *) make_argument(context, unop->expr);
     }
 
-    AstTyped* overload = find_matching_overload_by_arguments(context, context->unary_operator_overloads[unop->operation], unop->overload_args, &context->unary_operator_overload_cache[unop->operation]);
+    AstTyped* overload = match_operator(context, &candidates, unop->overload_args, unop->token);
+    if (overload == (AstTyped *) &context->node_that_signals_failure) return (AstCall *) overload;
     if (overload == NULL || overload == (AstTyped *) &context->node_that_signals_a_yield) return (AstCall *) overload;
 
     AstCall* implicit_call = onyx_ast_node_new(context->ast_alloc, sizeof(AstCall), Ast_Kind_Call);
@@ -2045,7 +2130,7 @@ CHECK_FUNC(binaryop, AstBinaryOp** pbinop) {
 
     if (binop->flags & Ast_Flag_Has_Been_Checked) return Check_Success;
 
-    if (binop->operation == Binary_Op_Assign && binop->left->kind == Ast_Kind_Subscript && bh_arr_length(context->operator_overloads[Binary_Op_Subscript_Equals]) > 0) {
+    if (binop->operation == Binary_Op_Assign && binop->left->kind == Ast_Kind_Subscript && context->has_operator[Binary_Op_Subscript_Equals]) {
         AstSubscript* sub = (AstSubscript *) binop->left;
 
         if (binop->potential_substitute == NULL) {
@@ -2065,6 +2150,7 @@ CHECK_FUNC(binaryop, AstBinaryOp** pbinop) {
         }
 
         AstCall* call = binaryop_try_operator_overload(context, binop->potential_substitute, binop->right);
+        if (call == (AstCall *) &context->node_that_signals_failure) return Check_Error;
         if (call == (AstCall *) &context->node_that_signals_a_yield) YIELD(binop->token->pos, "Waiting on potential operator overload.");
         if (call != NULL) {
             call->next = binop->next;
@@ -2128,6 +2214,7 @@ CHECK_FUNC(binaryop, AstBinaryOp** pbinop) {
         }
 
         AstCall *implicit_call = binaryop_try_operator_overload(context, binop, NULL);
+        if (implicit_call == (AstCall *) &context->node_that_signals_failure) return Check_Error;
 
         if (implicit_call == (AstCall *) &context->node_that_signals_a_yield)
             YIELD(binop->token->pos, "Trying to resolve operator overload.");
@@ -2297,6 +2384,7 @@ CHECK_FUNC(unaryop, AstUnaryOp** punop) {
 
     if (unaryop->operation == Unary_Op_Try || unaryop->operation == Unary_Op_Unwrap) {
         AstCall* call = unaryop_try_operator_overload(context, unaryop);
+        if (call == (AstCall *) &context->node_that_signals_failure) return Check_Error;
         if (call == (AstCall *) &context->node_that_signals_a_yield) YIELD(unaryop->token->pos, "Waiting on potential operator overload.");
         if (call != NULL && call != &context->checker.__op_maybe_overloaded) {
             call->next = unaryop->next;
@@ -2932,7 +3020,7 @@ CHECK_FUNC(address_of, AstAddressOf** paof) {
     AstAddressOf* aof = *paof;
 
     AstTyped* expr = (AstTyped *) strip_aliases((AstNode *) aof->expr);
-    if (expr->kind == Ast_Kind_Subscript && bh_arr_length(context->operator_overloads[Binary_Op_Ptr_Subscript]) > 0) {
+    if (expr->kind == Ast_Kind_Subscript && context->has_operator[Binary_Op_Ptr_Subscript]) {
         if (aof->potential_substitute == NULL) {
             CHECK(expression, &((AstSubscript *) expr)->addr);
             CHECK(expression, &((AstSubscript *) expr)->expr);
@@ -2947,6 +3035,7 @@ CHECK_FUNC(address_of, AstAddressOf** paof) {
         }
 
         AstCall* call = binaryop_try_operator_overload(context, aof->potential_substitute, NULL);
+        if (call == (AstCall *) &context->node_that_signals_failure) return Check_Error;
         if (call == (AstCall *) &context->node_that_signals_a_yield) YIELD(aof->token->pos, "Waiting for operator overload to possibly resolve.");
         if (call != NULL) {
             call->next = aof->next;
@@ -3040,6 +3129,7 @@ CHECK_FUNC(subscript, AstSubscript** psub) {
         // AstSubscript is the same as AstBinaryOp for the first sizeof(AstBinaryOp) bytes
         AstBinaryOp* binop = (AstBinaryOp *) sub;
         AstCall *implicit_call = binaryop_try_operator_overload(context, binop, NULL);
+        if (implicit_call == (AstCall *) &context->node_that_signals_failure) return Check_Error;
 
         if (implicit_call == (AstCall *) &context->node_that_signals_a_yield)
             YIELD(sub->token->pos, "Trying to resolve operator overload.");
@@ -5888,14 +5978,7 @@ static b32 module_owns_specialization(Module *module, Type *type) {
     if (type->kind != Type_Kind_Struct) return 0;
     bh_arr_each(AstPolySolution, sln, type->Struct.poly_sln) {
         if (sln->kind != PSK_Type || !sln->type) continue;
-        // Structural types (e.g. [] u8) can share a cached type across modules.
-        Type *key = sln->type;
-        if (key->kind != Type_Kind_Distinct && key->kind != Type_Kind_Struct &&
-            key->kind != Type_Kind_Enum && key->kind != Type_Kind_Union) continue;
-        AstType *decl = key->ast_type;
-        if (key->kind == Type_Kind_Struct && key->Struct.constructed_from) decl = key->Struct.constructed_from;
-        if (key->kind == Type_Kind_Union && key->Union.constructed_from) decl = key->Union.constructed_from;
-        if (decl && decl->entity && decl->entity->package && decl->entity->package->module == module)
+        if (nominal_module(sln->type) == module)
             return 1;
     }
     return 0;
@@ -5953,7 +6036,6 @@ CHECK_FUNC(process_directive, AstNode* directive) {
     }
 
     if (directive->kind == Ast_Kind_Directive_Operator) {
-        if (in_module) ERROR(directive->token->pos, "#operator registers a global overload and is unavailable inside #import.");
         AstDirectiveOperator *operator = (AstDirectiveOperator *) directive;
         CHECK(expression, &operator->overload);
         if (!operator->overload) {
@@ -5969,6 +6051,7 @@ CHECK_FUNC(process_directive, AstNode* directive) {
 
         if (context->doc_info) bh_arr_push(context->doc_info->operators, operator);
 
+        i32 op = operator->operator;
         // First try unary operator overloading
         // CLEANUP This is not written well at all...
         if (operator->operator == Binary_Op_Count) {
@@ -5989,15 +6072,19 @@ CHECK_FUNC(process_directive, AstNode* directive) {
                 ERROR(operator->token->pos, "Unknown operator.");
             }
 
-            add_overload_option(context, &context->unary_operator_overloads[unop], operator->order, operator->overload);
-            return Check_Success;
-        }
-
-        if (operator->operator != Binary_Op_Subscript_Equals && bh_arr_length(overload->params) != 2) {
+            op = Binary_Op_Count + unop;
+        } else if (operator->operator != Binary_Op_Subscript_Equals && bh_arr_length(overload->params) != 2) {
             ERROR(operator->token->pos, "Expected exactly 2 arguments for binary operator overload.");
         }
 
-        add_overload_option(context, &context->operator_overloads[operator->operator], operator->order, operator->overload);
+        if (!module) module = &context->global_module;
+        if (!module->operators) module->operators = bh_alloc_item(context->ast_alloc, OperatorSet);
+        OverloadOption **options = &module->operators->options[op];
+        if (!*options) bh_arr_new(context->gp_alloc, *options, 4);
+        add_overload_option(context, options, operator->order, operator->overload);
+        context->has_operator[op] = 1;
+        if (op < Binary_Op_Count && context->checker.__binop_impossible_cache[op].hashes)
+            bh_imap_clear(&context->checker.__binop_impossible_cache[op]);
         return Check_Success;
     }
 

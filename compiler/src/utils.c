@@ -746,6 +746,42 @@ bh_imap *overload_cache_get(Context *context, bh_arr(OverloadOption) overloads, 
     return NULL;
 }
 
+// Probe one procedure or macro, reusing argument storage across candidates.
+AstTyped *probe_overload_arguments(Context *context, AstTyped *node, Arguments *param_args, Arguments *args) {
+    arguments_copy(context, args, param_args);
+
+    AstFunction* overload = NULL;
+    switch (node->kind) {
+        case Ast_Kind_Macro:            overload = macro_resolve_header(context, (AstMacro *) node, param_args, NULL, 0, NULL); break;
+        case Ast_Kind_Polymorphic_Proc:
+            if (poly_proc_needs_expected_return((AstFunction *) node)) {
+                overload = polymorphic_proc_prepare_argument_probe(context, (AstFunction *) node, param_args);
+            } else {
+                overload = polymorphic_proc_build_only_header(context, (AstFunction *) node, PPLM_By_Arguments, param_args);
+            }
+            break;
+        case Ast_Kind_Function:
+            overload = (AstFunction *) node;
+            arguments_clear_baked_flags(args);
+            break;
+        default: break;
+    }
+
+    if (!overload || overload->kind != Ast_Kind_Function) return NULL;
+    if (overload == (AstFunction *) &context->node_that_signals_a_yield || !overload->type)
+        return (AstTyped *) &context->node_that_signals_a_yield;
+
+    assert(overload->type->kind == Type_Kind_Function);
+    arguments_remove_baked(args);
+    arguments_ensure_length(context, args, get_argument_buffer_size(context, &overload->type->Function, args));
+    if (!fill_in_arguments(context, args, (AstNode *) overload, NULL, 0)) return NULL;
+
+    VarArgKind va_kind;
+    TypeMatch tm = check_arguments_against_type(context, args, &overload->type->Function, &va_kind, NULL, NULL, NULL);
+    if (tm == TYPE_MATCH_YIELD) return (AstTyped *) &context->node_that_signals_a_yield;
+    return tm == TYPE_MATCH_SUCCESS ? node : NULL;
+}
+
 AstTyped* find_matching_overload_by_arguments(Context *context, bh_arr(OverloadOption) overloads, Arguments* param_args, OverloadCache *cache) {
     Arguments args;
     arguments_clone(context, &args, param_args);
@@ -765,58 +801,9 @@ AstTyped* find_matching_overload_by_arguments(Context *context, bh_arr(OverloadO
 
     bh_arr_each(bh__imap_entry, entry, all_overloads->entries) {
         AstTyped* node = (AstTyped *) strip_aliases((AstNode *) entry->key);
-        arguments_copy(context, &args, param_args);
-
-        AstFunction* overload = NULL;
-        switch (node->kind) {
-            case Ast_Kind_Macro:            overload = macro_resolve_header(context, (AstMacro *) node, param_args, NULL, 0, NULL); break;
-            case Ast_Kind_Polymorphic_Proc:
-                if (poly_proc_needs_expected_return((AstFunction *) node)) {
-                    overload = polymorphic_proc_prepare_argument_probe(context, (AstFunction *) node, param_args);
-                } else {
-                    overload = polymorphic_proc_build_only_header(context, (AstFunction *) node, PPLM_By_Arguments, param_args);
-                }
-                break;
-            case Ast_Kind_Function:
-                overload = (AstFunction *) node;
-                arguments_clear_baked_flags(&args);
-                break;
-            default: break;
-        }
-
-        // NOTE: Overload is not something that is known to be overloadable.
-        if (overload == NULL) continue;
-        if (overload->kind != Ast_Kind_Function) continue;
-        if (overload == (AstFunction *) &context->node_that_signals_a_yield || overload->type == NULL) {
-            // If it was not possible to create the type for this procedure, tell the
-            // caller that this should yield and try again later.
-
-            // return and not continue because if the overload that didn't have a type will
-            // work in the future, then it has to take precedence over the other options available.
-            if (local) bh_imap_free(all_overloads);
-            bh_arr_free(args.values);
-            return (AstTyped *) &context->node_that_signals_a_yield;
-        }
-        assert(overload->type->kind == Type_Kind_Function);
-
-        arguments_remove_baked(&args);
-        arguments_ensure_length(context, &args, get_argument_buffer_size(context, &overload->type->Function, &args));
-
-        // NOTE: If the arguments cannot be placed successfully in the parameters list
-        if (!fill_in_arguments(context, &args, (AstNode *) overload, NULL, 0)) continue;
-
-        VarArgKind va_kind;
-        TypeMatch tm = check_arguments_against_type(context, &args, &overload->type->Function, &va_kind, NULL, NULL, NULL);
-        if (tm == TYPE_MATCH_SUCCESS) {
-            matched_overload = node;
-            break;
-        }
-
-        if (tm == TYPE_MATCH_YIELD) {
-            if (local) bh_imap_free(all_overloads);
-            bh_arr_free(args.values);
-            return (AstTyped *) &context->node_that_signals_a_yield;
-        }
+        matched_overload = probe_overload_arguments(context, node, param_args, &args);
+        // An unresolved candidate can still take precedence on the next pass.
+        if (matched_overload) break;
     }
 
     if (local) bh_imap_free(all_overloads);

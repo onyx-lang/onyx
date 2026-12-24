@@ -2113,8 +2113,14 @@ void add_entities_for_node(EntityHeap *entities, bh_arr(Entity *)* target_arr, A
 void check_entity(Context *context, Entity* ent);
 void emit_entity(Context *context, Entity* ent);
 
+typedef struct OperatorSet {
+    // Unary operators follow the binary operators in this table.
+    bh_arr(OverloadOption) options[Binary_Op_Count + Unary_Op_Count];
+} OperatorSet;
+
 // One namespace per active #import. The ordinary compilation uses global_module.
 struct Module {
+    OperatorSet *operators;
     Module *parent;
     Table(Package *) packages;
     Table(AstPackageParameters *) providers;
@@ -2702,12 +2708,8 @@ struct Context {
     ContextCaches caches;
 
 
-    // TODO: Move these
-    bh_arr(OverloadOption) operator_overloads[Binary_Op_Count];
-    bh_arr(OverloadOption) unary_operator_overloads[Unary_Op_Count];
     u32 overload_cache_epoch;
-    OverloadCache operator_overload_cache[Binary_Op_Count];
-    OverloadCache unary_operator_overload_cache[Unary_Op_Count];
+    b32 has_operator[Binary_Op_Count + Unary_Op_Count];
 
     // The name is pretty self-descriptive, but this is a node that is returned from things
     // like polymorphic_proc_lookup when it is determined that everything works so far, but
@@ -2867,6 +2869,7 @@ typedef struct OverloadReturnTypeCheck {
 
 void add_overload_option(Context *context, bh_arr(OverloadOption)* poverloads, u64 order, AstTyped* overload);
 bh_imap *overload_cache_get(Context *context, bh_arr(OverloadOption) overloads, OverloadCache *cache);
+AstTyped *probe_overload_arguments(Context *context, AstTyped *node, Arguments *param_args, Arguments *args);
 AstTyped* find_matching_overload_by_arguments(Context *context, bh_arr(OverloadOption) overloads, Arguments* args, OverloadCache *cache);
 AstTyped* find_matching_overload_for_expected_return(Context *context, bh_arr(OverloadOption) overloads, Arguments* args, OverloadCache *cache, Type *expected_return);
 AstTyped* find_matching_overload_by_type(Context *context, bh_arr(OverloadOption) overloads, Type* type, OverloadCache *cache);

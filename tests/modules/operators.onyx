@@ -1,0 +1,40 @@
+package main
+use core {*}
+
+A :: #import "./operators.src" (Offset=1)
+B :: #import "./operators.src" (Offset=2)
+Alias :: A.Vec(i32)
+
+#operator - #order 5 (a: A.Vec(i32), b: B.Vec(i32)) => 42
+#operator - #order 100 (a: Alias, b: i32) => 99
+
+twice :: (v: $T) => v + v
+
+main :: () {
+    a := Alias.{3};
+    b := B.Vec(i32).{3};
+    println(twice(a).x);
+    println(twice(b).x);
+    println(2 * a);
+    println(a - b);
+    println(a - 1);
+    println(1 - b);
+    unit: A.Unit;
+    mode: B.Mode;
+    choice: A.Choice(i32);
+    println(unit - 1);
+    println(mode - 1);
+    println(choice - 1);
+    println(a[1]);
+    a[1] = 8;
+    p := &a[0];
+    println(*p);
+    println(a!);
+    // Only the assigned value belongs to the module.
+    buffer := i32.[0];
+    view: [] i32 = buffer;
+    view[0] = a;
+    println(buffer[0]);
+    a += a;
+    println(a.x);
+}
