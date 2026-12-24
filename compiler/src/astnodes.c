@@ -203,8 +203,8 @@ AstNumLit* ast_reduce_type_compare(Context *context, AstBinaryOp* node) {
     AstType* left =  (AstType *) ast_reduce(context, node->left);
     AstType* right = (AstType *) ast_reduce(context, node->right);
 
-    Type* left_type  = type_build_from_ast(context, left);
-    Type* right_type = type_build_from_ast(context, right);
+    Type* left_type  = type_from_type_expr(context, left);
+    Type* right_type = type_from_type_expr(context, right);
 
     AstNumLit* res = onyx_ast_node_new(context->ast_alloc, sizeof(AstNumLit), Ast_Kind_NumLit);
     res->token = node->token;

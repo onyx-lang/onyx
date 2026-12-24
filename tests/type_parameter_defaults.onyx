@@ -7,6 +7,14 @@ Configured :: struct (config: Config = Config.{1}) {}
 ArrayConfig :: struct (items: [2] i32 = i32.[1, 2]) {}
 Options :: struct (scale: f32 = 2.5, name: str = "test", enabled: bool = true) {}
 
+Label :: struct (S: str) {}
+Tag :: union (S: str = "a") { Value: i32; }
+next_label :: ($S: str) -> i32 {
+    #persist n := 0;
+    n += 1;
+    return n;
+}
+
 Layout :: struct (T: type_expr, U: type_expr = T, N: i32 = sizeof U, M: i32 = N + 2) { data: [M] U; }
 Setting :: struct (T: type_expr, initial: T = 1) { value: T = initial; }
 Outcome :: union (T: type_expr, E: type_expr = T) { Value: T; Error: E; }
@@ -16,6 +24,12 @@ Link :: struct (T: type_expr, U: type_expr = T) { value: U; }
 Recursive :: struct { next: Link(&Recursive); }
 Holder :: struct { Ops :: i64 }
 size_for :: ($T: type_expr, $U: type_expr = T, $N: i32 = sizeof U) => N
+
+Increment :: struct (F: (i32) -> i32 = (x: i32) => x + 1) {}
+Transform :: union (F: (i32) -> i32 = (x: i32) => x * 2) { Value: i32; }
+inc :: (x: i32) => x + 1
+alias :: inc
+alias_again :: alias
 
 default_size :: (v: Vec($T)) => v.N
 any_size :: (v: Vec) => v.N
@@ -37,6 +51,12 @@ main :: () {
     assert(Configured() == Configured(Config.{1}), "aggregate default");
     assert(Configured() != Configured(Config.{2}), "aggregate override");
     assert(ArrayConfig() == ArrayConfig(i32.[1, 2]) && ArrayConfig() != ArrayConfig(i32.[2, 1]), "array defaults");
+    assert(Label("a") == Label("\x61"), "same decoded bytes");
+    assert(Label("a\0b") != Label("a\0c"), "bytes after an embedded zero");
+    assert(Tag() == Tag("\x61") && Tag("b") == Tag("b"), "defaulted string argument");
+    assert(next_label("player") == 1, "first use");
+    assert(next_label("player") == 2, "shared specialization");
+    assert(next_label("other") == 1, "separate specialization");
     assert(Options() == Options(2.5, "test", true), "literal defaults");
     assert(Choice(i32) == Choice(i32, str), "union default");
     assert(Choice(i32) != Choice(i32, bool), "union override");
@@ -56,5 +76,8 @@ main :: () {
     assert(Outcome(i32) == Outcome(i32, i32) && Outcome(str).E == str, "union dependencies");
     assert(Policy(Holder).O == i64 && Policy(i32, str).O == str, "unused default");
     assert(size_for(i32) == 4 && size_for(i64) == 8 && size_for(i64, i32) == 4, "procedure defaults");
+    assert(Increment().F(3) == 4 && Transform().F(3) == 6, "inline lambda defaults");
+    assert(Increment(alias_again) == Increment(inc), "aliases share the function specialization");
+    assert(Increment(inc) != Increment((x: i32) => x + 1), "distinct function declarations");
     println("Type parameter defaults passed");
 }

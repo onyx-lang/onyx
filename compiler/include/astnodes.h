@@ -2267,6 +2267,9 @@ typedef struct ClonerData {
 } ClonerData;
 
 typedef struct PolymorphData {
+    Table(u32) string_ids;
+
+
     // This flag is used by some of the procedures that try working with polymorphic things,
     // but need to wait until more information is known. Instead of passing a out parameter
     // into each of these procedures, a single global variable is used instead. If the type

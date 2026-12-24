@@ -8,7 +8,17 @@ Base :: struct (T: type_expr) {
     dynamic: T;
 }
 
+Alias :: Base
+Choice :: union(T: type_expr) { Value: T; }
+ChoiceAlias :: Choice
+saved_type: type_expr = ChoiceAlias;
+
 main :: (args) => {
+    assert(Alias == Base && ChoiceAlias == Choice, "generic type equality");
+    assert(saved_type == Choice, "generic type in constant data");
+    assert(info.struct_constructed_from(Map(i32, str), Map), "builtin alias");
+    printf("{} {} {}\n", Alias, ChoiceAlias, Set);
+
     printf("{}\n", Base);
 
     x := Base(str).{ 10, "Hello" };

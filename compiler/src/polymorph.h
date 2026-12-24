@@ -71,6 +71,30 @@ static void poly_key_printf(char **p, char *end, const char *fmt, ...) {
     }
 }
 
+// Keep literal contents out of the fixed-size specialization key. Encode
+// decoded bytes as hex because the intern table uses NUL-terminated keys.
+static u32 poly_string_id(Context *context, OnyxToken *token) {
+    static const char hex[] = "0123456789abcdef";
+    char *bytes = bh_alloc_array(context->gp_alloc, char, 2 * (isize) token->length + 1);
+    i32 len = string_process_escape_seqs(bytes, token->text, token->length);
+    for (i32 i = len; i-- > 0;) {
+        u8 byte = bytes[i];
+        bytes[2*i] = hex[byte >> 4];
+        bytes[2*i + 1] = hex[byte & 15];
+    }
+    bytes[2*len] = 0;
+
+    PolymorphData *poly = &context->polymorph;
+    if (!poly->string_ids) sh_new_arena(poly->string_ids);
+    u32 id = shget(poly->string_ids, bytes);
+    if (!id) {
+        id = shlen(poly->string_ids) + 1;
+        shput(poly->string_ids, bytes, id);
+    }
+    bh_free(context->gp_alloc, bytes);
+    return id;
+}
+
 // Owned string on the context heap. Callers keep the pointer across
 // nested solidify/lookup (and two threads must not share a scratch key).
 char* build_poly_slns_unique_key(Context *context, bh_arr(AstPolySolution) slns) {
@@ -91,13 +115,17 @@ char* build_poly_slns_unique_key(Context *context, bh_arr(AstPolySolution) slns)
             if (sln->type) poly_key_printf(&p, end, "@%d", sln->type->id);
             else poly_key_printf(&p, end, "pending:%p", sln->ast_type);
         } else if (sln->kind == PSK_Value) {
-            if (sln->value->kind == Ast_Kind_NumLit) {
-                poly_key_printf(&p, end, "NUMLIT:%l", ((AstNumLit *) sln->value)->value.l);
+            AstNode *value = strip_aliases((AstNode *) sln->value);
+            if (value->kind == Ast_Kind_NumLit) {
+                poly_key_printf(&p, end, "NUMLIT:%l", ((AstNumLit *) value)->value.l);
+            } else if (value->kind == Ast_Kind_StrLit) {
+                poly_key_printf(&p, end, ((AstStrLit *) value)->is_cstr ? "CSTR:%d" : "STR:%d",
+                    poly_string_id(context, value->token));
             } else {
                 // HACK: For now, the value pointer is just used. This means that
                 // sometimes, even through the solution is the same, it won't be
                 // stored the same.
-                poly_key_printf(&p, end, "%p", sln->value);
+                poly_key_printf(&p, end, "%p", value);
             }
         }
     }
@@ -1398,7 +1426,8 @@ static b32 matches_default_argument(Context *context, Scope *scope, AstNode *exp
         AstTyped *value = actual->value;
         if (expr == (AstNode *) value) return 1;
         if (expr->kind != value->kind) return 0;
-        if (expr->kind == Ast_Kind_StrLit) return token_equals(expr->token, value->token);
+        if (expr->kind == Ast_Kind_StrLit)
+            return poly_string_id(context, expr->token) == poly_string_id(context, value->token);
         if (expr->kind != Ast_Kind_NumLit) return 0;
         AstNumLit literal = *(AstNumLit *) expr;
         // An out-of-range default is harmless when overridden. Check that

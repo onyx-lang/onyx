@@ -25,6 +25,11 @@ main :: () {
     expect_error("X :: struct(T: type_expr = U, U: type_expr = i32) {} main :: () { a: X(); }", "Unable to resolve symbol");
     expect_error("X :: struct(T: type_expr = X()) {} main :: () { a: X(); }", "Recursive type parameter default");
     expect_error("X :: struct(N: i32, T: type_expr = X(N + 1)) {} main :: () { a: X(0); }", "Recursive type parameter default");
+    expect_error("""
+use core {*}
+Label :: struct(S: str) {}
+main :: () { println(Label("abc") == Label(#cstr "abc")); }
+""", "Expected value of type");
     expect_error("X :: union(T: type_expr, E: type_expr = str) { A: T; } main :: () { a: X(); }", "Expected 1 to 2, got 0");
     expect_error("X :: struct(N: i32 = 1) {} main :: () { a: X(1, 2); }", "Expected 0 to 1, got 2");
     expect_error("""

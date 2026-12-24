@@ -923,6 +923,14 @@ static Type* type_build_from_ast_inner(Context *context, AstType* type_node, b32
     return NULL;
 }
 
+// A bare polymorphic type has a registered identity even though it has no
+// concrete layout. Use that identity when evaluating a type as a value.
+Type *type_from_type_expr(Context *context, AstType *expr) {
+    AstType *type = (AstType *) strip_aliases((AstNode *) expr);
+    if (type->type_id) return type_lookup_by_id(context, type->type_id);
+    return type_build_from_ast(context, type);
+}
+
 // If this function returns NULL, then the caller MUST yield because the type may still be constructed in the future.
 // If there was an error constructing the type, then this function will report that directly.
 Type *type_build_from_ast(Context *context, AstType* type_node) {

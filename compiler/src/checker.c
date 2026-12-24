@@ -5705,7 +5705,7 @@ CHECK_FUNC(memres, AstMemRes* memres) {
     return Check_Complete;
 }
 
-// Non-numeric value arguments normally use AST identity in the specialization
+// Aggregate value arguments normally use AST identity in the specialization
 // cache. Intern matching literals so explicit and omitted arguments agree.
 static b32 same_poly_literal(AstTyped *a, AstTyped *b) {
     if (a == b) return 1;
@@ -5753,7 +5753,15 @@ static CheckStatus check_poly_default(Context *context, PolyDefault *inst, AstPo
         if (!inst->type) YIELD(param->token->pos, "Waiting for type of default parameter.");
     }
     if (!omitted || inst->checked) return Check_Success;
-    if (!inst->value) inst->value = (AstTyped *) ast_clone(context, param->default_value);
+    if (!inst->value) {
+        // Reference a lambda like a named procedure. Cloning a function
+        // at the root would attempt to specialize it before type checking.
+        AstTyped *value = param->default_value;
+        if (value->kind == Ast_Kind_Function || value->kind == Ast_Kind_Polymorphic_Proc)
+            inst->value = value;
+        else
+            inst->value = (AstTyped *) ast_clone(context, value);
+    }
     // A type argument can be checked before its layout is available, as
     // when a recursive field defaults to a pointer to its enclosing type.
     if (inst->value->kind == Ast_Kind_Symbol) CHECK(symbol, (AstNode **) &inst->value);
@@ -5780,8 +5788,7 @@ static AstTyped *intern_poly_literal(Context *context, PolyDefault *inst, AstTyp
         num->type = value->type;
         return (AstTyped *) num;
     }
-    if (value->kind != Ast_Kind_StrLit && value->kind != Ast_Kind_Struct_Literal &&
-        value->kind != Ast_Kind_Array_Literal) return value;
+    if (value->kind != Ast_Kind_Struct_Literal && value->kind != Ast_Kind_Array_Literal) return value;
     bh_arr_each(AstTyped *, old, inst->literals)
         if (same_poly_literal(*old, value)) return *old;
     if (!inst->literals) bh_arr_new(context->gp_alloc, inst->literals, 1);

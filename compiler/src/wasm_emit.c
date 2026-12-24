@@ -3610,17 +3610,8 @@ EMIT_FUNC(expression, AstTyped* expr) {
     bh_arr(WasmInstruction) code = *pcode;
 
     if (node_is_type((AstNode *) expr)) {
-        AstType* type = (AstType *) expr;
-        if (type->flags & Ast_Flag_Expr_Ignored) return;
-
-        Type *t;
-        if (type->type_id != 0) {
-            t = type_lookup_by_id(mod->context, type->type_id);
-            assert(t);
-        } else {
-            t = type_build_from_ast(mod->context, type);
-        }
-        emit_type_expr(mod, &code, t);
+        if (expr->flags & Ast_Flag_Expr_Ignored) return;
+        emit_type_expr(mod, &code, type_from_type_expr(mod->context, (AstType *) expr));
 
         *pcode = code;
         return;
@@ -5224,7 +5215,7 @@ static b32 emit_constexpr_(ConstExprContext *ctx, AstTyped *node, u32 offset) {
     node = (AstTyped *) strip_aliases((AstNode *) node);
 
     if (node_is_type((AstNode *) node)) {
-        Type* constructed_type = type_build_from_ast(ctx->module->context, (AstType *) node);
+        Type* constructed_type = type_from_type_expr(ctx->module->context, (AstType *) node);
         if (!type_expr_is_pointer(ctx->module)) {
             CE(i32, 0) = constructed_type->id;
             return 1;

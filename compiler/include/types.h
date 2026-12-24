@@ -248,6 +248,7 @@ b32 types_are_compatible(struct Context *context, Type* t1, Type* t2);
 b32 type_function_signatures_match(struct Context *context, Type* a, Type* b);
 u32 type_size_of(Type* type);
 u32 type_alignment_of(Type* type);
+Type* type_from_type_expr(struct Context *context, struct AstType *expr);
 Type* type_build_from_ast(struct Context *context, struct AstType* type_node);
 Type* type_build_implicit_type_of_struct_literal(struct Context *context, struct AstStructLiteral* lit, b32 is_query);
 
