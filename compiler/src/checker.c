@@ -3440,6 +3440,7 @@ CHECK_FUNC(field_access, AstFieldAccess** pfield) {
     char* type_name = (char *) node_get_type_name(context, field->expr);
     if (field->expr->type == context->types.basic[Basic_Kind_Type_Index]) {
         Type *actual_type = type_build_from_ast(context, (AstType *) field->expr);
+        if (actual_type == (Type *) &context->node_that_signals_failure) return Check_Error;
         type_name = (char *) type_get_name(context, actual_type);
     }
     if (!strcmp(type_name, "unknown") && (expr->kind == Ast_Kind_Struct_Type || expr->kind == Ast_Kind_Poly_Struct_Type) && ((AstStructType *) expr)->name)
@@ -5509,7 +5510,7 @@ CHECK_FUNC(function_header, AstFunction* func) {
         }
 
         if (local->type == (Type *) &context->node_that_signals_failure) {
-            ONYX_ERROR(local->token->pos, Error_Critical, "BAD TYPE");
+            ONYX_ERROR(local->token->pos, Error_Critical, "Could not resolve the type of parameter '%b'.", local->token->text, local->token->length);
             return Check_Failed;
         }
 

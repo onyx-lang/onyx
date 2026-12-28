@@ -19,6 +19,11 @@ expect_error :: (source, expected: str) {
 }
 
 main :: () {
+    expect_error("""
+use core {*}
+Key :: struct { x: i32; }
+main :: () { m := Map.make(Key, i32); }
+""", "Failed to satisfy constraint");
     expect_error("A :: interface (T: type_expr) {}\nmain :: () { x := A(); }",
                  "Wrong number of arguments given to interface");
     expect_error("A :: interface (T: type_expr) {}\nmain :: () { x := A(42); }",

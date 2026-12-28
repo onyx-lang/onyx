@@ -2185,18 +2185,6 @@ all_types_peeled_off:
             return &etype->scope;
         }
 
-        case Ast_Kind_Slice_Type: {
-            Type *t = type_build_from_ast(context, (AstType *) node);
-            if (t) return &t->Slice.scope;
-            return NULL;
-        }
-
-        case Ast_Kind_DynArr_Type: {
-            Type *t = type_build_from_ast(context, (AstType *) node);
-            if (t) return &t->DynArray.scope;
-            return NULL;
-        }
-
         case Ast_Kind_Struct_Type: {
             AstStructType* stype = (AstStructType *) node;
             return &stype->scope;
@@ -2217,12 +2205,15 @@ all_types_peeled_off:
             return &putype->scope;
         }
 
+        case Ast_Kind_Slice_Type:
+        case Ast_Kind_DynArr_Type:
         case Ast_Kind_Poly_Call_Type: {
             Type *t = type_build_from_ast(context, (AstType *) node);
-            if (t) {
-                return &t->Struct.scope;
-            }
-            return NULL;
+            if (!t || t == (Type *) &context->node_that_signals_failure) return NULL;
+            if (t->kind == Type_Kind_Slice) return &t->Slice.scope;
+            if (t->kind == Type_Kind_DynArray) return &t->DynArray.scope;
+            if (t->kind == Type_Kind_Union) return &t->Union.scope;
+            return &t->Struct.scope;
         }
 
         case Ast_Kind_Distinct_Type: {
