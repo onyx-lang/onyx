@@ -230,7 +230,7 @@ __net_resolve :: (host: str, port: u16, out_addrs: [] ResolveResult) -> i32 {
     out_len := 0;
 
     info := original_info;
-    while out_len < out_addrs.count; info != 0 {
+    while out_len < out_addrs.count && info != 0 {
         info = __net_resolve_next(info, data);
 
         family  := *cast(& SocketFamily) &data[0]; // Do we need to transfer the family?
