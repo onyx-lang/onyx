@@ -178,7 +178,21 @@ ONYX_DEF(__net_listen, (WASM_I32, WASM_I32), (WASM_I32)) {
     return NULL;
 }
 
+// Onyx reads a 16-bit family at offset zero. Darwin returns sa_len
+// followed by an 8-bit sa_family. The remaining fields already line up.
+static void onyx_normalize_sockaddr(void *address, socklen_t capacity) {
+#ifdef __APPLE__
+    if (address && capacity >= 2) {
+        struct sockaddr *sa = address;
+        unsigned short family = sa->sa_family;
+        memcpy(address, &family, sizeof(family));
+    }
+#endif
+}
+
 ONYX_DEF(__net_accept, (WASM_I32, WASM_I32, WASM_I32), (WASM_I32)) {
+    socklen_t *addrlen = (socklen_t *) ONYX_PTR(params->data[2].of.i32);
+    socklen_t capacity = addrlen ? *addrlen : 0;
     int client_socket = accept(
         params->data[0].of.i32,
         ONYX_PTR(params->data[1].of.i32),
@@ -191,6 +205,9 @@ ONYX_DEF(__net_accept, (WASM_I32, WASM_I32, WASM_I32), (WASM_I32)) {
         }
     }
 
+    if (client_socket >= 0 && capacity >= 2) {
+        onyx_normalize_sockaddr(ONYX_PTR(params->data[1].of.i32), *addrlen);
+    }
     results->data[0] = WASM_I32_VAL(client_socket);
 
     return NULL;
@@ -416,11 +433,16 @@ ONYX_DEF(__net_recv, (WASM_I32, WASM_I32, WASM_I32), (WASM_I32)) {
 }
 
 ONYX_DEF(__net_recvfrom, (WASM_I32, WASM_I32, WASM_I32, WASM_I32, WASM_I32), (WASM_I32)) {
+    socklen_t *addrlen = (socklen_t *) ONYX_PTR(params->data[4].of.i32);
+    socklen_t capacity = addrlen ? *addrlen : 0;
     int received = recvfrom(
         params->data[0].of.i32,
         ONYX_PTR(params->data[1].of.i32), params->data[2].of.i32,
         MSG_NOSIGNAL,
         ONYX_PTR(params->data[3].of.i32), ONYX_PTR(params->data[4].of.i32));
+    if (received >= 0 && capacity >= 2) {
+        onyx_normalize_sockaddr(ONYX_PTR(params->data[3].of.i32), *addrlen);
+    }
     results->data[0] = WASM_I32_VAL(received);
 
     if (received < 0) {
