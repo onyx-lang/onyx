@@ -640,7 +640,9 @@ OnyxTokenizer onyx_tokenizer_create(Context *context, bh_file_contents *fc) {
         .insert_semicolon = 0,
     };
 
-    bh_arr_new(context->token_alloc, tknizer.tokens, 1 << 12);
+    // Estimate one token per four bytes. Cap the reservation for files
+    // dominated by long strings or comments.
+    bh_arr_new(context->token_alloc, tknizer.tokens, bh_min(fc->length / 4 + 16, 65536));
     return tknizer;
 }
 

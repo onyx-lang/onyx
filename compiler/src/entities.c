@@ -284,10 +284,13 @@ static void retry_activate(EntityHeap* entities) {
         i32 len = bh_arr_length(w);
         if (len == 0) continue;
 
+        // A wave of repeated yields often retains the previous order.
+        b32 sorted = 1;
         for (i32 i = 0; i < len; i++) {
             entity_refresh_key(w[i]);
+            if (i && entity_compare(w[i - 1], w[i]) > 0) sorted = 0;
         }
-        if (len > 1) {
+        if (!sorted) {
             qsort(w, (size_t) len, sizeof(Entity *), entity_ptr_cmp);
         }
 

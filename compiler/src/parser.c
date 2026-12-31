@@ -5709,7 +5709,6 @@ static void parse_top_level_statements_until(OnyxParser* parser, TokenType tt) {
 void* onyx_ast_node_new(bh_allocator alloc, i32 size, AstKind kind) {
     AstNode* node = bh_alloc(alloc, size);
 
-    memset(node, 0, size);
     node->kind = kind;
 
     return node;
