@@ -14,7 +14,7 @@ Library :: struct { handle: u64 }
 Error :: enum { Open; Missing_Symbol; Unsupported_Signature; Captured_Procedure; Callback_Failed }
 
 // Keep in sync with execution/src/ffi.h.
-#local Operation :: enum { Open; Lookup; Close; Cached; Owned; Free; Call; Import }
+#local Operation :: enum { Open; Lookup; Close; Cached; Owned; Free; Call; Import; Alloc; Free_Memory; Write }
 #foreign "onyx:ffi" {
     #local dispatch :: (op: Operation, handle: u64, data: rawptr, length: i32, args: rawptr) -> u64 ---
 }
@@ -46,7 +46,62 @@ Library.lookup :: (self: Library, name: str, $Sig: type_expr) -> Result(Fn(Sig),
     return .{Ok=.{addr}}
 }
 
-#local code :: (t: type_expr, reverse: bool) -> u8 {
+/// Borrow a data symbol until the library closes. T must match its C layout.
+Library.lookup_global :: (self: Library, name: str, $T: type_expr) -> Result(cptr(T), Error) {
+    addr := dispatch(.Lookup, self.handle, name.data, name.count, null)
+    if addr == 0 do return .{Err=.Missing_Symbol}
+    return .{Ok=.{addr}}
+}
+
+/// Allocate zeroed native storage. Release the base pointer once with ffi.free.
+alloc :: ($T: type_expr, count := 1) -> cptr(T) {
+    bytes := cast(i64) count * cast(i64) sizeof T
+    assert(count > 0 && bytes > 0 && bytes <= 0x7fffffff && alignof T <= 16, "Invalid native allocation")
+    addr := dispatch(.Alloc, 0, null, ~~bytes, null)
+    assert(addr != 0, "Native allocation failed")
+    return .{addr}
+}
+
+free :: (ptr: cptr($T)) {
+    if ptr.data != 0 do dispatch(.Free_Memory, ptr.data, null, 0, null)
+}
+
+/// Allocate a NUL-terminated copy. Release with ffi.free.
+cstring :: (text: str) -> cptr(u8) {
+    ptr := alloc(u8, text.count + 1)
+    if text.count > 0 do dispatch(.Write, ptr.data, text.data, text.count, null)
+    return ptr
+}
+
+write :: (ptr: cptr($T), value: T) {
+    copy := value
+    dispatch(.Write, ptr.data, &copy, sizeof T, null)
+}
+
+/// A bounded view. Ownership remains with the original allocation.
+Slice :: struct (T: type_expr) { data: cptr(T); count: i32 }
+
+/// Allocate a bounded view. Release its data pointer with ffi.free.
+alloc_slice :: ($T: type_expr, count: i32) -> Slice(T) {
+    return .{alloc(T, count), count}
+}
+
+Slice.read_at :: (self: Slice($T), index: i32) -> T {
+    assert(index >= 0 && index < self.count, "Native slice index out of range")
+    return self.data->at(index)
+}
+Slice.write_at :: (self: Slice($T), index: i32, value: T) {
+    assert(index >= 0 && index < self.count, "Native slice index out of range")
+    self.data->write_at(index, value)
+}
+
+/// Keep the guest storage alive and stationary for the entire borrow.
+borrow :: (values: [] $T) -> Slice(T) {
+    if values.count == 0 do return .{}
+    return .{cptr.make(&values[0]), values.count}
+}
+
+#local code :: (t: type_expr) -> u8 {
     switch t {
         case void do return #char "v"
         case bool do return #char "B"
@@ -65,14 +120,11 @@ Library.lookup :: (self: Library, name: str, $Sig: type_expr) -> Result(Fn(Sig),
     ti := t->info()
     switch ti.kind {
         case .Pointer, .Multi_Pointer do return #char "g"
-        case .Distinct do return code(ti->as_distinct().base_type, reverse)
-        case .Enum do return code(ti->as_enum().backing_type, reverse)
+        case .Distinct do return code(ti->as_distinct().base_type)
+        case .Enum do return code(ti->as_enum().backing_type)
         case .Struct {
             base := ti->as_struct().constructed_from
             if base == cptr || base == Fn do return #char "p"
-            // Lookup checks the category. The compiler emits the actual
-            // layout for ffi.call, never for a reverse callback.
-            if !reverse && ti->as_struct().members.count > 0 do return #char "A"
         }
     }
     return 0
@@ -80,7 +132,8 @@ Library.lookup :: (self: Library, name: str, $Sig: type_expr) -> Result(Fn(Sig),
 
 // Each specialization owns its encoding. Callbacks have stricter pointer
 // rules, so keep their signatures separate from outbound calls.
-#local Signature :: struct { data: [66] u8; count: i32 }
+#local Max_Signature :: 4095
+#local Signature :: struct { data: [Max_Signature] u8; count: i32 }
 
 #local signature :: ($Sig: type_expr, $reverse: bool) -> &Signature {
     #persist sig: Signature
@@ -88,22 +141,60 @@ Library.lookup :: (self: Library, name: str, $Sig: type_expr) -> Result(Fn(Sig),
     return &sig
 }
 
-#local encode_signature :: (t: type_expr, sig: &Signature, reverse: bool) -> i32 {
-    if !info.Type_Info_Enabled do return 0
-    if t->info().kind != .Function do return 0
-    f := t->info()->as_function()
-    n := f.parameter_types.count
-    if n > 64 || f.is_variadic do return 0
-    for param, i in f.parameter_types {
-        c := code(param, reverse)
-        if c == 0 || c == #char "v" || (reverse && c == #char "g") do return 0
-        sig.data[i] = c
+#local append_type :: (sig: &Signature, t: type_expr, reverse: bool, depth := 0) -> bool {
+    if depth > 16 || sig.count >= Max_Signature do return false
+    c := code(t)
+    if c != 0 {
+        if (reverse || depth > 0) && c == #char "g" do return false
+        if depth > 0 && c == #char "v" do return false
+        sig.data[sig.count] = c
+        sig.count += 1
+        return true
     }
-    r := code(f.return_type, reverse)
-    if r == 0 || r == #char "g" do return 0
-    sig.data[n] = #char ")"
-    sig.data[n+1] = r
-    return n + 2
+    ti := t->info()
+    if ti.kind == .Array && depth > 0 {
+        a := ti->as_array()
+        for 0 .. a.count do if !append_type(sig, a.of, reverse, depth + 1) do return false
+        return a.count > 0
+    }
+    if ti.kind != .Struct do return false
+    fields := ti->as_struct().members
+    if fields.count == 0 || (depth == 0 && fields.count == 1 && fields[0].type->info().kind == .Basic) do return false
+    sig.data[sig.count] = #char "{"
+    sig.count += 1
+    size: u32 = 0
+    alignment: u32 = 1
+    for field in fields {
+        f := field.type->info()
+        if f.alignment == 0 || field.offset != ((size + f.alignment - 1) & ~(f.alignment - 1)) do return false
+        if f.alignment > alignment do alignment = f.alignment
+        size = field.offset + f.size
+        if !append_type(sig, field.type, reverse, depth + 1) do return false
+    }
+    if sig.count >= Max_Signature || ti.alignment != alignment || ti.size != ((size + alignment - 1) & ~(alignment - 1)) do return false
+    sig.data[sig.count] = #char "}"
+    sig.count += 1
+    return true
+}
+
+#local encode_signature :: (t: type_expr, sig: &Signature, reverse: bool) -> i32 {
+    if !info.Type_Info_Enabled || t->info().kind != .Function do return 0
+    f := t->info()->as_function()
+    params := f.parameter_types
+    if params.count > 0 && params[params.count - 1]->info().kind == .Variadic_Argument {
+        if reverse || params.count == 1 || params[params.count - 1]->info()->as_variadic_argument().of != any do return 0
+        // The compiler specializes the trailing arguments at each ffi.call.
+        params.count -= 1
+    } elseif f.is_variadic do return 0
+    if params.count > 64 do return 0
+    for param in params {
+        if param == void || !append_type(sig, param, reverse) do return 0
+    }
+    if sig.count >= Max_Signature || code(f.return_type) == #char "g" do return 0
+    sig.data[sig.count] = #char ")"
+    sig.count += 1
+    if !append_type(sig, f.return_type, reverse) do return 0
+    return sig.count
 }
 
 #local wrap :: (proc: $Sig, op: Operation) -> Result(Fn(Sig), Error) {

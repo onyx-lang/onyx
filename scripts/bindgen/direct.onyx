@@ -12,7 +12,7 @@ CXDiagnosticSeverity :: enum (u32) {
     CXDiagnostic_Fatal :: 4;
 }
 
-#foreign #ffi "onyx_bindgen" {
+#foreign #ffi "clang" {
     clang_createIndex :: (excludeDeclarationsFromPCH: i32, displayDiagnostics: i32) -> cptr(void) ---
     clang_disposeIndex :: (index: cptr(void)) -> void ---
     clang_disposeTranslationUnit :: (arg0: cptr(CXTranslationUnitImpl)) -> void ---

@@ -2785,7 +2785,19 @@ static AstType* parse_function_type(OnyxParser* parser, OnyxToken* proc_token) {
         // NOTE: Allows for names to be put in the function types, just for readability.
         if (next_tokens_are(parser, 2, Token_Type_Symbol, ':')) consume_tokens(parser, 2);
 
+        b32 variadic = consume_token_if_next(parser, Token_Type_Dot_Dot);
         AstType* param_type = parse_type(parser);
+        if (variadic && param_type) {
+            AstVarArgType *va = make_node(AstVarArgType, Ast_Kind_VarArg_Type);
+            va->elem = param_type;
+            va->token = param_type->token;
+            param_type = (AstType *) va;
+            if (parser->curr->type != ')') {
+                ONYX_ERROR(parser->curr->pos, Error_Critical, "A variadic parameter must be last.");
+                parser->hit_unexpected_token = 1;
+                return NULL;
+            }
+        }
         bh_arr_push(params, param_type);
 
         if (parser->curr->type != ')')

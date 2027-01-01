@@ -3,10 +3,10 @@ use clang
 
 // Snapshot immediate children before recursively processing their types.
 #local pending: [..] clang.Cursor
-#local collect :: (p: cptr(clang.Cursor)) { pending << p->read() }
+#local collect :: (input: clang.Cursor) { pending << input }
 children :: (cursor: &clang.Cursor) -> [] clang.Cursor {
     pending = make([..] clang.Cursor, allocator=context.temp_allocator)
-    clang.bg_children(cursor, ffi.cached(collect)->unwrap())
+    clang.bg_children(cursor, collect)
     return pending
 }
 
@@ -27,24 +27,24 @@ record_type :: (t: &clang.Type, decl: &clang.Cursor, indirect: bool) -> str {
     dyn_str.append(&body, "struct {\n")
     for &field in children(decl) {
         if field.kind != clang.FieldDecl do continue
-        if clang.bg_bitfield(field) != 0 do return unsupported(tprintf("unsupported bitfield in {}", name))
+        if clang.clang_Cursor_isBitField(*field) != 0 do return unsupported(tprintf("unsupported bitfield in {}", name))
         member := field->name()
         if reserved(member) do member = tprintf("{}_", member)
         ft := field->type()
         canon := ft->canonical()
-        width := clang.bg_size(&ft)
-        a := clang.bg_align(&ft)
+        width := clang.clang_Type_getSizeOf(ft)
+        a := clang.clang_Type_getAlignOf(ft)
         if width <= 0 || a <= 0 || a > 8 || (canon.kind != .Record && canon.kind != .ConstantArray && a != width) ||
            (canon.kind == .Pointer && width != 8) do return unsupported(tprintf("unsupported layout of {}.{}", name, member))
         size = ((size + a - 1) / a) * a
-        if clang.bg_offset(field) != size * 8 do return unsupported(tprintf("incompatible field offset in {}.{}", name, member))
+        if clang.clang_Cursor_getOffsetOfField(*field) != size * 8 do return unsupported(tprintf("incompatible field offset in {}.{}", name, member))
         size += width
         if a > alignment do alignment = a
         str.concat(&body, "    ", identifier(member), ": ", convert(ft), ";\n")
         count += 1
     }
     size = ((size + alignment - 1) / alignment) * alignment
-    if count == 0 || size != clang.bg_size(t) || alignment != clang.bg_align(t) {
+    if count == 0 || size != clang.clang_Type_getSizeOf(*t) || alignment != clang.clang_Type_getAlignOf(*t) {
         return unsupported(tprintf("incomplete or incompatible layout for {}", name))
     }
     body << '}'
@@ -92,7 +92,7 @@ emit_constant :: (name: str, cursor: &clang.Cursor) {
         }
     }
     if canon.kind == .ConstantArray {
-        n := clang.bg_length(&canon)
+        n := clang.clang_getArraySize(canon)
         if n > 0 && n <= 65536 {
             buf := make([] u8, cast(i32)n, context.temp_allocator)
             if clang.bg_string(cursor, buf.data, buf.count) != 0 {

@@ -1346,12 +1346,12 @@ CHECK_FUNC(ffi_call, AstCall *call, AstFunction **callee) {
         ERROR(call->token->pos, "Expected an ffi.Fn as the first argument to ffi.call.");
 
     Type *sig = fn->Struct.poly_sln[0].type;
-    if (!sig || sig->kind != Type_Kind_Function || sig->Function.param_count > 64 ||
-        sig->Function.vararg_arg_pos >= 0)
-        ERROR(call->token->pos, "Expected a fixed native function signature with at most 64 parameters.");
-    fori (i, 0, sig->Function.param_count)
-        if (sig->Function.params[i]->kind == Type_Kind_VarArgs)
-            ERROR(call->token->pos, "Variadic native calls are unsupported.");
+    if (!sig || sig->kind != Type_Kind_Function || sig->Function.param_count > 65)
+        ERROR(call->token->pos, "Expected a native function signature with at most 64 parameters.");
+    i32 n = sig->Function.param_count;
+    b32 variadic = n > 0 && sig->Function.params[n - 1]->kind == Type_Kind_VarArgs;
+    if (n > (variadic ? 65 : 64) || (sig->Function.vararg_arg_pos >= 0 && !variadic))
+        ERROR(call->token->pos, "Expected up to 64 fixed arguments and an optional ..any tail.");
 
     AstFunction *intrinsic = *callee;
     if (!intrinsic->concrete_funcs) sh_new_arena(intrinsic->concrete_funcs);
@@ -1375,6 +1375,7 @@ CHECK_FUNC(ffi_call, AstCall *call, AstFunction **callee) {
     fori (i, 0, sig->Function.param_count + 1) {
         Type *type = i == 0 ? fn : sig->Function.params[i-1];
         AstParam param = { .local = make_local_with_type(context, call->token, type) };
+        if (variadic && i == n) param.vararg_kind = VA_Kind_Any;
         bh_arr_push(target->params, param);
     }
     AstTypeRawAlias *ret = onyx_ast_node_new(context->ast_alloc, sizeof(AstTypeRawAlias), Ast_Kind_Type_Raw_Alias);
@@ -1387,6 +1388,60 @@ CHECK_FUNC(ffi_call, AstCall *call, AstFunction **callee) {
     });
     AstSolidifiedFunction entry = {target, target->entity};
     shput(intrinsic->concrete_funcs, key, entry);
+    *callee = target;
+    return Check_Success;
+}
+
+// Give each C ellipsis call a concrete Wasm signature. The runtime
+// promotes only the trailing arguments, after decoding their Wasm slots.
+CHECK_FUNC(ffi_variadic, AstCall *call, AstFunction **callee, b32 indirect) {
+    AstFunction *decl = *callee;
+    i32 fixed = bh_arr_length(decl->params) - 1;
+    i32 count = bh_arr_length(call->args.values);
+    Type *va = decl->params[fixed].local->type;
+    if (fixed <= (indirect ? 1 : 0) || !va || va->kind != Type_Kind_VarArgs ||
+        va->VarArgs.elem != type_build_from_ast(context, context->builtins.any_type))
+        ERROR(call->token->pos, "C variadics require a fixed prefix followed by ..any.");
+    if (count < fixed || count > (indirect ? 65 : 64) || bh_arr_length(call->args.named_values))
+        ERROR(call->token->pos, "Expected the fixed arguments and at most 64 positional arguments in total.");
+
+    Type *types[65];
+    char key[64 * 12 + 1] = {0};
+    int len = 0;
+    fori (i, fixed, count) {
+        Type *t = resolve_expression_type(context, call->args.values[i]);
+        if (!t) YIELD(call->token->pos, "Waiting for C variadic argument type.");
+        if (t->kind == Type_Kind_Slice || t->kind == Type_Kind_VarArgs)
+            ERROR(call->args.values[i]->token->pos, "Use explicit C arguments instead of a slice in a variadic call.");
+        types[i] = t;
+        len += snprintf(key + len, sizeof(key) - len, "_%u", t->id);
+    }
+    if (!decl->concrete_funcs) sh_new_arena(decl->concrete_funcs);
+    i32 idx = shgeti(decl->concrete_funcs, key);
+    if (idx >= 0) {
+        *callee = decl->concrete_funcs[idx].value.func;
+        return Check_Success;
+    }
+    AstFunction *target = onyx_ast_node_new(context->ast_alloc, sizeof(AstFunction), Ast_Kind_Function);
+    target->token = call->token;
+    target->name = target->assembly_name = decl->name;
+    target->is_foreign = target->is_foreign_ffi = 1;
+    target->ffi_fixed_count = fixed;
+    target->foreign = decl->foreign;
+    target->return_type = decl->return_type;
+    bh_arr_new(context->ast_alloc, target->params, count);
+    fori (i, 0, fixed) bh_arr_push(target->params, decl->params[i]);
+    fori (i, fixed, count) {
+        AstParam param = { .local = make_local_with_type(context, call->token, types[i]) };
+        bh_arr_push(target->params, param);
+    }
+    target->type = type_build_function_type(context, target);
+    target->entity = entity_heap_register(&context->entities, (Entity) {
+        .type = Entity_Type_Foreign_Function_Header, .state = Entity_State_Finalized,
+        .function = target, .package = context->checker.current_entity->package,
+    });
+    AstSolidifiedFunction entry = {target, target->entity};
+    shput(decl->concrete_funcs, key, entry);
     *callee = target;
     return Check_Success;
 }
@@ -1470,9 +1525,17 @@ CHECK_FUNC(call, AstCall** pcall) {
 
     AstFunction* callee=NULL;
     CHECK(resolve_callee, call, (AstTyped **) &callee, call->pending_expected_return);
-    if (callee->kind == Ast_Kind_Function && callee->is_intrinsic &&
-        token_text_equals(callee->intrinsic_name, "ffi_call")) {
+    b32 indirect_ffi = callee->kind == Ast_Kind_Function && callee->is_intrinsic &&
+        token_text_equals(callee->intrinsic_name, "ffi_call");
+    if (indirect_ffi) {
         CHECK(ffi_call, call, &callee);
+    }
+
+    if (callee->kind == Ast_Kind_Function && callee->is_foreign_ffi && bh_arr_length(callee->params) &&
+        bh_arr_last(callee->params).vararg_kind != VA_Kind_Not_VA) {
+        CHECK(ffi_variadic, call, &callee, indirect_ffi);
+    }
+    if (callee->kind == Ast_Kind_Function && callee->is_foreign_ffi) {
         call->callee = (AstTyped *) callee;
     }
 

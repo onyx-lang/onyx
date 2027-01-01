@@ -247,6 +247,27 @@ static int dynsym_lookup(ovm_program_t *program, const char *name, u8 kind, u32 
     return -1;
 }
 
+// The Onyx stack grows down. Reacquire the register after a guest call
+// because nested frames may have reallocated the register array.
+static u32 *callback_sp(wasm_instance_t *instance) {
+    ovm_state_t *state = instance->state;
+    u32 idx;
+    if (dynsym_lookup(state->program, "__stack_pointer", 3, &idx) ||
+        idx >= (u32) bh_arr_length(state->registers)) return NULL;
+    return &state->registers[idx].u32;
+}
+
+u32 ovm_callback_push(wasm_instance_t *instance, u32 bytes, u32 *saved) {
+    u32 *sp = callback_sp(instance);
+    if (!sp || *sp <= bytes + 15) return 0;
+    *saved = *sp;
+    return *sp = (*sp - bytes) & ~15u;
+}
+
+void ovm_callback_pop(wasm_instance_t *instance, u32 saved) {
+    *callback_sp(instance) = saved;
+}
+
 static i32 find_func_named(ovm_program_t *program, const char *name) {
     i32 i;
     for (i = 0; i < bh_arr_length(program->funcs); i++) {

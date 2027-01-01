@@ -5040,6 +5040,7 @@ static void emit_foreign_function(OnyxWasmModule* mod, AstFunction* fd) {
                 ONYX_ERROR(local->token->pos, Error_Critical, "Unsupported #ffi parameter '%s'.", type_get_name(mod->context, local->type));
                 return;
             }
+            if (fd->ffi_fixed_count == i + 1) bh_buffer_write_byte(&signature, '|');
         }
         bh_buffer_write_byte(&signature, ')');
         Type *result = fd->type->Function.return_type;
@@ -5049,13 +5050,13 @@ static void emit_foreign_function(OnyxWasmModule* mod, AstFunction* fd) {
                 type_get_name(mod->context, result));
             return;
         }
-        b32 records = signature.length > count + 2;
+        b32 records = memchr(signature.data, '{', signature.length) != NULL;
         if (records && memchr(signature.data, 'z', signature.length)) {
             ONYX_ERROR(fd->token->pos, Error_Critical, "Use separate pointer and length arguments with native records.");
             return;
         }
         name = bh_aprintf(mod->context->gp_alloc, "%b:%d%b", foreign_import->text, foreign_import->length,
-                          records ? 3 : 2, signature.data, signature.length);
+                          fd->ffi_fixed_count ? 4 : records ? 3 : 2, signature.data, signature.length);
 
     } else {
         module = bh_aprintf(mod->context->gp_alloc, "%b", foreign_module->text, foreign_module->length);

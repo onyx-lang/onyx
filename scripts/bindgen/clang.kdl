@@ -1,7 +1,6 @@
 bindings "clang" {
-    // The adapter links libclang. Its handle also exposes the C API.
     header "clang-c/Index.h"
-    library "onyx_bindgen"
+    library "clang"
     output "direct.onyx"
     include "clang_createIndex" "clang_disposeIndex" "clang_disposeTranslationUnit"
     include "clang_getNumDiagnostics" "clang_getDiagnostic" "clang_getDiagnosticSeverity"

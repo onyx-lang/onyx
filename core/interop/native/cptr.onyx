@@ -140,10 +140,12 @@ cptr.format :: (output: &conv.Format_Output, format: &conv.Format, p: &cptr($T))
         __cptr_extract_str :: (x: u64, dest: [] u8) -> u32 ---
 
         //
-        // The equivalent write instructions are pusposefully left out.
-        // Until a VERY CONVINCING REASON as to why they must be included
-        // arises, including them is more of a security vulnerability than
-        // I am willing to have.
-        //
+        // Writes require the trusted native FFI dispatcher.
     }
+}
+
+cptr.read_at :: cptr.at
+cptr.write :: ffi.write
+cptr.write_at :: (this: cptr($T), index: i32, value: T) {
+    ffi.write(this + index, value);
 }

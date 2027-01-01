@@ -39,26 +39,25 @@ declare :: (name, body: str) -> str {
     return name
 }
 
-check_function :: (t: &clang.Type) {
+check_function :: (t: &clang.Type, direct := false) {
     if t.kind != .FunctionProto {
-        unsupported("expected a fixed C prototype")
+        unsupported("expected a C prototype")
         return
     }
-    if clang.bg_variadic(t) != 0 do unsupported("variadic function")
-    if clang.bg_count(t) > 64 do unsupported("more than 64 arguments")
-    if clang.bg_convention(t) > 1 do unsupported("unsupported calling convention")
+    if clang.clang_isFunctionTypeVariadic(*t) != 0 && (!direct || clang.clang_getNumArgTypes(*t) == 0) do unsupported("variadic callback or missing fixed argument")
+    if clang.clang_getNumArgTypes(*t) > 64 do unsupported("more than 64 arguments")
+    if clang.clang_getFunctionTypeCallingConv(*t) > 1 do unsupported("unsupported calling convention")
 }
 
 enum_type :: (decl: &clang.Cursor) -> str {
-    backing: clang.Type
-    clang.bg_backing(decl, &backing)
+    backing := clang.clang_getEnumDeclIntegerType(*decl)
     base := convert(backing)
     if base == "" do return ""
     buf: dyn_str
     str.concat(&buf, "enum (", base, ") {\n")
     for &c in children(decl) {
         if c.kind != clang.EnumConstantDecl do continue
-        value := tprintf("{}", clang.bg_unsigned_value(c)) if base[0] == 'u' else tprintf("{}", clang.bg_value(c))
+        value := tprintf("{}", clang.clang_getEnumConstantDeclUnsignedValue(*c)) if base[0] == 'u' else tprintf("{}", clang.clang_getEnumConstantDeclValue(*c))
         str.concat(&buf, "    ", identifier(c->name()), " :: ", value, ";\n")
     }
     buf << '}'
@@ -69,9 +68,8 @@ callback_type :: (name: str, t: &clang.Type) -> str {
     check_function(t)
     if problem != "" || identifier(name) == "" do return ""
     params: [..] str
-    for i in 0 .. clang.bg_count(t) {
-        arg: clang.Type
-        clang.bg_arg(t, i, &arg)
+    for i in 0 .. clang.clang_getNumArgTypes(*t) {
+        arg := clang.clang_getArgType(*t, i)
         params << convert(arg)
     }
     result := convert(t->result())
@@ -113,15 +111,13 @@ convert :: (input: clang.Type, rule := "", indirect := false, callback_name := "
             return native
         }
         case .Enum, .Record {
-            decl: clang.Cursor
-            clang.bg_declaration(&t, &decl)
+            decl := clang.clang_getTypeDeclaration(t)
             if t.kind == .Enum do return enum_type(&decl)
             return record_type(&t, &decl, indirect)
         }
         case .ConstantArray {
-            elem: clang.Type
-            clang.bg_element(&t, &elem)
-            return tprintf("[{}] {}", clang.bg_length(&t), convert(elem))
+            elem := clang.clang_getArrayElementType(t)
+            return tprintf("[{}] {}", clang.clang_getArraySize(t), convert(elem))
         }
         case .Void do return "void"
         case .Bool do return "bool"
@@ -130,7 +126,7 @@ convert :: (input: clang.Type, rule := "", indirect := false, callback_name := "
         case .Char_S do return "u8" if indirect else "i8"
         case .Char_U do return "u8"
         case .SChar, .Short, .Int, .Long, .LongLong, .UChar, .UShort, .UInt, .ULong, .ULongLong {
-            size := clang.bg_size(&t)
+            size := clang.clang_Type_getSizeOf(t)
             if size == 1 || size == 2 || size == 4 || size == 8 {
                 return tprintf("{}{}", "i" if cast(i32)t.kind >= cast(i32)clang.Kind.SChar else "u", size * 8)
             }
@@ -186,9 +182,8 @@ context_bridge :: (input: clang.Type, param: str) -> (str, str) {
     fn := t->pointee()
     types, params, args: [..] str
     slot := -1
-    for i in 0 .. clang.bg_count(&fn) {
-        ty: clang.Type
-        clang.bg_arg(&fn, i, &ty)
+    for i in 0 .. clang.clang_getNumArgTypes(fn) {
+        ty := clang.clang_getArgType(fn, i)
         native := convert(ty)
         name := tprintf("a{}", i)
         params << tprintf("{}: {}", name, native)
@@ -213,9 +208,10 @@ context_bridge :: (input: clang.Type, param: str) -> (str, str) {
 emit_function :: (name: str, cursor: &clang.Cursor) {
     public := public_name(name)
     ty := cursor->type()
-    check_function(&ty)
+    check_function(&ty, true)
+    variadic := clang.clang_isFunctionTypeVariadic(ty) != 0
     if problem != "" do return
-    if clang.bg_linkage(cursor) != clang.ExternalLinkage || clang.bg_inlined(cursor) != 0 {
+    if clang.clang_getCursorLinkage(*cursor) != clang.ExternalLinkage || clang.clang_Cursor_isFunctionInlined(*cursor) != 0 {
         unsupported("expected an external function with a linkable symbol")
         return
     }
@@ -230,9 +226,8 @@ emit_function :: (name: str, cursor: &clang.Cursor) {
     data_slot := -1
     types: [..] str
     strings: [..] i32
-    for i in 0 .. clang.bg_count(&ty) {
-        c: clang.Cursor
-        clang.bg_param(cursor, i, &c)
+    for i in 0 .. clang.clang_getNumArgTypes(ty) {
+        c := clang.clang_Cursor_getArgument(*cursor, i)
         arg := c->name()
         rule := Rule.{}
         for &r in rules {
@@ -247,9 +242,9 @@ emit_function :: (name: str, cursor: &clang.Cursor) {
         args << identifier(arg)
         ty_arg := c->type()
         canon := ty_arg->canonical()
-        if auto_strings && rule.kind == "" && canon.kind == .Pointer {
+        if !variadic && auto_strings && rule.kind == "" && canon.kind == .Pointer {
             child := canon->pointee()
-            if (child.kind == .Char_S || child.kind == .Char_U) && clang.bg_is_const(&child) != 0 {
+            if (child.kind == .Char_S || child.kind == .Char_U) && clang.clang_isConstQualifiedType(child) != 0 {
                 rule.kind = "cstr"
                 strings << i
             }
@@ -271,16 +266,30 @@ emit_function :: (name: str, cursor: &clang.Cursor) {
         }
     }
     if problem != "" do return
+    if variadic {
+        if auto >= 0 do fail("variadic functions require explicit callback pointers")
+        tail := "args"
+        while true {
+            for arg in args {
+                if arg == tail {
+                    tail = tprintf("{}_", tail)
+                    continue continue
+                }
+            }
+            break
+        }
+        params << tprintf("{}: ..any", tail)
+    }
     if userdata != "" {
         for i in 0 .. args.count {
-            c: clang.Cursor
-            clang.bg_param(cursor, i, &c)
+            c := clang.clang_Cursor_getArgument(*cursor, i)
             if c->name() == userdata do data_slot = i
         }
         if data_slot < 0 || types[data_slot] != "cptr(void)" do fail("userdata requires a void * parameter")
     }
     for symbol in optionals {
         if symbol != name do continue
+        if variadic do types << "..any"
         if auto >= 0 do fail("optional symbols require explicit callback pointers")
         sig := tprintf("#type ({}) -> {}", str.join(types, ", "), result)
         str.concat(&overloads, public, " :: () => ffi.optional(", quoted(library), ", ", quoted(name), ", ", sig, ")\n\n")

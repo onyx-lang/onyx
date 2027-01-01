@@ -63,8 +63,9 @@ configure :: (root: &kdl.Node, base: str) {
     flags << "-x"
     flags << "c"
     flags << tprintf("-I{}", base)
-    resources := clang.bg_resources()
-    if resources.data != 0 do flags << tprintf("-resource-dir={}", resources->copy_str(context.temp_allocator))
+    #if #defined(clang.resources) {
+        if clang.resources != "" do flags << tprintf("-resource-dir={}", clang.resources)
+    }
     target := ""
     for node in root.children {
         key := node.node
@@ -201,10 +202,9 @@ configure :: (root: &kdl.Node, base: str) {
     }
 }
 
-// The visitor receives a pointer to a stack-local CXCursor. Copy it before
-// returning to libclang. The underlying AST lives until TU disposal.
-visit :: (p: cptr(clang.Cursor)) {
-    c := p->read()
+// Cursors arrive by value. Their AST remains valid until TU disposal.
+visit :: (input: clang.Cursor) {
+    c := input
     if c.kind == clang.VarDecl && macros.count > 0 {
         name := c->name()
         for &m in macros do if name == tprintf("onyx_bg_{}", m.name) do m.cursor = c
@@ -238,8 +238,8 @@ visit :: (p: cptr(clang.Cursor)) {
     }
 }
 
-discover :: (p: cptr(clang.Cursor)) {
-    c := p->read()
+discover :: (input: clang.Cursor) {
+    c := input
     if c.kind == clang.EnumDecl {
         for &member in children(&c) {
             if member.kind == clang.EnumConstantDecl do select_constant(member)
@@ -293,9 +293,8 @@ main :: () {
         scan := clang.bg_parse(index, headers.data, argv.data, argv.count, 1)
         if scan.data == 0 do fail("cannot scan preprocessing record")
         defer clang.clang_disposeTranslationUnit(scan)
-        root: clang.Cursor
-        clang.bg_root(scan, &root)
-        clang.bg_children(&root, ffi.cached(discover)->unwrap())
+        root := clang.clang_getTranslationUnitCursor(scan)
+        clang.bg_children(&root, discover)
         headers.count -= 1
     }
     // Each expression gets its own presumed source line for diagnostics.
@@ -311,15 +310,14 @@ main :: () {
         severity := clang.clang_getDiagnosticSeverity(d)
         if severity == .CXDiagnostic_Error || severity == .CXDiagnostic_Fatal {
             s: clang.String
-            clang.bg_diagnostic(d, &s)
+            s = clang.clang_formatDiagnostic(d, clang.clang_defaultDiagnosticDisplayOptions())
             line := clang.bg_probe_line(d)
             if !permissive || line <= 0 || line > macros.count do fail(s->take())
             macros[line-1].error = s->take()
         }
     }
-    root: clang.Cursor
-    clang.bg_root(unit, &root)
-    clang.bg_children(&root, ffi.cached(visit)->unwrap())
+    root := clang.clang_getTranslationUnitCursor(unit)
+    clang.bg_children(&root, visit)
     if selected.count == 0 && macros.count == 0 do fail("no matching declarations")
     constants := 0
     functions := 0

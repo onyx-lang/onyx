@@ -1629,6 +1629,7 @@ struct AstFunction {
     b32 is_exported        : 1;
     b32 is_foreign         : 1;
     b32 is_foreign_ffi : 1;
+    u32 ffi_fixed_count : 8; // Fixed prefix of a specialized C variadic import.
     b32 is_object_link     : 1;
     b32 is_intrinsic       : 1;
 

@@ -8,7 +8,7 @@ struct FFICall {
     ffi_type *args[FFI_MAX_SLOTS];
     char codes[FFI_MAX_SLOTS];
     char result;
-    unsigned record_count;
+    unsigned fixed, record_count;
     ffi_type **elements;
     ffi_type records[];
 };
@@ -75,7 +75,7 @@ static ffi_type *native_type(FFICall *call, const char **cursor, unsigned depth)
     return record;
 }
 
-static FFICall *prepare_call(wasm_functype_t *ft, const char *sig, b32 indirect) {
+static FFICall *prepare_call(wasm_functype_t *ft, const char *sig, b32 indirect, b32 callback) {
     if (indirect && *sig != 'p') return NULL;
     size_t n = strlen(sig), records = 0, ends = 0;
     for (const char *s = sig; *s; s++) {
@@ -92,6 +92,12 @@ static FFICall *prepare_call(wasm_functype_t *ft, const char *sig, b32 indirect)
     if (indirect) *w++ = *sig++;
     unsigned count = 0, params = 0;
     while (*sig && *sig != ')') {
+        if (*sig == '|') {
+            if (!count || call->fixed) goto fail;
+            call->fixed = count;
+            sig++;
+            continue;
+        }
         if (params++ >= FFI_MAX_ARGS) goto fail;
         if (*sig == 'z') {
             *w++ = *sig++;
@@ -104,7 +110,12 @@ static FFICall *prepare_call(wasm_functype_t *ft, const char *sig, b32 indirect)
         call->codes[count] = *sig;
         *w++ = *sig == '{' ? 'g' : *sig;
         call->args[count] = native_type(call, &sig, 0);
-        if (!call->args[count++]) goto fail;
+        if (!call->args[count]) goto fail;
+        if (call->fixed) {
+            if (call->codes[count] == 'f') call->args[count] = &ffi_type_double;
+            if (strchr("BcCsS", call->codes[count])) call->args[count] = &ffi_type_sint32;
+        }
+        count++;
     }
     if (*sig++ != ')' || !*sig || *sig == 'g') goto fail;
     call->result = *sig;
@@ -117,7 +128,11 @@ static FFICall *prepare_call(wasm_functype_t *ft, const char *sig, b32 indirect)
     *w = sret ? 'v' : call->result;
     wasm[0] = 'g';
     if (ft && !ffi_matches(ft, sret ? wasm : wasm + 1)) goto fail;
-    if (ffi_prep_cif(&call->cif, FFI_DEFAULT_ABI, count, result, call->args) != FFI_OK) goto fail;
+    ffi_status status = call->fixed
+        ? ffi_prep_cif_var(&call->cif, FFI_DEFAULT_ABI, call->fixed, count, result, call->args)
+        : ffi_prep_cif(&call->cif, FFI_DEFAULT_ABI, count, result, call->args);
+    if (status != FFI_OK) goto fail;
+    if (callback) return call;
     call->plan = ffi_call_plan_alloc(&call->cif);
     if (!call->plan) goto fail;
     return call;
@@ -142,17 +157,33 @@ static wasm_trap_t *invoke_call(void *env, const wasm_val_vec_t *args, wasm_val_
     }
     // All supported hosts are little endian. The low bytes of a Wasm
     // slot carry the native scalar or 64-bit pointer representation.
-    void *argv[FFI_MAX_SLOTS], *pointers[FFI_MAX_SLOTS];
+    void *argv[FFI_MAX_SLOTS];
+    union { void *ptr; double f64; i32 integer; } scratch[FFI_MAX_SLOTS];
     for (unsigned i = 0; i < call->cif.nargs; i++, a++) {
+        if (call->fixed && i >= call->fixed) {
+            char code = call->codes[i];
+            if (code == 'f') {
+                scratch[i].f64 = a->of.f32;
+                argv[i] = &scratch[i].f64;
+                continue;
+            }
+            if (strchr("BcCsS", code)) {
+                wasm_val_t value = *a;
+                normalize_value(&value, code);
+                scratch[i].integer = value.of.i32;
+                argv[i] = &scratch[i].integer;
+                continue;
+            }
+        }
         switch (call->codes[i]) {
             case '{':
                 argv[i] = ffi_memory(a->of.i32, call->args[i]->size);
                 if (!argv[i]) return ffi_error("Invalid native record address");
                 break;
             case 'g':
-                pointers[i] = ffi_memory(a->of.i32, 1);
-                if (a->of.i32 && !pointers[i]) return ffi_error("Invalid guest address");
-                argv[i] = &pointers[i];
+                scratch[i].ptr = ffi_memory(a->of.i32, 1);
+                if (a->of.i32 && !scratch[i].ptr) return ffi_error("Invalid guest address");
+                argv[i] = &scratch[i].ptr;
                 break;
             default: argv[i] = (void *) &a->of;
         }
