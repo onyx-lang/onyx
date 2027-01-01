@@ -22,7 +22,7 @@ struct OnyxLibrary;
 extern const struct OnyxLibrary *onyx_library_get_ovm(void);
 OVM_USED static const struct OnyxLibrary *(*const ovm_keep_dl_library)(void) = onyx_library_get_ovm;
 
-static bool module_build(wasm_module_t *module, const wasm_byte_vec_t *binary) {
+static bool module_build(wasm_module_t *module, const wasm_byte_vec_t *binary, bool defer_jit) {
     if (!binary || !binary->data || binary->size < 8) return false;
     if (memcmp(binary->data, "\0asm", 4) != 0) return false;
     if (binary->data[4] != 1 || binary->data[5] != 0 || binary->data[6] != 0 || binary->data[7] != 0) {
@@ -76,7 +76,7 @@ static bool module_build(wasm_module_t *module, const wasm_byte_vec_t *binary) {
         ovm_load_dynsym(module);
         ovm_aot_image_t *aot = ovm_jit_get_aot_image();
         if (aot) ovm_jit_bind_aot(module->program, aot);
-        else ovm_jit_compile_program(engine->engine, module->program);
+        else if (!defer_jit) ovm_jit_compile_program(engine->engine, module->program);
     }
 
     return true;
@@ -126,12 +126,12 @@ wasm_module_t *ovm_parse_dylib(wasm_store_t *store, const wasm_byte_vec_t *binar
         if (!module->debug_info) { free(module); return NULL; }
         debug_info_init(module->debug_info);
     }
-    if (module_build(module, binary)) return module;
+    if (module_build(module, binary, false)) return module;
     wasm_module_delete(module);
     return NULL;
 }
 
-wasm_module_t *wasm_module_new(wasm_store_t *store, const wasm_byte_vec_t *binary) {
+static wasm_module_t *new_module(wasm_store_t *store, const wasm_byte_vec_t *binary, bool defer_jit) {
     (void) ovm_keep_dl_library;
 
     wasm_module_t *module = bh_alloc(store->engine->store->arena_allocator, sizeof(*module));
@@ -147,7 +147,7 @@ wasm_module_t *wasm_module_new(wasm_store_t *store, const wasm_byte_vec_t *binar
         store->engine->engine->debug->info = module->debug_info;
     }
 
-    bool success = module_build(module, binary);
+    bool success = module_build(module, binary, defer_jit);
     if (!success) {
         if (store->engine->engine->debug && store->engine->engine->debug->info == module->debug_info) {
             store->engine->engine->debug->info = NULL;
@@ -156,6 +156,14 @@ wasm_module_t *wasm_module_new(wasm_store_t *store, const wasm_byte_vec_t *binar
         return NULL;
     }
     return module;
+}
+
+wasm_module_t *wasm_module_new(wasm_store_t *store, const wasm_byte_vec_t *binary) {
+    return new_module(store, binary, false);
+}
+
+wasm_module_t *ovm_process_module_new(wasm_store_t *store, const wasm_byte_vec_t *binary) {
+    return new_module(store, binary, true);
 }
 
 void wasm_module_delete(wasm_module_t *module) {
@@ -197,5 +205,5 @@ void wasm_module_exports(const wasm_module_t *module, wasm_exporttype_vec_t *out
 }
 
 bool ovm_module_has_jit(const wasm_module_t *module) {
-    return module->program && module->program->jit_exec;
+    return module->program && module->program->jit.mem;
 }

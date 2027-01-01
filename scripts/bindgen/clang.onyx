@@ -110,7 +110,11 @@ String.take :: (s: String) -> str {
 Cursor.name :: (c: &Cursor) => clang_getCursorSpelling(*c)->take()
 Cursor.type :: (x: &Cursor) => clang_getCursorType(*x)
 Type.spelling :: (t: &Type) => clang_getTypeSpelling(*t)->take()
-Type.canonical :: (x: &Type) => clang_getCanonicalType(*x)
+Type.canonical :: (x: &Type) -> Type {
+    // Built-in scalar types are already canonical.
+    if cast(i32)x.kind >= 2 && cast(i32)x.kind <= 22 do return *x
+    return clang_getCanonicalType(*x)
+}
 Type.pointee :: (x: &Type) => clang_getPointeeType(*x)
 Type.result :: (x: &Type) => clang_getResultType(*x)
 

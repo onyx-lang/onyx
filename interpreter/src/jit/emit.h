@@ -53,7 +53,24 @@ typedef struct ovm_emit_buf_t {
     i32 nested_off;
     i32 aot;
     bool embedded;
+    const ovm_jit_bindings_t *bindings;
 } ovm_emit_buf_t;
+
+// Fuse PARAM [PARAM] CALL only within one function. Keep the original
+// instructions as the slow path for null pointers and worker instances.
+static inline int ovm_native_access(ovm_emit_buf_t *b, ovm_program_t *p, i32 idx) {
+    if (!b->bindings || !b->bindings->widths || b->embedded || b->aot) return 0;
+    i32 end = b->func_start_ovmi + b->ninstr;
+    if (idx + 2 >= end) return 0;
+    int n = OVM_INSTR_INSTR(p->code[idx+1]) == OVMI_PARAM ? 2 : 1;
+    if (idx + n + 1 >= end) return 0;
+    ovm_instr_t call = p->code[idx+n];
+    if (OVM_INSTR_INSTR(call) != OVMI_CALL || (u32)call.a >= bh_arr_length(p->funcs)) return 0;
+    int width = b->bindings->widths[call.a];
+    if (n == 1 && width > 0 && call.r >= 0) return width;
+    if (n == 2 && width < 0 && call.r < 0) return width;
+    return 0;
+}
 
 void ovm_emit_init(ovm_emit_buf_t *buf);
 void ovm_emit_free(ovm_emit_buf_t *buf);

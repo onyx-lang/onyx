@@ -12,8 +12,8 @@ children :: (cursor: &clang.Cursor) -> [] clang.Cursor {
 
 record_type :: (t: &clang.Type, decl: &clang.Cursor, indirect: bool) -> str {
     name := identifier(decl->name())
-    for d in declarations {
-        if d.name == name && (indirect || d.body != "struct {}") do return name
+    if d := find_declaration(name); d != null {
+        if indirect || d.body != "struct {}" do return name
     }
     if indirect do return declare(name, "struct {}")
     if decl.kind != clang.StructDecl do return unsupported(tprintf("unsupported union {}", name))
@@ -52,8 +52,8 @@ record_type :: (t: &clang.Type, decl: &clang.Cursor, indirect: bool) -> str {
         " || alignof ", name, " != ", tprintf("{}", alignment),
         " {\n    #error \"Incompatible C layout for ", name, "\"\n}")
     // A pointer to the same type may have introduced an opaque tag first.
-    for &d in declarations {
-        if d.name == name && d.body == "struct {}" {
+    if d := find_declaration(name); d != null {
+        if d.body == "struct {}" {
             d.body = body
             return name
         }

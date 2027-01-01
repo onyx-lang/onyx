@@ -3,6 +3,11 @@ use clang
 
 Declaration :: struct { name, body: str }
 declarations: [..] Declaration
+declaration_index: Map(str, i32)
+find_declaration :: (name: str) -> &Declaration {
+    if i := declaration_index->get_ptr(name); i != null do return &declarations[*i]
+    return null
+}
 public_imports: dyn_str
 raw_imports: dyn_str
 overloads: dyn_str
@@ -30,11 +35,11 @@ compact :: (s: str) -> str {
 }
 
 declare :: (name, body: str) -> str {
-    for d in declarations {
-        if d.name != name do continue
+    if d := find_declaration(name); d != null {
         if d.body != body do fail(tprintf("conflicting declarations for {}", name))
         return name
     }
+    declaration_index[name] = declarations.count
     declarations << Declaration.{identifier(name), body}
     return name
 }
@@ -77,10 +82,12 @@ callback_type :: (name: str, t: &clang.Type) -> str {
     return declare(name, tprintf("#type ffi.Fn({})", proc))
 }
 
-convert :: (input: clang.Type, rule := "", indirect := false, callback_name := "") -> str {
+// The generator handles one target ABI per invocation.
+#local integer_names: [32] str
+convert :: (input: clang.Type, rule := "", indirect := false, callback_name := "", canonical := clang.Type.{}) -> str {
     if problem != "" do return ""
     source := input
-    t := source->canonical()
+    t := source->canonical() if canonical.kind == .Invalid else canonical
     if rule != "" && t.kind != .Pointer do fail(tprintf("{} requires a pointer", rule))
     switch t.kind {
         case .Pointer {
@@ -101,7 +108,8 @@ convert :: (input: clang.Type, rule := "", indirect := false, callback_name := "
             if elem.kind == .Invalid do elem = child
             inner := convert(elem, indirect=rule != "guest")
             if rule == "guest" do return "rawptr" if inner == "void" else tprintf("&{}", inner)
-            native := tprintf("cptr({})", inner)
+            native := str.concat(context.temp_allocator, "cptr(", inner, ")")
+            if aliases.count == 0 do return native
             key := compact(source->spelling())
             for &a in aliases {
                 if a.spelling != key do continue
@@ -126,16 +134,20 @@ convert :: (input: clang.Type, rule := "", indirect := false, callback_name := "
         case .Char_S do return "u8" if indirect else "i8"
         case .Char_U do return "u8"
         case .SChar, .Short, .Int, .Long, .LongLong, .UChar, .UShort, .UInt, .ULong, .ULongLong {
+            kind := cast(i32)t.kind
+            if integer_names[kind] != "" do return integer_names[kind]
             size := clang.clang_Type_getSizeOf(t)
             if size == 1 || size == 2 || size == 4 || size == 8 {
-                return tprintf("{}{}", "i" if cast(i32)t.kind >= cast(i32)clang.Kind.SChar else "u", size * 8)
+                integer_names[kind] = tprintf("{}{}", "i" if kind >= cast(i32)clang.Kind.SChar else "u", size * 8)
+                return integer_names[kind]
             }
         }
     }
     return unsupported(tprintf("unsupported C type {}", source->spelling()))
 }
 
-public_names: [..] str
+public_names: Map(str, bool)
+pending_name: str
 public_name :: (name: str) -> str {
     s := name
     if strip_prefix != "" && str.starts_with(s, strip_prefix) do s = s[strip_prefix.count .. s.count]
@@ -148,8 +160,8 @@ public_name :: (name: str) -> str {
         }
         s = buf
     }
-    for prev in public_names do if prev == s do fail(tprintf("duplicate public name {}", s))
-    public_names << identifier(s)
+    if public_names->has(s) do fail(tprintf("duplicate public name {}", s))
+    pending_name = identifier(s)
     return s
 }
 
@@ -157,7 +169,7 @@ public_name :: (name: str) -> str {
 // records that were expanded while traversing its signature.
 try_emit :: (entry: &Selection, constant: bool) -> bool {
     problem = entry.error
-    before := public_names.count
+    pending_name = ""
     snapshot: [..] Declaration
     if permissive do snapshot = Array.make(declarations)
     defer delete(&snapshot)
@@ -165,10 +177,13 @@ try_emit :: (entry: &Selection, constant: bool) -> bool {
         if constant do emit_constant(entry.name, &entry.cursor)
         else do emit_function(entry.name, &entry.cursor)
     }
-    if problem == "" do return true
+    if problem == "" {
+        if pending_name != "" do public_names[pending_name] = true
+        return true
+    }
+    for i in snapshot.count .. declarations.count do declaration_index->remove(declarations[i].name)
     declarations.count = snapshot.count
     for d, i in snapshot do declarations[i] = d
-    public_names.count = before
     printf("bindgen: {}skipped {}\n", location, problem)
     skipped += 1
     return false
@@ -250,10 +265,10 @@ emit_function :: (name: str, cursor: &clang.Cursor) {
             }
         }
         label := tprintf("{}_{}_Callback", name, arg) if rule.kind == "callback" else ""
-        native := convert(ty_arg, rule.kind, callback_name=label)
+        native := convert(ty_arg, rule.kind, callback_name=label, canonical=canon)
         if problem != "" do return
         types << native
-        params << tprintf("{}: {}", arg, native)
+        params << str.concat(context.temp_allocator, arg, ": ", native)
         if rule.retained do notes << tprintf("/// Unregister {} before releasing its owner.\n", arg)
         if rule.both {
             if auto >= 0 do fail("only one automatic callback per function")

@@ -37,6 +37,11 @@ location: str
 headers: dyn_str
 flags: [..] str
 selected: [..] Selection
+selection_index: Map(str, i32)
+select_function :: (entry: Selection) {
+    selection_index[entry.name] = selected.count
+    selected << entry
+}
 prefixes: [..] str
 include_headers: [..] str
 excluded: [..] str
@@ -163,8 +168,8 @@ configure :: (root: &kdl.Node, base: str) {
             case "include", "optional" {
                 for name in values {
                     if key == "optional" do optionals << name
-                    for entry in selected do if entry.name == name do continue continue
-                    selected << Selection.{name=identifier(name)}
+                    if selection_index->has(name) do continue
+                    select_function(.{name=identifier(name)})
                 }
             }
             case "alias" {
@@ -224,11 +229,9 @@ visit :: (input: clang.Cursor) {
     }
     if c.kind != clang.FunctionDecl do return
     name := c->name()
-    for &entry in selected {
-        if entry.name == name {
-            entry.cursor = c
-            return
-        }
+    if idx := selection_index->get_ptr(name); idx != null {
+        selected[*idx].cursor = c
+        return
     }
     for skip in excluded do if skip == name do return
     if include_headers.count > 0 {
@@ -238,14 +241,14 @@ visit :: (input: clang.Cursor) {
         base := os.Path.basename(native_path(file->take()))
         for header in include_headers {
             if header == base {
-                selected << Selection.{name, c}
+                select_function(.{name, c})
                 return
             }
         }
     }
     for prefix in prefixes {
         if str.starts_with(name, prefix) {
-            selected << Selection.{name, c}
+            select_function(.{name, c})
             return
         }
     }

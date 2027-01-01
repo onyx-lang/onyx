@@ -4959,9 +4959,8 @@ static void emit_foreign_function(OnyxWasmModule* mod, AstFunction* fd) {
             ONYX_ERROR(fd->token->pos, Error_Critical, "%s", error);
             return;
         }
-        b32 records = memchr(signature.data, '{', signature.length) != NULL;
-        name = bh_aprintf(mod->context->gp_alloc, "%b:%d%b", foreign_import->text, foreign_import->length,
-                          fd->ffi_fixed_count ? 4 : records ? 3 : 2, signature.data, signature.length);
+        name = bh_aprintf(mod->context->gp_alloc, "%b:%b", foreign_import->text, foreign_import->length,
+                          signature.data, signature.length);
 
     } else {
         module = bh_aprintf(mod->context->gp_alloc, "%b", foreign_module->text, foreign_module->length);

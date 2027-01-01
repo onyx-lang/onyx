@@ -5,6 +5,14 @@
 
 void ovm_engine_set_jit_enabled(ovm_engine_t *engine, b32 enabled);
 void ovm_jit_compile_program(ovm_engine_t *engine, ovm_program_t *program);
+// Borrowed for the duration of compilation. Only a linked process instance
+// supplies native memory widths and scalar adapter requests.
+typedef struct {
+    ovm_state_t *owner;
+    const i8 *widths;
+    struct ovm_native_request *adapters;
+} ovm_jit_bindings_t;
+void ovm_jit_compile_bound(ovm_engine_t *, ovm_program_t *, const ovm_jit_bindings_t *);
 void ovm_jit_compile_added(ovm_engine_t *engine, ovm_program_t *program, i32 begin, i32 end, ovm_jit_span_t *span);
 
 typedef u64 (*ovm_jit_fn_t)(ovm_engine_t *engine, ovm_state_t *state, ovm_program_t *program);

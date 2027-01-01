@@ -5,6 +5,33 @@
 // Keep engine, store and instance layouts private to the interpreter.
 #include "wasm.h"
 #include <stdbool.h>
+#include "ovm_values.h"
+
+// Direct bindings still have a Wasm type and a C API entry point. Only
+// bindings created by the host can opt into receiving OVM slots.
+typedef wasm_trap_t *(*ovm_raw_fn)(void *, const ovm_value_t *, ovm_value_t *);
+wasm_func_t *ovm_raw_func_new(wasm_store_t *, const wasm_functype_t *, ovm_raw_fn, void *);
+// Width in bytes, negative for stores. These capabilities are supplied
+// by the trusted host after validating the import's exact Wasm type.
+wasm_func_t *ovm_memory_func_new(wasm_store_t *, const wasm_functype_t *, ovm_raw_fn, int width);
+
+typedef struct wasm_ovm_binding ovm_guest_target;
+ovm_guest_target *ovm_guest_resolve(wasm_func_t *);
+wasm_trap_t *ovm_guest_call(ovm_guest_target *, ovm_value_t *, unsigned, ovm_value_t *);
+
+// Optional, register-only native adapters for the trusted process runner.
+// Each entry stays null until its program is published and dies with it.
+typedef void (*ovm_native_adapter)(const ovm_value_t *, ovm_value_t *, void *);
+typedef struct ovm_native_request {
+    const char *signature;
+    ovm_native_adapter entry;
+    struct ovm_native_request *next;
+    i32 offset;
+} ovm_native_request;
+
+// The process runner defers JIT emission until the instance has real imports.
+wasm_module_t *ovm_process_module_new(wasm_store_t *, const wasm_byte_vec_t *);
+void ovm_compile_process(wasm_instance_t *, bool specialize, ovm_native_request *adapters);
 
 void wasm_config_enable_debug(wasm_config_t *config, bool enabled);
 void wasm_config_enable_jit(wasm_config_t *config, bool enabled);

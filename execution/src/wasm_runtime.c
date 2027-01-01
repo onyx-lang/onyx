@@ -110,6 +110,9 @@ typedef struct LinkLibraryContext {
     bh_buffer wasm_bytes;
     bh_arr(char *) library_paths;
     const char *ffi_source, *ffi_end;
+#ifdef USE_FFI
+    ovm_native_request *adapters;
+#endif
 } LinkLibraryContext;
 
 // Only the process runner supports original libraries with a global runtime.
@@ -413,6 +416,11 @@ static b32 link_wasm_imports(
 #ifdef USE_FFI
         if (wasm_name_equals_string(module_name, "onyx:ffi")) {
             wasm_functype_t *ft = wasm_externtype_as_functype((wasm_externtype_t *) wasm_importtype_type(module_imports.data[i]));
+            wasm_func_t *scalar = ffi_scalar_memory(import_name, ft, 1);
+            if (scalar) {
+                import = wasm_func_as_extern(scalar);
+                goto import_found;
+            }
             if (!wasm_name_equals_string(import_name, "dispatch") || !ffi_matches(ft, "iliii)l")) {
                 fprintf(stderr, "Invalid onyx:ffi import.\n");
                 wasm_importtype_vec_delete(&module_imports);
@@ -466,7 +474,14 @@ static b32 link_wasm_imports(
             for (NativeBinding *b = *library; b->runtime; b++) {
                 WasmFuncDefinition *cf = &b->def;
                 if (wasm_name_equals_string(module_name, cf->module_name) && wasm_name_equals_string(import_name, cf->import_name)) {
-                    wasm_func_t *wasm_func = wasm_func_from_definition(b, &b->def);
+                    wasm_func_t *wasm_func = NULL;
+#ifdef USE_FFI
+                    if (wasm_name_equals_string(module_name, "onyx_runtime")) {
+                        wasm_functype_t *ft = wasm_externtype_as_functype((wasm_externtype_t *) wasm_importtype_type(module_imports.data[i]));
+                        wasm_func = ffi_scalar_memory(import_name, ft, 0);
+                    }
+#endif
+                    if (!wasm_func) wasm_func = wasm_func_from_definition(b, &b->def);
                     import = wasm_func_as_extern(wasm_func);
                     goto import_found;
                 }
@@ -595,7 +610,11 @@ b32 onyx_run_wasm_code(bh_buffer wasm_bytes, int argc, char *argv[]) {
     wasm_data.data = (wasm_byte_t *) wasm_bytes.data;
 
     b32 success = 0;
+#ifdef USE_FFI
+    wasm_module = ovm_process_module_new(wasm_store, &wasm_data);
+#else
     wasm_module = wasm_module_new(wasm_store, &wasm_data);
+#endif
     if (!wasm_module) goto end;
 
     wasm_imports = (wasm_extern_vec_t) WASM_EMPTY_VEC;
@@ -604,6 +623,9 @@ b32 onyx_run_wasm_code(bh_buffer wasm_bytes, int argc, char *argv[]) {
     wasm_trap_t* traps = NULL;
     wasm_instance = wasm_instance_new(wasm_store, wasm_module, &wasm_imports, &traps);
     if (!wasm_instance) goto end;
+#ifdef USE_FFI
+    ovm_compile_process(wasm_instance, !getenv("ONYX_FFI_NO_JIT"), lib_ctx.adapters);
+#endif
 
 #ifdef ONYX_USE_OVM
     bh_arr_each(NativeBinding *, library, linkable_functions) {

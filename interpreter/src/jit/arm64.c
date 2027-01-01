@@ -635,6 +635,28 @@ static void a64_emit_call_fast(ovm_emit_buf_t *b, int helper, u64 jit_addr, u64 
     a64_reload_pins(b);
 }
 
+static void a64_native_access(ovm_emit_buf_t *b, ovm_instr_t *ins, i32 idx, int width) {
+    a64_mov64(b, X9, (uintptr_t)b->bindings->owner);
+    a64_cmp(b, 1, X21, X9);
+    i32 worker = a64_bcond_here(b, COND_NE);
+    a64_slot_ld64(b, X8, ins->a);
+    a64_cmp(b, 1, X8, XZR);
+    i32 null_ptr = a64_bcond_here(b, COND_EQ);
+    // ldr[b/h] or str[b/h] w9/x9, [x8]
+    int bytes = width < 0 ? -width : width;
+    u32 size = bytes == 8 ? 3 : bytes == 4 ? 2 : bytes == 2 ? 1 : 0;
+    if (width < 0) {
+        a64_slot_ld64(b, X9, ins[1].a);
+        a64_u32(b, 0x39000109u | (size << 30));
+    } else {
+        a64_u32(b, 0x39400109u | (size << 30));
+        a64_slot_st64(b, X9, ins[1].r);
+    }
+    a64_b_reloc(b, idx + (width < 0 ? 3 : 2));
+    a64_patch_bcond(b, worker);
+    a64_patch_bcond(b, null_ptr);
+}
+
 static void a64_emit_one(ovm_emit_buf_t *b, ovm_program_t *program, i32 idx, ovm_instr_t *ins) {
     u32 op = OVM_INSTR_INSTR(*ins);
     u32 ty = OVM_INSTR_TYPE(*ins);
@@ -817,7 +839,9 @@ static void a64_emit_one(ovm_emit_buf_t *b, ovm_program_t *program, i32 idx, ovm
             a64_u32(b, 0xF829690Au); // str x10, [x8, x9]
             break;
 
-        case OVMI_PARAM:
+        case OVMI_PARAM: {
+            int width = ovm_native_access(b, program, idx);
+            if (width) a64_native_access(b, ins, idx, width);
             a64_ldr_off32(b, X8, X21, OFF_PCNT);
             a64_ldr_off64(b, X9, X21, OFF_PBUF);
             a64_u32(b, 0x8B081129u); // add x9, x9, x8, lsl #4
@@ -826,6 +850,7 @@ static void a64_emit_one(ovm_emit_buf_t *b, ovm_program_t *program, i32 idx, ovm
             a64_add_imm(b, 0, X8, X8, 1);
             a64_str_off32(b, X8, X21, OFF_PCNT);
             break;
+        }
 
         case OVMI_RETURN:
             a64_slot_ld64(b, X1, ins->a);

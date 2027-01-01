@@ -739,6 +739,31 @@ static void x64_emit_cmpset(ovm_emit_buf_t *b, int wide, int cc, i32 r, i32 a, i
     x64_slot_st(b, r, RAX, 0);
 }
 
+static void x64_native_access(ovm_emit_buf_t *b, ovm_instr_t *ins, i32 idx, int width) {
+    x64_mov_imm64(b, RAX, (uintptr_t)b->bindings->owner);
+    x64_cmp_rr(b, R13, RAX, 1);
+    i32 worker = x64_jcc8(b, CC_NE);
+    x64_slot_ld(b, RAX, ins->a, 1);
+    x64_alu_rr(b, 0x85, RAX, RAX, 1); // test rax,rax
+    i32 null_ptr = x64_jcc8(b, CC_E);
+    if (width < 0) {
+        x64_slot_ld(b, RCX, ins[1].a, 1);
+        if (width == -2) x64_u8(b, 0x66);
+        if (width == -8) x64_u8(b, 0x48);
+        x64_u8(b, width == -1 ? 0x88 : 0x89);
+        x64_u8(b, 0x08); // mov [rax], cl/cx/ecx/rcx
+    } else {
+        if (width == 8) x64_u8(b, 0x48);
+        if (width < 4) x64_u8(b, 0x0f);
+        x64_u8(b, width == 1 ? 0xb6 : width == 2 ? 0xb7 : 0x8b);
+        x64_u8(b, 0x08); // mov[zx] ecx/rcx, [rax]
+        x64_slot_st(b, ins[1].r, RCX, 1);
+    }
+    x64_jmp_reloc(b, idx + (width < 0 ? 3 : 2));
+    x64_patch_rel8(b, worker);
+    x64_patch_rel8(b, null_ptr);
+}
+
 static void x64_emit_one(ovm_emit_buf_t *b, ovm_program_t *program, i32 idx, ovm_instr_t *ins) {
     u32 op = OVM_INSTR_INSTR(*ins);
     u32 ty = OVM_INSTR_TYPE(*ins);
@@ -921,7 +946,9 @@ static void x64_emit_one(ovm_emit_buf_t *b, ovm_program_t *program, i32 idx, ovm
             x64_store_disp(b, RAX, ins->r * 16, RCX, 1);
             break;
 
-        case OVMI_PARAM:
+        case OVMI_PARAM: {
+            int width = ovm_native_access(b, program, idx);
+            if (width) x64_native_access(b, ins, idx, width);
             // param_buf[count] is 16-byte ovm_value_t; SIB cannot scale by 16.
             x64_load_disp(b, RAX, R13, OFF_PCNT, 0);
             x64_load_disp(b, RCX, R13, OFF_PBUF, 1);
@@ -933,6 +960,7 @@ static void x64_emit_one(ovm_emit_buf_t *b, ovm_program_t *program, i32 idx, ovm
             x64_alu_imm32(b, RAX, 1, 0, 0);
             x64_store_disp(b, R13, OFF_PCNT, RAX, 0);
             break;
+        }
 
         case OVMI_RETURN:
             x64_slot_ld(b, ARG2, ins->a, 1);

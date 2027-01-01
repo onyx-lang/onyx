@@ -15,6 +15,10 @@ Error :: enum { Open; Missing_Symbol; Unsupported_Signature; Captured_Procedure;
 // Keep in sync with execution/src/ffi.h.
 #local Operation :: enum { Open; Lookup; Close; Cached; Owned; Free; Call; Import; Alloc; Free_Memory; Write; Read; Zero }
 #foreign "onyx:ffi" {
+    #local store8 :: (address: u64, bits: u32) ---
+    #local store16 :: (address: u64, bits: u32) ---
+    #local store32 :: (address: u64, bits: u32) ---
+    #local store64 :: (address: u64, bits: u64) ---
     #local dispatch :: (op: Operation, handle: u64, data: rawptr, length: i32, args: rawptr) -> u64 ---
 }
 
@@ -72,7 +76,29 @@ cstring :: (text: str) -> cptr(u8) {
     return ptr
 }
 
-write :: (ptr: cptr($T), value: T) {
+write :: macro (ptr: cptr($T), value: T) {
+    store8 :: store8
+    store16 :: store16
+    store32 :: store32
+    store64 :: store64
+    write_bytes :: write_bytes
+    use core.intrinsics.wasm
+    #if T == i8 || T == u8 || T == i16 || T == u16 || T == i32 || T == u32 || T == i64 || T == u64 {
+        #if sizeof T == 1 do store8(ptr.data, cast(u32) value)
+        #if sizeof T == 2 do store16(ptr.data, cast(u32) value)
+        #if sizeof T == 4 do store32(ptr.data, cast(u32) value)
+        #if sizeof T == 8 do store64(ptr.data, cast(u64) value)
+    } else {
+        #if T == f32 || T == f64 {
+            #if T == f32 do store32(ptr.data, ~~wasm.reinterpret_f32(value))
+            #if T == f64 do store64(ptr.data, ~~wasm.reinterpret_f64(value))
+        } else {
+            write_bytes(ptr, value)
+        }
+    }
+}
+
+#local write_bytes :: (ptr: cptr($T), value: T) {
     copy := value
     dispatch(.Write, ptr.data, &copy, sizeof T, null)
 }
@@ -134,9 +160,28 @@ signature_of :: (sig: type_expr) -> str #intrinsic "ffi_signature" ---
     return .{Ok=.{addr}}
 }
 
+// Only cache successful borrowed callbacks. A worker must still enter
+// the runner and fail its ownership check on the first lookup.
+#local #thread_local borrowed: [16] struct { index: u32; sig: type_expr; addr: u64 }
+
 /// Borrow a stable trampoline until the process runner unloads this module.
-cached :: (proc: $Sig) -> Result(Fn(Sig), Error) {
-    return wrap(proc, .Cached)
+cached :: macro (proc: $Sig) -> Result(Fn(Sig), Error) {
+    borrowed :: borrowed
+    cache_miss :: cache_miss
+    candidate := proc
+    index := cast(u32) candidate.__funcidx
+    slot := &borrowed[index & 15]
+    if candidate != null_proc && candidate.closure == null && slot.index == index && slot.sig == Sig && slot.addr != 0 {
+        return .{Ok=.{slot.addr}}
+    }
+    return cache_miss(candidate)
+}
+
+#local cache_miss :: (proc: $Sig) -> Result(Fn(Sig), Error) {
+    ptr := wrap(proc, .Cached)?
+    index := cast(u32) proc.__funcidx
+    borrowed[index & 15] = .{index, Sig, ptr.addr}
+    return .{Ok=ptr}
 }
 
 /// Create a separately owned trampoline for a noncapturing procedure.

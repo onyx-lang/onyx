@@ -103,8 +103,7 @@ ovm_program_t *ovm_program_new(ovm_store_t *store) {
     program->code  = NULL;
     program->static_integers = NULL;
     program->static_data  = NULL;
-    program->jit_exec = NULL;
-    program->jit_exec_size = 0;
+    program->jit = (ovm_jit_span_t){0};
     program->func_table = NULL;
     program->dynsyms = NULL;
     program->dylibs = NULL;
@@ -127,6 +126,16 @@ ovm_program_t *ovm_program_new(ovm_store_t *store) {
     return program;
 }
 
+static void release_jit_span(ovm_jit_span_t *span) {
+    if (!span->mem) return;
+#if defined(_BH_WINDOWS)
+    VirtualFree(span->mem, 0, MEM_RELEASE);
+#else
+    munmap(span->mem, (size_t)span->size);
+#endif
+    *span = (ovm_jit_span_t){0};
+}
+
 void ovm_dylib_destroy(ovm_program_t *program, ovm_dylib_t *dy) {
     if (dy->debug_info) {
         debug_lock(dy->debug);
@@ -138,13 +147,7 @@ void ovm_dylib_destroy(ovm_program_t *program, ovm_dylib_t *dy) {
         debug_info_free(dy->debug_info);
         free(dy->debug_info);
     }
-    if (dy->jit.mem) {
-#if defined(_BH_WINDOWS)
-        VirtualFree(dy->jit.mem, 0, MEM_RELEASE);
-#else
-        munmap(dy->jit.mem, (size_t) dy->jit.size);
-#endif
-    }
+    release_jit_span(&dy->jit);
     for (i32 i = 0; i < dy->funcs.count; i++) {
         ovm_func_t *fn = &program->funcs[dy->funcs.start + i];
         bh_free(bh_heap_allocator(), fn->name);
@@ -157,14 +160,7 @@ void ovm_dylib_destroy(ovm_program_t *program, ovm_dylib_t *dy) {
 }
 
 void ovm_program_delete(ovm_program_t *program) {
-    if (program->jit_exec && program->jit_exec_size > 0) {
-#if defined(_BH_WINDOWS)
-        VirtualFree(program->jit_exec, 0, MEM_RELEASE);
-#else
-        munmap(program->jit_exec, (size_t) program->jit_exec_size);
-#endif
-        program->jit_exec = NULL;
-    }
+    release_jit_span(&program->jit);
 
     for (i32 i = 0; i < bh_arr_length(program->dylibs); i++) {
         ovm_dylib_destroy(program, &program->dylibs[i]);
