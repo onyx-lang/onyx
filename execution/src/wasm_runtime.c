@@ -135,22 +135,36 @@ static wasm_trap_t *invoke_native(void *env, const wasm_val_vec_t *args, wasm_va
     return b->def.func(b->runtime, args, results);
 }
 
-static NativeBinding *onyx_load_library(LinkLibraryContext *ctx, char *name) {
+typedef struct LoadedLibrary {
+    char *path;
+    NativeBinding bindings[];
+} LoadedLibrary;
+
+static LoadedLibrary *onyx_load_library(LinkLibraryContext *ctx, char *name) {
     NativeLibrary lib;
     const char *error = load_native_library(&lib, name, ctx->library_paths, NULL);
     if (error) {
         fprintf(stderr, "%s for '%s'\n", error, name);
+        bh_free(bh_heap_allocator(), lib.path);
         return NULL;
     }
 
     // Keep one stable environment per function until all workers are gone.
     // A null runtime terminates the array for both callback layouts.
     LegacyDefinition **legacy = lib.legacy ? lib.legacy(&wasm_runtime) : NULL;
-    if (!lib.functions && !legacy) return NULL;
+    if (!lib.functions && !legacy) {
+        bh_free(bh_heap_allocator(), lib.path);
+        return NULL;
+    }
     size_t count = 0;
     while (legacy ? legacy[count] != NULL : lib.functions[count] != NULL) count++;
-    NativeBinding *bindings = calloc(count + 1, sizeof(*bindings));
-    if (!bindings) return NULL;
+    LoadedLibrary *loaded = calloc(1, sizeof(*loaded) + (count + 1) * sizeof(NativeBinding));
+    if (!loaded) {
+        bh_free(bh_heap_allocator(), lib.path);
+        return NULL;
+    }
+    loaded->path = lib.path;
+    NativeBinding *bindings = loaded->bindings;
     for (size_t i = 0; i < count; i++) {
         bindings[i].runtime = &wasm_runtime;
         if (legacy) {
@@ -161,15 +175,11 @@ static NativeBinding *onyx_load_library(LinkLibraryContext *ctx, char *name) {
             bindings[i].def = *lib.functions[i];
         }
     }
-    return bindings;
+    return loaded;
 }
 
-static void lookup_and_load_custom_libraries(LinkLibraryContext *ctx, bh_arr(NativeBinding *)* p_out) {
-    bh_arr(NativeBinding *) out = *p_out;
-
-    char dir[4096];
-    if (onyx_library_directory(dir, sizeof(dir)))
-        bh_arr_push(ctx->library_paths, bh_strdup(bh_heap_allocator(), dir));
+static void lookup_and_load_custom_libraries(LinkLibraryContext *ctx, bh_arr(LoadedLibrary *)* p_out) {
+    bh_arr(LoadedLibrary *) out = *p_out;
 
     bh_buffer wasm_bytes = ctx->wasm_bytes;
 
@@ -198,6 +208,11 @@ static void lookup_and_load_custom_libraries(LinkLibraryContext *ctx, bh_arr(Nat
                     bh_arr_push(ctx->library_paths, lib_path);
                 }
 
+                // Explicit #library_path entries take priority over the installation.
+                char dir[4096];
+                if (onyx_library_directory(dir, sizeof(dir)))
+                    bh_arr_push(ctx->library_paths, bh_strdup(bh_heap_allocator(), dir));
+
                 lib_count = uleb128_to_uint(wasm_bytes.data, &cursor);
 
                 fori (i, 0, (i64) lib_count) {
@@ -209,7 +224,7 @@ static void lookup_and_load_custom_libraries(LinkLibraryContext *ctx, bh_arr(Nat
                     library_name[lib_name_length] = '\0';
                     cursor += lib_name_length;
 
-                    NativeBinding *lib = onyx_load_library(ctx, library_name);
+                    LoadedLibrary *lib = onyx_load_library(ctx, library_name);
                     if (lib) {
                         bh_arr_push(out, lib);
                     }
@@ -333,7 +348,7 @@ static void cleanup_wasm_objects() {
 }
 
 static wasm_trap_t *__error_on_call(void *env, const wasm_val_vec_t *args, wasm_val_vec_t *results) {
-    printf("[ERROR] Attempted to invoke imported function with no definition, '%s'\n", (char *) env);
+    fprintf(stderr, "[ERROR] %s\n", (char *) env);
     exit(1);
     return NULL;
 }
@@ -374,7 +389,7 @@ void publish_native_func(wasm_instance_t *instance, WasmFuncDefinition *def, Nat
 // This could be cleaned up a bit, as this function directly modifies various global variables.
 // Those being wasm_memory and wasm_imports.
 static b32 link_wasm_imports(
-        bh_arr(NativeBinding *) linkable_functions,
+        bh_arr(LoadedLibrary *) linkable_functions,
         LinkLibraryContext *lib_ctx,
         wasm_module_t *wasm_module)
 {
@@ -470,10 +485,13 @@ static b32 link_wasm_imports(
         }
 #endif
 
-        bh_arr_each(NativeBinding *, library, linkable_functions) {
-            for (NativeBinding *b = *library; b->runtime; b++) {
+        const char *module_path = NULL;
+        bh_arr_each(LoadedLibrary *, library, linkable_functions) {
+            for (NativeBinding *b = (*library)->bindings; b->runtime; b++) {
                 WasmFuncDefinition *cf = &b->def;
-                if (wasm_name_equals_string(module_name, cf->module_name) && wasm_name_equals_string(import_name, cf->import_name)) {
+                if (!wasm_name_equals_string(module_name, cf->module_name)) continue;
+                if (!module_path) module_path = (*library)->path;
+                if (wasm_name_equals_string(import_name, cf->import_name)) {
                     wasm_func_t *wasm_func = NULL;
 #ifdef USE_FFI
                     if (wasm_name_equals_string(module_name, "onyx_runtime")) {
@@ -488,19 +506,21 @@ static b32 link_wasm_imports(
             }
         }
 
-        //
-        // If no matching function is not found, do not produce an error. Instead
-        // make an empty function with the correct type that will produce an error
-        // and crash when it is called. This enables safely having undefined references
-        // in the program, so long as they are not called. It also enables binding
-        // generators like `jsbindgen`, as during the generation, the imported functions
-        // will not be called.
+        // Binding generators may declare imports they never invoke.
         {
-            char *funcname = bh_aprintf(bh_heap_allocator(), "%b.%b", module_name->data, module_name->size, import_name->data, import_name->size);
+            size_t size = module_name->size + import_name->size + (module_path ? strlen(module_path) : 0) + 96;
+            char *message = malloc(size);
+            if (!message) {
+                wasm_importtype_vec_delete(&module_imports);
+                return 0;
+            }
+            snprintf(message, size, "Missing native function '%.*s.%.*s'%s%s",
+                (int)module_name->size, module_name->data, (int)import_name->size, import_name->data,
+                module_path ? "\n        Loaded library: " : "", module_path ? module_path : "");
 
             wasm_externtype_t *import_type = (wasm_externtype_t *) wasm_importtype_type(module_imports.data[i]);
             wasm_functype_t *wasm_functype = wasm_externtype_as_functype(import_type);
-            wasm_func_t* wasm_func = wasm_func_new_with_env(wasm_store, wasm_functype, __error_on_call, funcname, NULL);
+            wasm_func_t* wasm_func = wasm_func_new_with_env(wasm_store, wasm_functype, __error_on_call, message, free);
             import = wasm_func_as_extern(wasm_func);
         }
 
@@ -597,7 +617,7 @@ void onyx_run_initialize(b32 debug_enabled, const char *debug_socket, b32 jit_en
 b32 onyx_run_wasm_code(bh_buffer wasm_bytes, int argc, char *argv[]) {
     wasm_raw_bytes = wasm_bytes;
 
-    bh_arr(NativeBinding *) linkable_functions = NULL;
+    bh_arr(LoadedLibrary *) linkable_functions = NULL;
     bh_arr_new(bh_heap_allocator(), linkable_functions, 4);
 
     LinkLibraryContext lib_ctx = {0};
@@ -628,8 +648,8 @@ b32 onyx_run_wasm_code(bh_buffer wasm_bytes, int argc, char *argv[]) {
 #endif
 
 #ifdef ONYX_USE_OVM
-    bh_arr_each(NativeBinding *, library, linkable_functions) {
-        for (NativeBinding *b = *library; b->runtime; b++)
+    bh_arr_each(LoadedLibrary *, library, linkable_functions) {
+        for (NativeBinding *b = (*library)->bindings; b->runtime; b++)
             publish_native_func(wasm_instance, &b->def, wasm_func_from_definition, b);
     }
 #endif
@@ -662,7 +682,10 @@ b32 onyx_run_wasm_code(bh_buffer wasm_bytes, int argc, char *argv[]) {
 
 end:
     cleanup_wasm_objects();
-    bh_arr_each(NativeBinding *, library, linkable_functions) free(*library);
+    bh_arr_each(LoadedLibrary *, library, linkable_functions) {
+        bh_free(bh_heap_allocator(), (*library)->path);
+        free(*library);
+    }
     bh_arr_free(linkable_functions);
     bh_arr_each(char *, path, lib_ctx.library_paths) bh_free(bh_heap_allocator(), *path);
     bh_arr_free(lib_ctx.library_paths);

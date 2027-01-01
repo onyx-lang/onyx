@@ -23,6 +23,8 @@ typedef struct NativeLibrary {
     void *handle;
     WasmFuncDefinition **functions;
     LegacyInit legacy;
+    // Owned by the process runner for disk-loaded libraries only.
+    char *path;
 } NativeLibrary;
 
 // Returns NULL on success. For a process, paths is a bh_arr and vm is NULL.

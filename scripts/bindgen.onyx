@@ -2,6 +2,7 @@
 #load "bindgen/clang"
 #load "bindgen/emit"
 #load "bindgen/records"
+#load "bindgen/native"
 
 use core {*}
 use core.encoding.kdl
@@ -32,6 +33,9 @@ unsupported :: (message: str) -> str {
 
 module_name: str
 library: str
+native_backend := false
+link_args: [..] str
+header_text: str
 output: str
 location: str
 headers: dyn_str
@@ -85,6 +89,8 @@ configure :: (root: &kdl.Node, base: str) {
         if clang.resources != "" do flags << tprintf("-resource-dir={}", clang.resources)
     }
     target := ""
+    backend := ""
+    host_library := ""
     for node in root.children {
         key := node.node
         if (node.children.count != 0 && key != "library" && key != "callback") || (key != "callback" && key != "strings" && node.props.entries.count != 0) {
@@ -107,9 +113,17 @@ configure :: (root: &kdl.Node, base: str) {
         }
         first := values[0]
         switch key {
+            case "backend" {
+                if backend != "" do fail("duplicate backend")
+                if first != "native" && first != "ffi" do fail("expected backend ffi or native")
+                backend = first
+                native_backend = first == "native"
+            }
+            case "link-arg" do link_args << first
             case "library" {
                 if library != "" do fail("duplicate library")
                 library = first
+                host_library = first
                 if node.children.count > 0 {
                     names := str.[first, first, first]
                     seen: [3] bool
@@ -125,6 +139,9 @@ configure :: (root: &kdl.Node, base: str) {
                         names[slot] = child.values[0]->as_str() ?? ""
                     }
                     for path in names do if path == "" || str.contains(path, '|') || str.contains(path, '\0') do fail("invalid library path")
+                    #if runtime.compiler_os == .Linux do host_library = names[0]
+                    #if runtime.compiler_os == .MacOS do host_library = names[1]
+                    #if runtime.compiler_os == .Windows do host_library = names[2]
                     library = str.concat("onyx:platform:", str.join(names, "|"))
                 }
                 if library.count >= 4096 do fail("library path too long")
@@ -214,6 +231,11 @@ configure :: (root: &kdl.Node, base: str) {
     if module_name == "" || library == "" || !str.ends_with(output, ".onyx") || headers.count == 0 || (selected.count == 0 && prefixes.count == 0 && include_headers.count == 0 && macros.count == 0 && constant_prefixes.count == 0 && constant_headers.count == 0) {
         fail("expected a package, library, .onyx output, header and include")
     }
+    if native_backend {
+        if target != "" do fail("native builds use the host target")
+        library = native_link_input(base, host_library)
+        header_text = str.copy(headers)
+    } elseif link_args.count > 0 do fail("link-arg requires backend native")
     #if runtime.compiler_os == .MacOS {
         flags << "-I/opt/homebrew/include"
         flags << "-I/usr/local/include"

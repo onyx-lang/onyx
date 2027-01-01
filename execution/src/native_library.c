@@ -73,11 +73,11 @@ static HMODULE open_dll(const char *path) {
 
 // The CLI and native executables also contain statically linked libraries.
 // Resolve both entry points against the same handle, opening a DSO only once.
-static void *open_process_library(char *path, const char *symbol, const char *fallback) {
+static void *open_process_library(char *path, const char *symbol, const char *fallback, char **resolved) {
 #ifdef _BH_WINDOWS
     HMODULE self = GetModuleHandleA(NULL);
     if (GetProcAddress(self, symbol) || (fallback && GetProcAddress(self, fallback))) return self;
-    return open_dll(path);
+    void *handle = open_dll(path);
 #else
     void *self = dlopen(NULL, RTLD_LAZY);
     if (self) {
@@ -86,8 +86,9 @@ static void *open_process_library(char *path, const char *symbol, const char *fa
     }
     void *handle = dlopen(path, RTLD_LAZY);
     if (!handle) printf("dlopen(): %s\n", dlerror());
-    return handle;
 #endif
+    if (handle && resolved) *resolved = path;
+    return handle;
 }
 
 void *library_symbol(void *handle, const char *name) {
@@ -227,7 +228,7 @@ void *open_ffi_library(const char *path, char **paths, int required, char **reso
 }
 
 void *open_legacy_ffi_library(char *path, const char *name) {
-    return open_process_library(path, name, NULL);
+    return open_process_library(path, name, NULL, NULL);
 }
 #endif
 
@@ -303,8 +304,8 @@ const char *load_native_library(NativeLibrary *lib, char *name, char **paths, co
         snprintf(legacy, sizeof(legacy), "onyx_library_%s", base);
         bh_allocator alloc = bh_heap_allocator();
         char *path = bh_lookup_file(name, ".", LIB_SUFFIX, (const char **)paths, NULL, alloc);
-        lib->handle = open_process_library(path, symbol, legacy);
-        bh_free(alloc, path);
+        lib->handle = open_process_library(path, symbol, legacy, &lib->path);
+        if (!lib->path) bh_free(alloc, path);
     }
 
     // Never fall back to a legacy initializer after finding an invalid descriptor.

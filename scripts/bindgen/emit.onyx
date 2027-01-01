@@ -175,7 +175,11 @@ try_emit :: (entry: &Selection, constant: bool) -> bool {
     defer delete(&snapshot)
     if problem == "" {
         if constant do emit_constant(entry.name, &entry.cursor)
-        else do emit_function(entry.name, &entry.cursor)
+        else {
+            f := Binding_Function.{}
+            read_function(&f, entry.name, &entry.cursor)
+            if problem == "" do emit_function(&f)
+        }
     }
     if problem == "" {
         if pending_name != "" do public_names[pending_name] = true
@@ -220,27 +224,33 @@ context_bridge :: (input: clang.Type, param: str) -> (str, str) {
     return signature, body
 }
 
-emit_function :: (name: str, cursor: &clang.Cursor) {
-    public := public_name(name)
+// Both backends consume the same resolved signature and public adapters.
+Binding_Function :: struct {
+    name, public, result: str
+    params, args, types, notes: [..] str
+    strings: [..] i32
+    variadic, optional: bool
+    auto := -1
+    data_slot := -1
+    proc, userdata, bridge: str
+    c_result: clang.Type
+    c_params: [..] clang.Type
+}
+
+read_function :: (use f: &Binding_Function, symbol: str, cursor: &clang.Cursor) {
+    name = symbol
+    public = public_name(name)
     ty := cursor->type()
     check_function(&ty, true)
-    variadic := clang.clang_isFunctionTypeVariadic(ty) != 0
+    variadic = clang.clang_isFunctionTypeVariadic(ty) != 0
     if problem != "" do return
     if clang.clang_getCursorLinkage(*cursor) != clang.ExternalLinkage || clang.clang_Cursor_isFunctionInlined(*cursor) != 0 {
         unsupported("expected an external function with a linkable symbol")
         return
     }
-    result := convert(ty->result())
-    params: [..] str
-    args: [..] str
-    notes: [..] str
-    auto := -1
-    proc := ""
-    userdata := ""
-    bridge := ""
-    data_slot := -1
-    types: [..] str
-    strings: [..] i32
+    c_result = ty->result()
+    result = convert(c_result)
+    for sym in optionals do if sym == name do optional = true
     for i in 0 .. clang.clang_getNumArgTypes(ty) {
         c := clang.clang_Cursor_getArgument(*cursor, i)
         arg := c->name()
@@ -267,6 +277,7 @@ emit_function :: (name: str, cursor: &clang.Cursor) {
         label := tprintf("{}_{}_Callback", name, arg) if rule.kind == "callback" else ""
         native := convert(ty_arg, rule.kind, callback_name=label, canonical=canon)
         if problem != "" do return
+        if native_backend do c_params << ty_arg
         types << native
         params << str.concat(context.temp_allocator, arg, ": ", native)
         if rule.retained do notes << tprintf("/// Unregister {} before releasing its owner.\n", arg)
@@ -302,22 +313,27 @@ emit_function :: (name: str, cursor: &clang.Cursor) {
         }
         if data_slot < 0 || types[data_slot] != "cptr(void)" do fail("userdata requires a void * parameter")
     }
-    for symbol in optionals {
-        if symbol != name do continue
+}
+
+emit_function :: (use f: &Binding_Function) {
+    signature := str.join(params, ", ")
+    wrap := auto >= 0 || strings.count > 0
+    if native_backend {
+        emit_native(f, signature)
+        if problem != "" do return
+    } elseif optional {
         if variadic do types << "..any"
         if auto >= 0 do fail("optional symbols require explicit callback pointers")
         sig := tprintf("#type ({}) -> {}", str.join(types, ", "), result)
         str.concat(&overloads, public, " :: () => ffi.optional(", quoted(library), ", ", quoted(name), ", ", sig, ")\n\n")
         return
-    }
-    signature := str.join(params, ", ")
-    wrap := auto >= 0 || strings.count > 0
-    if !wrap && name == public {
+    } elseif !wrap && name == public {
         for note in notes do str.concat(&public_imports, "    ", note)
         str.concat(&public_imports, "    ", name, " :: (", signature, ") -> ", result, " ---\n")
         return
+    } else {
+        str.concat(&raw_imports, "    ", name, " :: (", signature, ") -> ", result, " ---\n")
     }
-    str.concat(&raw_imports, "    ", name, " :: (", signature, ") -> ", result, " ---\n")
     for note in notes do dyn_str.append(&overloads, note)
     if !wrap {
         str.concat(&overloads, public, " :: raw.", name, "\n\n")
@@ -389,7 +405,9 @@ write_output :: () {
     if !os.Directory.create_all(os.Path.directory(output)) do fail(tprintf("cannot create directory for {}", output))
     if raw_imports.count > 0 {
         raw: dyn_str
-        str.concat(&raw, header, module_name, ".raw", imports, "use ", module_name, " { * }\n\n", foreign, raw_imports, "}\n")
+        str.concat(&raw, header, module_name, ".raw", imports, "use ", module_name, " { * }\n\n")
+        if native_backend do write_native(&raw)
+        else do str.concat(&raw, foreign, raw_imports, "}\n")
         if !os.File.write_contents(raw_path, raw) do fail(tprintf("cannot write {}", raw_path))
     }
     if !os.File.write_contents(output, buf) do fail(tprintf("cannot write {}", output))
