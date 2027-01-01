@@ -1,0 +1,92 @@
+use core {*}
+use clang
+
+// Snapshot immediate children before recursively processing their types.
+#local pending: [..] clang.Cursor
+#local collect :: (p: cptr(clang.Cursor)) { pending << p->read() }
+children :: (cursor: &clang.Cursor) -> [] clang.Cursor {
+    pending = make([..] clang.Cursor, allocator=context.temp_allocator)
+    clang.bg_children(cursor, ffi.cached(collect)->unwrap())
+    return pending
+}
+
+record_type :: (t: &clang.Type, decl: &clang.Cursor, indirect: bool) -> str {
+    name := identifier(decl->name())
+    for d in declarations {
+        if d.name == name && (indirect || d.body != "struct {}") do return name
+    }
+    if indirect do return declare(name, "struct {}")
+    if decl.kind != clang.StructDecl do fail(tprintf("unsupported union {}", name))
+
+    // C natural layout must also be representable with Onyx field types.
+    // Check each offset, including internal padding, and the tail padding.
+    size: i64 = 0
+    alignment: i64 = 1
+    count := 0
+    body: dyn_str
+    dyn_str.append(&body, "struct {\n")
+    for &field in children(decl) {
+        if field.kind != clang.FieldDecl do continue
+        if clang.bg_bitfield(field) != 0 do fail(tprintf("unsupported bitfield in {}", name))
+        member := field->name()
+        if reserved(member) do member = tprintf("{}_", member)
+        ft := field->type()
+        canon := ft->canonical()
+        width := clang.bg_size(&ft)
+        a := clang.bg_align(&ft)
+        if width <= 0 || a <= 0 || a > 8 || (canon.kind != .Record && canon.kind != .ConstantArray && a != width) ||
+           (canon.kind == .Pointer && width != 8) do fail(tprintf("unsupported layout of {}.{}", name, member))
+        size = ((size + a - 1) / a) * a
+        if clang.bg_offset(field) != size * 8 do fail(tprintf("incompatible field offset in {}.{}", name, member))
+        size += width
+        if a > alignment do alignment = a
+        str.concat(&body, "    ", identifier(member), ": ", convert(ft), ";\n")
+        count += 1
+    }
+    size = ((size + alignment - 1) / alignment) * alignment
+    if count == 0 || size != clang.bg_size(t) || alignment != clang.bg_align(t) {
+        fail(tprintf("incomplete or incompatible layout for {}", name))
+    }
+    body << '}'
+    str.concat(&body, "\n#if sizeof ", name, " != ", tprintf("{}", size),
+        " || alignof ", name, " != ", tprintf("{}", alignment),
+        " {\n    #error \"Incompatible C layout for ", name, "\"\n}")
+    // A pointer to the same type may have introduced an opaque tag first.
+    for &d in declarations {
+        if d.name == name && d.body == "struct {}" {
+            d.body = body
+            return name
+        }
+    }
+    return declare(name, body)
+}
+
+#local initializer :: (cursor: &clang.Cursor) -> [] clang.Cursor {
+    for &c in children(cursor) {
+        switch c.kind {
+            case clang.InitListExpr do return children(c)
+            case clang.UnexposedExpr, clang.CompoundLiteralExpr, clang.ParenExpr do return initializer(c)
+        }
+    }
+    fail("expected a constant record initializer")
+    return .[]
+}
+
+emit_constant :: (name: str, cursor: &clang.Cursor) {
+    location = tprintf("{}: ", name)
+    if cursor.kind != clang.VarDecl do fail("missing constant")
+    value: i64
+    if clang.bg_integer(cursor, &value) != 0 {
+        declare(name, tprintf("{}", value))
+        return
+    }
+    t := cursor->type()
+    ty := convert(t)
+    values: [..] str
+    for &item in initializer(cursor) {
+        if clang.bg_integer(item, &value) == 0 do fail("expected integer fields")
+        values << tprintf("{}", value)
+    }
+    declare(name, str.concat(context.temp_allocator, ty, ".{", str.join(values, ", "), "}"))
+    location = ""
+}

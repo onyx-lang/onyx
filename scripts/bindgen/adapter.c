@@ -53,3 +53,24 @@ void bg_location(CXCursor *c, CXString *name, unsigned *line) {
 void bg_diagnostic(CXDiagnostic d, CXString *out) {
     *out = clang_formatDiagnostic(d, clang_defaultDiagnosticDisplayOptions());
 }
+GET(align, CXType, int64_t, clang_Type_getAlignOf)
+GET(offset, CXCursor, int64_t, clang_Cursor_getOffsetOfField)
+GET(bitfield, CXCursor, int, clang_Cursor_isBitField)
+int bg_integer(CXCursor *c, int64_t *out) {
+    CXEvalResult value = clang_Cursor_Evaluate(*c);
+    if (!value) return 0;
+    int ok = clang_EvalResult_getKind(value) == CXEval_Int;
+    if (ok) *out = clang_EvalResult_getAsLongLong(value);
+    clang_EvalResult_dispose(value);
+    return ok;
+}
+
+OUT(element, CXType, CXType, clang_getArrayElementType)
+GET(length, CXType, int64_t, clang_getArraySize)
+const char *bg_resources(void) {
+#ifdef ONYX_CLANG_RESOURCES
+    return ONYX_CLANG_RESOURCES;
+#else
+    return NULL;
+#endif
+}

@@ -15,8 +15,15 @@ Kind :: enum {
     UShort :: 8; UInt :: 9; ULong :: 10; ULongLong :: 11;
     Char_S :: 13; SChar :: 14; Short :: 16; Int :: 17; Long :: 18; LongLong :: 19;
     Float :: 21; Double :: 22; Pointer :: 101; Record :: 105; Enum :: 106;
-    FunctionNoProto :: 110; FunctionProto :: 111;
+    FunctionNoProto :: 110; FunctionProto :: 111; ConstantArray :: 112;
 }
+StructDecl :: 2
+FieldDecl :: 6
+VarDecl :: 9
+InitListExpr :: 119
+CompoundLiteralExpr :: 118
+UnexposedExpr :: 100
+ParenExpr :: 111
 EnumConstantDecl :: 7
 FunctionDecl :: 8
 ExternalLinkage :: 4
@@ -38,6 +45,13 @@ ExternalLinkage :: 4
     bg_inlined :: (c: &Cursor) -> i32 ---
     bg_value :: (c: &Cursor) -> i64 ---
     bg_unsigned_value :: (c: &Cursor) -> u64 ---
+    bg_resources :: () -> cptr(u8) ---
+    bg_element :: (t: &Type, out: &Type) -> void ---
+    bg_length :: (t: &Type) -> i64 ---
+    bg_align :: (t: &Type) -> i64 ---
+    bg_offset :: (c: &Cursor) -> i64 ---
+    bg_bitfield :: (c: &Cursor) -> i32 ---
+    bg_integer :: (c: &Cursor, out: &i64) -> i32 ---
     bg_size :: (t: &Type) -> i64 ---
     bg_convention :: (t: &Type) -> i32 ---
     bg_variadic :: (t: &Type) -> i32 ---

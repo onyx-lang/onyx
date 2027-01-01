@@ -1,6 +1,7 @@
 #wasm_section "onyx-command-description" "Generate native Onyx bindings from C headers and KDL"
 #load "bindgen/clang"
 #load "bindgen/emit"
+#load "bindgen/records"
 
 use core {*}
 use core.encoding.kdl
@@ -22,6 +23,12 @@ location: str
 headers: dyn_str
 flags: [..] str
 selected: [..] Selection
+prefixes: [..] str
+include_headers: [..] str
+excluded: [..] str
+strip_prefix: str
+snake_case := false
+macros: [..] Selection
 aliases: [..] Alias
 rules: [..] Rule
 
@@ -42,6 +49,8 @@ configure :: (root: &kdl.Node, base: str) {
     flags << "-x"
     flags << "c"
     flags << tprintf("-I{}", base)
+    resources := clang.bg_resources()
+    if resources.data != 0 do flags << tprintf("-resource-dir={}", resources->copy_str(context.temp_allocator))
     target := ""
     for node in root.children {
         key := node.node
@@ -60,7 +69,7 @@ configure :: (root: &kdl.Node, base: str) {
         expected := 1
         if key == "parameter" do expected = 3
         if key == "alias" || key == "callback" do expected = 2
-        if values.count == 0 || (key != "include" && values.count != expected) {
+        if values.count == 0 || (key != "include" && key != "constants" && key != "exclude" && values.count != expected) {
             fail(tprintf("invalid arguments for {}", key))
         }
         first := values[0]
@@ -84,6 +93,17 @@ configure :: (root: &kdl.Node, base: str) {
             case "header" {
                 if str.contains(first, '"') || str.contains(first, '\n') || str.contains(first, '\r') do fail("invalid header")
                 conv.format(&headers, "#include \"{}\"\n", first)
+            }
+            case "include-header" do include_headers << first
+            case "include-prefix" do prefixes << first
+            case "exclude" do for name in values do excluded << name
+            case "strip-prefix" do strip_prefix = first
+            case "naming" {
+                if first != "snake_case" do fail("expected snake_case")
+                snake_case = true
+            }
+            case "constants" {
+                for name in values do macros << Selection.{name=identifier(name)}
             }
             case "include" {
                 for name in values {
@@ -125,8 +145,12 @@ configure :: (root: &kdl.Node, base: str) {
             case _ do fail(tprintf("unknown binding option {}", key))
         }
     }
-    if module_name == "" || library == "" || !str.ends_with(output, ".onyx") || headers.count == 0 || selected.count == 0 {
+    if module_name == "" || library == "" || !str.ends_with(output, ".onyx") || headers.count == 0 || (selected.count == 0 && prefixes.count == 0 && include_headers.count == 0 && macros.count == 0) {
         fail("expected a package, library, .onyx output, header and include")
+    }
+    // Let Clang expand macros in context, including casts and C literals.
+    for m in macros {
+        conv.format(&headers, "static const __typeof__({}) onyx_bg_{} = {};\n", m.name, m.name, m.name)
     }
     #if runtime.compiler_os == .MacOS {
         flags << "-I/opt/homebrew/include"
@@ -138,10 +162,36 @@ configure :: (root: &kdl.Node, base: str) {
 // returning to libclang. The underlying AST lives until TU disposal.
 visit :: (p: cptr(clang.Cursor)) {
     c := p->read()
+    if c.kind == clang.VarDecl && macros.count > 0 {
+        name := c->name()
+        for &m in macros do if name == tprintf("onyx_bg_{}", m.name) do m.cursor = c
+    }
     if c.kind != clang.FunctionDecl do return
     name := c->name()
     for &entry in selected {
-        if entry.name == name do entry.cursor = c
+        if entry.name == name {
+            entry.cursor = c
+            return
+        }
+    }
+    for skip in excluded do if skip == name do return
+    if include_headers.count > 0 {
+        file: clang.String
+        line: u32
+        clang.bg_location(&c, &file, &line)
+        base := os.Path.basename(file->take())
+        for header in include_headers {
+            if header == base {
+                selected << Selection.{name, c}
+                return
+            }
+        }
+    }
+    for prefix in prefixes {
+        if str.starts_with(name, prefix) {
+            selected << Selection.{name, c}
+            return
+        }
     }
 }
 
@@ -183,6 +233,8 @@ main :: () {
     root: clang.Cursor
     clang.bg_root(unit, &root)
     clang.bg_children(&root, ffi.cached(visit)->unwrap())
+    if selected.count == 0 && macros.count == 0 do fail("no matching declarations")
+    for &m in macros do emit_constant(m.name, &m.cursor)
     for &entry in selected {
         if entry.cursor.kind != clang.FunctionDecl do fail(tprintf("no function declaration for {}", entry.name))
         file: clang.String

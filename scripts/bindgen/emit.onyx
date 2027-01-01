@@ -45,22 +45,14 @@ check_function :: (t: &clang.Type) {
     if clang.bg_convention(t) > 1 do fail("unsupported calling convention")
 }
 
-// Enum visitors run synchronously. Save cursor values while the TU is live.
-constants: [..] clang.Cursor
-visit_constant :: (p: cptr(clang.Cursor)) {
-    c := p->read()
-    if c.kind == clang.EnumConstantDecl do constants << c
-}
-
 enum_type :: (decl: &clang.Cursor) -> str {
     backing: clang.Type
     clang.bg_backing(decl, &backing)
     base := convert(backing)
-    constants.count = 0
-    clang.bg_children(decl, ffi.cached(visit_constant)->unwrap())
     buf: dyn_str
     str.concat(&buf, "enum (", base, ") {\n")
-    for &c in constants {
+    for &c in children(decl) {
+        if c.kind != clang.EnumConstantDecl do continue
         value := tprintf("{}", clang.bg_unsigned_value(c)) if base[0] == 'u' else tprintf("{}", clang.bg_value(c))
         str.concat(&buf, "    ", identifier(c->name()), " :: ", value, ";\n")
     }
@@ -99,10 +91,9 @@ convert :: (input: clang.Type, rule := "", indirect := false) -> str {
                 return "cstr"
             }
             // Only the outer address is translated for a guest output slot.
-            if rule == "guest" && child.kind == .Record do fail("guest record layout has not been verified")
             elem := source->pointee()
             if elem.kind == .Invalid do elem = child
-            inner := convert(elem, indirect=true)
+            inner := convert(elem, indirect=rule != "guest")
             if rule == "guest" do return "rawptr" if inner == "void" else tprintf("&{}", inner)
             native := tprintf("cptr({})", inner)
             key := compact(source->spelling())
@@ -117,7 +108,12 @@ convert :: (input: clang.Type, rule := "", indirect := false) -> str {
             decl: clang.Cursor
             clang.bg_declaration(&t, &decl)
             if t.kind == .Enum do return enum_type(&decl)
-            if indirect do return declare(decl->name(), "struct {}")
+            return record_type(&t, &decl, indirect)
+        }
+        case .ConstantArray {
+            elem: clang.Type
+            clang.bg_element(&t, &elem)
+            return tprintf("[{}] {}", clang.bg_length(&t), convert(elem))
         }
         case .Void do return "void"
         case .Bool do return "bool"
@@ -136,7 +132,26 @@ convert :: (input: clang.Type, rule := "", indirect := false) -> str {
     return ""
 }
 
+public_names: [..] str
+public_name :: (name: str) -> str {
+    s := name
+    if strip_prefix != "" && str.starts_with(s, strip_prefix) do s = s[strip_prefix.count .. s.count]
+    if snake_case {
+        buf: dyn_str
+        for c, i in s {
+            if c->is_upper() && i > 0 && s[i-1] != '_' &&
+                (s[i-1]->is_lower() || s[i-1]->is_num() || (i+1 < s.count && s[i+1]->is_lower())) do buf << '_'
+            buf << c->to_lower()
+        }
+        s = buf
+    }
+    for prev in public_names do if prev == s do fail(tprintf("duplicate public name {}", s))
+    public_names << identifier(s)
+    return s
+}
+
 emit_function :: (name: str, cursor: &clang.Cursor) {
+    public := public_name(name)
     ty := cursor->type()
     check_function(&ty)
     if clang.bg_linkage(cursor) != clang.ExternalLinkage || clang.bg_inlined(cursor) != 0 {
@@ -173,16 +188,20 @@ emit_function :: (name: str, cursor: &clang.Cursor) {
         }
     }
     signature := str.join(params, ", ")
-    if auto < 0 {
+    if auto < 0 && name == public {
         for note in notes do str.concat(&public_imports, "    ", note)
         str.concat(&public_imports, "    ", name, " :: (", signature, ") -> ", result, " ---\n")
         return
     }
     str.concat(&raw_imports, "    ", name, " :: (", signature, ") -> ", result, " ---\n")
+    for note in notes do dyn_str.append(&overloads, note)
+    if auto < 0 {
+        str.concat(&overloads, public, " :: raw.", name, "\n\n")
+        return
+    }
     params[auto] = tprintf("{}: {}", args[auto], proc)
     args[auto] = tprintf("ffi.cached({})->unwrap()", args[auto])
-    for note in notes do dyn_str.append(&overloads, note)
-    str.concat(&overloads, name, " :: #match {\n    raw.", name, ",\n    (", str.join(params, ", "),
+    str.concat(&overloads, public, " :: #match {\n    raw.", name, ",\n    (", str.join(params, ", "),
         ") -> ", result, " {\n        return raw.", name, "(", str.join(args, ", "), ")\n    }\n}\n\n")
 }
 

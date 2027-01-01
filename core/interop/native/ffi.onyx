@@ -3,7 +3,7 @@
 /// Function pointers borrow their library or callback owner.
 package core.ffi
 
-use core { cptr, memory, Result }
+use core { cptr, Result }
 use runtime.info
 
 /// A native function address, including the zero value for a null pointer.
@@ -38,7 +38,7 @@ Library.lookup :: (self: Library, name: str, $Sig: type_expr) -> Result(Fn(Sig),
     return .{Ok=.{addr}}
 }
 
-#local code :: (t: type_expr) -> u8 {
+#local code :: (t: type_expr, reverse: bool) -> u8 {
     switch t {
         case void do return #char "v"
         case bool do return #char "B"
@@ -57,11 +57,14 @@ Library.lookup :: (self: Library, name: str, $Sig: type_expr) -> Result(Fn(Sig),
     ti := t->info()
     switch ti.kind {
         case .Pointer, .Multi_Pointer do return #char "g"
-        case .Distinct do return code(ti->as_distinct().base_type)
-        case .Enum do return code(ti->as_enum().backing_type)
+        case .Distinct do return code(ti->as_distinct().base_type, reverse)
+        case .Enum do return code(ti->as_enum().backing_type, reverse)
         case .Struct {
             base := ti->as_struct().constructed_from
             if base == cptr || base == Fn do return #char "p"
+            // Lookup checks the category. The compiler emits the actual
+            // layout for ffi.call, never for a reverse callback.
+            if !reverse && ti->as_struct().members.count > 0 do return #char "A"
         }
     }
     return 0
@@ -69,7 +72,7 @@ Library.lookup :: (self: Library, name: str, $Sig: type_expr) -> Result(Fn(Sig),
 
 // Each specialization owns its encoding. Callbacks have stricter pointer
 // rules, so keep their signatures separate from outbound calls.
-#local Signature :: struct { data: [66] u8; count: i32; params: [] type_expr }
+#local Signature :: struct { data: [66] u8; count: i32 }
 
 #local signature :: ($Sig: type_expr, $reverse: bool) -> &Signature {
     #persist sig: Signature
@@ -84,15 +87,14 @@ Library.lookup :: (self: Library, name: str, $Sig: type_expr) -> Result(Fn(Sig),
     n := f.parameter_types.count
     if n > 64 || f.is_variadic do return 0
     for param, i in f.parameter_types {
-        c := code(param)
+        c := code(param, reverse)
         if c == 0 || c == #char "v" || (reverse && c == #char "g") do return 0
         sig.data[i] = c
     }
-    r := code(f.return_type)
+    r := code(f.return_type, reverse)
     if r == 0 || r == #char "g" do return 0
     sig.data[n] = #char ")"
     sig.data[n+1] = r
-    sig.params = f.parameter_types
     return n + 2
 }
 
@@ -124,34 +126,6 @@ Callback.free :: (self: &Callback($Sig)) {
     self.value.addr = 0
 }
 
-#local invoke :: (fn: Fn($Sig), $R: type_expr, args: ..any) -> R {
-    sig := signature(Sig, false)
-    values: [8] u64
-    if sig.count != args.count + 2 || args.count > values.count do panic("Unsupported native signature")
-    for arg, i in args {
-        size := arg.type->info().size
-        if size > 8 || (arg.type != sig.params[i] && code(arg.type) != sig.data[i]) do panic("Invalid native argument")
-        values[i] = 0
-        memory.copy(&values[i], arg.data, size)
-    }
-    bits := dispatch(.Call, fn.addr, &sig.data, sig.count, &values)
-    #if R != void {
-        value: R
-        memory.copy(&value, &bits, sizeof R)
-        return value
-    }
-}
-
-/// Call a native address. The witness is used only in typeof so the
-/// compiler checks the arguments against Sig without invoking guest code.
-call :: #match {
-    (fn: Fn($Sig)) => { witness: Sig; return invoke(fn, typeof witness()); },
-    (fn: Fn($Sig), a: $A) => { witness: Sig; return invoke(fn, typeof witness(a), a); },
-    (fn: Fn($Sig), a: $A, b: $B) => { witness: Sig; return invoke(fn, typeof witness(a, b), a, b); },
-    (fn: Fn($Sig), a: $A, b: $B, c: $C) => { witness: Sig; return invoke(fn, typeof witness(a, b, c), a, b, c); },
-    (fn: Fn($Sig), a: $A, b: $B, c: $C, d: $D) => { witness: Sig; return invoke(fn, typeof witness(a, b, c, d), a, b, c, d); },
-    (fn: Fn($Sig), a: $A, b: $B, c: $C, d: $D, e: $E) => { witness: Sig; return invoke(fn, typeof witness(a, b, c, d, e), a, b, c, d, e); },
-    (fn: Fn($Sig), a: $A, b: $B, c: $C, d: $D, e: $E, f: $F) => { witness: Sig; return invoke(fn, typeof witness(a, b, c, d, e, f), a, b, c, d, e, f); },
-    (fn: Fn($Sig), a: $A, b: $B, c: $C, d: $D, e: $E, f: $F, g: $G) => { witness: Sig; return invoke(fn, typeof witness(a, b, c, d, e, f, g), a, b, c, d, e, f, g); },
-    (fn: Fn($Sig), a: $A, b: $B, c: $C, d: $D, e: $E, f: $F, g: $G, h: $H) => { witness: Sig; return invoke(fn, typeof witness(a, b, c, d, e, f, g, h), a, b, c, d, e, f, g, h); },
-}
+/// Call a native address. The compiler checks the arguments and infers
+/// the result from the signature of the first argument, an ffi.Fn.
+call :: (args: ..any) -> void #intrinsic "ffi_call" ---

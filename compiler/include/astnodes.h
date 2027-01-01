@@ -2105,6 +2105,7 @@ void introduce_deferred_poly_bindings(struct Context *context, bh_arr(AstNode *)
 // package-parameter defaults flush a package, so work that was waiting
 // can run again before the new entities form a cycle.
 void entity_heap_restart_retries(EntityHeap* entities);
+Entity* entity_heap_register(EntityHeap* entities, Entity e);
 Entity* entity_heap_insert(EntityHeap* entities, Entity e);
 Entity* entity_heap_top(EntityHeap* entities);
 void entity_heap_change_top(EntityHeap* entities, Entity* new_top);

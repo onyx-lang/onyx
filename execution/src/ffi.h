@@ -2,7 +2,7 @@
 // Signature v2: dyncallback's args)result, plus g for a guest address and
 // z for a guest slice. Native pointers (p) always travel as Wasm i64.
 #define FFI_MAX_ARGS 64
-#define FFI_SIG_SIZE (FFI_MAX_ARGS + 3)
+#define FFI_SIG_SIZE (FFI_MAX_ARGS + 4) // optional leading native target
 
 typedef struct FFILibrary {
     void *handle;
@@ -86,7 +86,7 @@ static int ffi_kind(char code) {
 
 static b32 ffi_valid(const char *sig, b32 callback) {
     size_t n = strlen(sig);
-    if (n < 2 || n >= FFI_SIG_SIZE || sig[n-2] != ')') return 0;
+    if (n < 2 || n > FFI_MAX_ARGS + 2 + (callback ? 0 : 2) || sig[n-2] != ')') return 0;
     for (size_t i = 0; i < n-2; i++) {
         if (callback && (sig[i] == 'g' || sig[i] == 'z')) return 0;
         if (sig[i] != 'z' && ffi_kind(sig[i]) < 0) return 0;
@@ -183,6 +183,16 @@ static wasm_trap_t *ffi_import(void *env, const wasm_val_vec_t *args, wasm_val_v
     return ffi_invoke(call->fn, call->sig, args->data, results->data);
 }
 
+static wasm_trap_t *ffi_indirect(void *env, const wasm_val_vec_t *args, wasm_val_vec_t *results) {
+    if (!ffi_owner) return ffi_error("FFI operations require the process runner thread");
+    FFICall *call = env;
+    return ffi_invoke((void *)(uintptr_t) args->data[0].of.i64, call->sig + 1, args->data + 1, results->data);
+}
+
+#if defined(__APPLE__) || defined(ONYX_USE_LIBFFI)
+#include "ffi_records.h"
+#endif
+
 static wasm_func_t *link_and_prepare_dyncall_function(wasm_externtype_t *type,
         LinkLibraryContext *ctx, wasm_name_t library, wasm_name_t function) {
     const char *colon = memchr(function.data, ':', function.size);
@@ -197,33 +207,49 @@ static wasm_func_t *link_and_prepare_dyncall_function(wasm_externtype_t *type,
     name[len] = 0;
     const char *src = colon + 1;
     size_t n = function.size - len - 1;
-    if (!n || n > sizeof(sig)) return NULL;
-    b32 legacy = src[0] != '2';
-    if (legacy) {
-        // Original imports put the result first and used p for guest inputs.
-        if (n > FFI_MAX_ARGS + 1) return NULL;
-        for (size_t i = 1; i < n; i++)
-            sig[i-1] = src[i] == 'p' ? 'g' : src[i] == 's' ? 'z' : src[i];
-        sig[n-1] = ')';
-        sig[n] = src[0];
-    } else memcpy(sig, src + 1, n - 1);
-
+    if (!n) return NULL;
     wasm_functype_t *ft = wasm_externtype_as_functype(type);
-    if (!ffi_matches(ft, sig)) return NULL;
-    FFICall *call = calloc(1, sizeof(*call));
+    b32 indirect = !strcmp(path, "onyx:ffi") && !strcmp(name, "call");
+    b32 legacy = src[0] != '2' && src[0] != '3';
+    FFICall *call = NULL;
+    wasm_func_callback_with_env_t invoke = indirect ? ffi_indirect : ffi_import;
+    if (src[0] == '3') {
+#if defined(__APPLE__) || defined(ONYX_USE_LIBFFI)
+        char layout[4096];
+        memcpy(layout, src + 1, n - 1);
+        layout[n-1] = 0;
+        call = prepare_record_call(ft, layout, indirect);
+        invoke = invoke_record_call;
+#else
+        fprintf(stderr, "Passing native records by value requires a build with libffi.\n");
+        return NULL;
+#endif
+    } else {
+        if (n > sizeof(sig)) return NULL;
+        if (legacy) {
+            // Original imports put the result first and used p for guest inputs.
+            if (indirect || n > FFI_MAX_ARGS + 1) return NULL;
+            for (size_t i = 1; i < n; i++)
+                sig[i-1] = src[i] == 'p' ? 'g' : src[i] == 's' ? 'z' : src[i];
+            sig[n-1] = ')';
+            sig[n] = src[0];
+        } else memcpy(sig, src + 1, n - 1);
+        if ((indirect && sig[0] != 'p') || !ffi_matches(ft, sig)) return NULL;
+        call = calloc(1, sizeof(*call));
+        if (call) strcpy(call->sig, sig);
+    }
     if (!call) return NULL;
     if (legacy) {
         call->legacy_handle = open_legacy_ffi_library(path, name);
         call->fn = library_symbol(call->legacy_handle, name);
-    } else {
+    } else if (!indirect) {
         FFILibrary *lib = ffi_open(path, ctx->library_paths, 1);
         if (lib) call->fn = library_symbol(lib->handle, name);
     }
-    strcpy(call->sig, sig);
     call->next = ffi_imports;
     ffi_imports = call;
-    if (!call->fn) return NULL;
-    return wasm_func_new_with_env(wasm_store, ft, ffi_import, call, NULL);
+    if (!indirect && !call->fn) return NULL;
+    return wasm_func_new_with_env(wasm_store, ft, invoke, call, NULL);
 }
 
 static DCsigchar ffi_callback(DCCallback *cb, DCArgs *args, DCValue *result, void *userdata) {
@@ -373,7 +399,7 @@ static wasm_trap_t *ffi_dispatch(void *env, const wasm_val_vec_t *args, wasm_val
             break;
         }
         case FFI_CALL: {
-            if (!ffi_valid(text, 0) || strchr(text, 'z')) return ffi_error("Invalid indirect FFI signature");
+            if (length > FFI_MAX_ARGS + 2 || !ffi_valid(text, 0) || strchr(text, 'z')) return ffi_error("Invalid indirect FFI signature");
             u32 count = length - 2;
             const char *slots = ffi_memory(a[4].of.i32, count * 8);
             if (count && !slots) return ffi_error("Invalid FFI arguments");

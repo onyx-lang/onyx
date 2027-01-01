@@ -1331,6 +1331,66 @@ TypeMatch resolve_deferred_call(Context *context, AstTyped **pnode, Type *expect
     return TYPE_MATCH_SUCCESS;
 }
 
+// Specialize ffi.call into an ordinary foreign declaration whose first
+// argument is the native address. Normal call checking handles all the
+// remaining arguments (including literals) and resolves the return type.
+CHECK_FUNC(ffi_call, AstCall *call, AstFunction **callee) {
+    if (!bh_arr_length(call->args.values) || bh_arr_length(call->args.named_values))
+        ERROR(call->token->pos, "Expected ffi.call(fn, ...) with positional arguments.");
+
+    Type *fn = resolve_expression_type(context, call->args.values[0]);
+    if (!fn) YIELD(call->token->pos, "Waiting for native function pointer type.");
+    Package *ffi = package_lookup(context, "core.ffi");
+    if (!ffi || fn->kind != Type_Kind_Struct || !fn->Struct.constructed_from ||
+        (AstNode *) fn->Struct.constructed_from != symbol_raw_resolve_no_ascend(context, ffi->scope, "Fn"))
+        ERROR(call->token->pos, "Expected an ffi.Fn as the first argument to ffi.call.");
+
+    Type *sig = fn->Struct.poly_sln[0].type;
+    if (!sig || sig->kind != Type_Kind_Function || sig->Function.param_count > 64 ||
+        sig->Function.vararg_arg_pos >= 0)
+        ERROR(call->token->pos, "Expected a fixed native function signature with at most 64 parameters.");
+    fori (i, 0, sig->Function.param_count)
+        if (sig->Function.params[i]->kind == Type_Kind_VarArgs)
+            ERROR(call->token->pos, "Variadic native calls are unsupported.");
+
+    AstFunction *intrinsic = *callee;
+    if (!intrinsic->concrete_funcs) sh_new_arena(intrinsic->concrete_funcs);
+    char *key = bh_aprintf(context->scratch_alloc, "%d", fn->id);
+    i32 idx = shgeti(intrinsic->concrete_funcs, key);
+    if (idx >= 0) {
+        *callee = intrinsic->concrete_funcs[idx].value.func;
+        return Check_Success;
+    }
+
+    AstFunction *target = onyx_ast_node_new(context->ast_alloc, sizeof(AstFunction), Ast_Kind_Function);
+    target->token = call->token;
+    target->name = target->assembly_name = "ffi.call";
+    target->is_foreign = target->is_foreign_dyncall = 1;
+    static char module_name[] = "onyx:ffi", symbol_name[] = "call";
+    static OnyxToken module = { .text = module_name, .length = sizeof(module_name) - 1 };
+    static OnyxToken symbol = { .text = symbol_name, .length = sizeof(symbol_name) - 1 };
+    target->foreign.module_name = (AstTyped *) make_string_literal(context, &module);
+    target->foreign.import_name = (AstTyped *) make_string_literal(context, &symbol);
+    bh_arr_new(context->ast_alloc, target->params, sig->Function.param_count + 1);
+    fori (i, 0, sig->Function.param_count + 1) {
+        Type *type = i == 0 ? fn : sig->Function.params[i-1];
+        AstParam param = { .local = make_local_with_type(context, call->token, type) };
+        bh_arr_push(target->params, param);
+    }
+    AstTypeRawAlias *ret = onyx_ast_node_new(context->ast_alloc, sizeof(AstTypeRawAlias), Ast_Kind_Type_Raw_Alias);
+    ret->to = sig->Function.return_type;
+    target->return_type = (AstType *) ret;
+    target->type = type_build_function_type(context, target);
+    target->entity = entity_heap_register(&context->entities, (Entity) {
+        .type = Entity_Type_Foreign_Function_Header, .state = Entity_State_Finalized,
+        .function = target, .package = ffi,
+    });
+    AstSolidifiedFunction entry = {target, target->entity};
+    shput(intrinsic->concrete_funcs, key, entry);
+    *callee = target;
+    return Check_Success;
+}
+
 CHECK_FUNC(call, AstCall** pcall) {
     // All the things that need to be done when checking a call node.
     //      1. Ensure the callee is not a symbol
@@ -1410,6 +1470,11 @@ CHECK_FUNC(call, AstCall** pcall) {
 
     AstFunction* callee=NULL;
     CHECK(resolve_callee, call, (AstTyped **) &callee, call->pending_expected_return);
+    if (callee->kind == Ast_Kind_Function && callee->is_intrinsic &&
+        token_text_equals(callee->intrinsic_name, "ffi_call")) {
+        CHECK(ffi_call, call, &callee);
+        call->callee = (AstTyped *) callee;
+    }
 
     if (callee->kind == Ast_Kind_Function) {
         if (callee->constraints.constraints != NULL && callee->constraints.constraints_met == 0) {

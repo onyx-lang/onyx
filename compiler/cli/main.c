@@ -871,7 +871,11 @@ static int32_t link_native_executable(CLIArgs *cli_args, onyx_context_t *ctx) {
         cli_args->target_file, obj_path, lib);
 #else
     snprintf(cmd, sizeof cmd,
-        "cc -o \"%s\" \"%s\" \"%s\" -lpthread -ldl -lm -Wl,-u,onyx_library_get_onyx_runtime -Wl,--export-dynamic-symbol='onyx_library_*'",
+        "cc -o \"%s\" \"%s\" \"%s\" -lpthread -ldl -lm "
+#ifdef ONYX_USE_LIBFFI
+        "-lffi "
+#endif
+        "-Wl,-u,onyx_library_get_onyx_runtime -Wl,--export-dynamic-symbol='onyx_library_*'",
         cli_args->target_file, obj_path, lib);
 #endif
 

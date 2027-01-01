@@ -45,6 +45,7 @@ build_native_archive() {
     set -- "$@" -DONYX_RUNTIME_LIBRARY=ovmwasm -DONYX_USE_OVM -DENABLE_DEBUG_INFO
     if [ "$ONYX_USE_DYNCALL" = "1" ]; then
         set -- "$@" -DUSE_DYNCALL
+        if [ "$ONYX_USE_LIBFFI" = 1 ]; then set -- "$@" -DONYX_USE_LIBFFI; fi
     fi
 
     for unit in wasm_runtime native_library; do
@@ -177,6 +178,13 @@ package_bindgen() {
     if [ -n "$ONYX_TARGET" ]; then
         set -- "$@" "--target=$ONYX_TARGET"
     fi
+    # libclang loaded inside onyx may search relative to the wrong executable.
+    for resources in "$llvm"/lib/clang/*; do
+        if [ -f "$resources/include/stdarg.h" ]; then
+            set -- "$@" "-DONYX_CLANG_RESOURCES=\"$resources\""
+            break
+        fi
+    done
     # Use a single import name for the portable Wasm tool across hosts.
     "$ONYX_CC" "$@" -I"$llvm/include" scripts/bindgen/adapter.c \
         -L"$llvm/lib" "-Wl,-rpath,$llvm/lib" -lclang -o "$DIST_DIR/lib/onyx_bindgen" || exit 1

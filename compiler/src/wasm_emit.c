@@ -4522,7 +4522,12 @@ EMIT_FUNC(zero_value_for_type, Type* type, OnyxToken* where, AstTyped *alloc_nod
 static i32 generate_type_idx(OnyxWasmModule* mod, Type* ft) {
     if (ft->kind != Type_Kind_Function) return -1;
 
-    char type_repr_buf[128];
+    // A slice or function can occupy two Wasm arguments. Account for a
+    // hidden return slot, the separator, result and trailing zero, too.
+    char local_repr[128];
+    u32 capacity = 2 * ft->Function.param_count + 4;
+    char *type_repr_buf = capacity <= sizeof(local_repr) ? local_repr :
+        bh_alloc(mod->context->scratch_alloc, capacity);
     char* t = type_repr_buf;
 
     Type** param_type = ft->Function.params;
@@ -4879,6 +4884,41 @@ static char dyncall_type(Context *context, Type *t) {
     }
 }
 
+// Version 3 describes natural C records recursively, e.g. {ff}f{CCCC})v.
+// Only native addresses are valid inside a record. A Wasm offset would
+// have the wrong size and require an implicit deep copy.
+static b32 encode_native_type(Context *ctx, bh_buffer *sig, Type *t, int depth) {
+    if (depth > 16 || sig->length >= 4000) return 0;
+    char c = dyncall_type(ctx, t);
+    if (c) {
+        if (depth && (c == 'g' || c == 'z' || c == 'v')) return 0;
+        bh_buffer_write_byte(sig, c);
+        return 1;
+    }
+    if (depth && t->kind == Type_Kind_Array) {
+        fori (i, 0, t->Array.count)
+            if (!encode_native_type(ctx, sig, t->Array.elem, depth + 1)) return 0;
+        return t->Array.count > 0;
+    }
+    if (t->kind != Type_Kind_Struct || !t->Struct.mem_count ||
+        (!depth && type_struct_is_just_one_basic_value(t))) return 0;
+
+    u32 size = 0, alignment = 1;
+    bh_buffer_write_byte(sig, '{');
+    fori (i, 0, t->Struct.mem_count) {
+        StructMember *m = t->Struct.memarr[i];
+        u32 a = type_alignment_of(m->type);
+        if (!a || !encode_native_type(ctx, sig, m->type, depth + 1)) return 0;
+        bh_align(size, a);
+        if (m->offset != size) return 0;
+        size += type_size_of(m->type);
+        if (a > alignment) alignment = a;
+    }
+    bh_align(size, alignment);
+    bh_buffer_write_byte(sig, '}');
+    return size == type_size_of(t) && alignment == type_alignment_of(t);
+}
+
 static void dynsym_put_name(bh_buffer *, const char *);
 static void dynsym_put_u32(bh_buffer *, u32);
 
@@ -4986,28 +5026,35 @@ static void emit_foreign_function(OnyxWasmModule* mod, AstFunction* fd) {
         module = bh_aprintf(mod->context->gp_alloc, "dyncall:%b", foreign_module->text, foreign_module->length);
 
         i32 count = bh_arr_length(fd->params);
-        char signature[67] = {0};
-        if (count > 64) {
+        i32 indirect = token_text_equals(foreign_module, "onyx:ffi") && token_text_equals(foreign_import, "call");
+        if (count > 64 + indirect) {
             ONYX_ERROR(fd->token->pos, Error_Critical, "#dyncall supports at most 64 parameters.");
             return;
         }
+        bh_buffer signature;
+        bh_buffer_init(&signature, mod->context->scratch_alloc, 80);
         fori (i, 0, count) {
             AstLocal *local = fd->params[i].local;
-            signature[i] = dyncall_type(mod->context, local->type);
-            if (!signature[i] || signature[i] == 'v') {
+            if (!encode_native_type(mod->context, &signature, local->type, 0) || signature.data[signature.length - 1] == 'v') {
                 ONYX_ERROR(local->token->pos, Error_Critical, "Unsupported #dyncall parameter '%s'.", type_get_name(mod->context, local->type));
                 return;
             }
         }
-        signature[count] = ')';
-        char ret = dyncall_type(mod->context, fd->type->Function.return_type);
-        if (!ret || ret == 'g' || ret == 'z') {
+        bh_buffer_write_byte(&signature, ')');
+        Type *result = fd->type->Function.return_type;
+        char ret = dyncall_type(mod->context, result);
+        if (ret == 'g' || ret == 'z' || !encode_native_type(mod->context, &signature, result, 0)) {
             ONYX_ERROR(fd->token->pos, Error_Critical, "Unsupported #dyncall result '%s'. Use cptr(T) for native pointers.",
-                type_get_name(mod->context, fd->type->Function.return_type));
+                type_get_name(mod->context, result));
             return;
         }
-        signature[count+1] = ret;
-        name = bh_aprintf(mod->context->gp_alloc, "%b:2%s", foreign_import->text, foreign_import->length, signature);
+        b32 records = signature.length > count + 2;
+        if (records && memchr(signature.data, 'z', signature.length)) {
+            ONYX_ERROR(fd->token->pos, Error_Critical, "Use separate pointer and length arguments with native records.");
+            return;
+        }
+        name = bh_aprintf(mod->context->gp_alloc, "%b:%d%b", foreign_import->text, foreign_import->length,
+                          records ? 3 : 2, signature.data, signature.length);
 
     } else {
         module = bh_aprintf(mod->context->gp_alloc, "%b", foreign_module->text, foreign_module->length);

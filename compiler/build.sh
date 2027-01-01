@@ -98,6 +98,10 @@ esac
 if [ "$ONYX_USE_DYNCALL" = "1" ] && [ "$ONYX_RUNTIME_LIBRARY" = "ovmwasm" ]; then
     LIBS="$LIBS ../shared/lib/$ONYX_ARCH/lib/libdyncall_s.a ../shared/lib/$ONYX_ARCH/lib/libdyncallback_s.a"
     FLAGS="$FLAGS -DUSE_DYNCALL"
+    if [ "$ONYX_USE_LIBFFI" = 1 ]; then
+        FLAGS="$FLAGS -DONYX_USE_LIBFFI"
+        LIBS="$LIBS -lffi"
+    fi
 fi
 
 case "$(uname)" in
