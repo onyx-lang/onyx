@@ -154,6 +154,12 @@ if "%DO_DIST%"=="1" (
     copy onyx.exe dist\onyx.exe
 
     mkdir dist\tools
+    if /I "%RUNTIME%"=="ovm" (
+        setlocal
+        set "ONYX_PATH=%CD%\dist"
+        dist\onyx.exe build -r onyx -o dist\tools\bindgen.wasm scripts\bindgen.onyx || exit /b 1
+        endlocal
+    )
     copy scripts\onyx-pkg.onyx dist\tools\onyx-pkg.onyx
     mkdir dist\tools\pkg_templates
     copy scripts\default.json  dist\tools\pkg_templates\default.json

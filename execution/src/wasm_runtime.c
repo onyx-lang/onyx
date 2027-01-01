@@ -109,6 +109,7 @@ wasm_extern_t* wasm_extern_lookup_by_name(wasm_module_t* module, wasm_instance_t
 typedef struct LinkLibraryContext {
     bh_buffer wasm_bytes;
     bh_arr(char *) library_paths;
+    const char *ffi_source, *ffi_end;
 } LinkLibraryContext;
 
 // Only the process runner supports original libraries with a global runtime.
@@ -209,6 +210,10 @@ static void lookup_and_load_custom_libraries(LinkLibraryContext *ctx, bh_arr(Nat
                     if (lib) {
                         bh_arr_push(out, lib);
                     }
+                }
+                if (section_size <= (u64)(wasm_bytes.length - section_start) && cursor < section_start + (i32)section_size) {
+                    ctx->ffi_source = (const char *) wasm_bytes.data + cursor;
+                    ctx->ffi_end = (const char *) wasm_bytes.data + section_start + section_size;
                 }
                 break;
             }
@@ -421,6 +426,12 @@ static b32 link_wasm_imports(
             library_name.data += 8;
             library_name.size -= 8;
 
+            const char *source = lib_ctx->ffi_source;
+            if (source) {
+                const char *end = memchr(source, 0, lib_ctx->ffi_end - source);
+                if (!end) source = NULL;
+                lib_ctx->ffi_source = end && end + 1 < lib_ctx->ffi_end ? end + 1 : NULL;
+            }
             wasm_name_t function_name = *import_name;
 
             wasm_func_t *wasm_func = link_and_prepare_native_function(
@@ -431,7 +442,11 @@ static b32 link_wasm_imports(
             );
 
             if (!wasm_func) {
-                bh_printf("Unable to find import '%b.%b'.\n", module_name->data, module_name->size, import_name->data, import_name->size);
+                const char *sep = memchr(function_name.data, ':', function_name.size);
+                int len = sep ? (int)(sep - function_name.data) : (int)function_name.size;
+                fprintf(stderr, "Failed to link native import '%.*s' from '%.*s'%s%s\n",
+                    len, function_name.data, (int)library_name.size, library_name.data,
+                    source ? " required by " : "", source ? source : "");
                 wasm_importtype_vec_delete(&module_imports);
                 return 0;
             }
@@ -570,7 +585,7 @@ b32 onyx_run_wasm_code(bh_buffer wasm_bytes, int argc, char *argv[]) {
     bh_arr(NativeBinding *) linkable_functions = NULL;
     bh_arr_new(bh_heap_allocator(), linkable_functions, 4);
 
-    LinkLibraryContext lib_ctx;
+    LinkLibraryContext lib_ctx = {0};
     lib_ctx.wasm_bytes = wasm_bytes;
     lib_ctx.library_paths = NULL;
     lookup_and_load_custom_libraries(&lib_ctx, &linkable_functions);
@@ -641,7 +656,7 @@ static void run_program(void *buffer, int32_t length, int argc, char **argv, int
     bh_buffer bytes = {0};
     bytes.data = buffer;
     bytes.length = length;
-    onyx_run_wasm_code(bytes, argc, argv);
+    if (!onyx_run_wasm_code(bytes, argc, argv)) exit(1);
 #else
     printf("ERROR: Cannot run WASM code. No runtime was configured at the time Onyx was built\n");
 #endif

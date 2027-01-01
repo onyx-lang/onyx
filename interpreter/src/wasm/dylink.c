@@ -251,10 +251,13 @@ static int dynsym_lookup(ovm_program_t *program, const char *name, u8 kind, u32 
 // because nested frames may have reallocated the register array.
 static u32 *callback_sp(wasm_instance_t *instance) {
     ovm_state_t *state = instance->state;
-    u32 idx;
-    if (dynsym_lookup(state->program, "__stack_pointer", 3, &idx) ||
-        idx >= (u32) bh_arr_length(state->registers)) return NULL;
-    return &state->registers[idx].u32;
+    if (!instance->callback_sp_index_plus_one) {
+        u32 idx;
+        if (dynsym_lookup(state->program, "__stack_pointer", 3, &idx) ||
+            idx >= (u32) bh_arr_length(state->registers)) return NULL;
+        instance->callback_sp_index_plus_one = idx + 1;
+    }
+    return &state->registers[instance->callback_sp_index_plus_one - 1].u32;
 }
 
 u32 ovm_callback_push(wasm_instance_t *instance, u32 bytes, u32 *saved) {

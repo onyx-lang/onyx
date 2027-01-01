@@ -721,6 +721,20 @@ static i32 output_onyx_libraries_section(OnyxWasmModule* module, bh_buffer* buff
         bh_buffer_append(&libs_buff, *lib, lib_len);
     }
 
+    // Optional trailing source locations, in FFI import order. Include
+    // only basenames so distributable modules don't expose build paths.
+    bh_arr_each(WasmImport, import, module->imports) {
+        if (!import->ffi_source) continue;
+        OnyxFilePos pos = import->ffi_source->pos;
+        const char *base = pos.filename ? pos.filename : "?";
+        for (const char *p = base; *p; p++)
+            if (*p == '/' || *p == '\\') base = p + 1;
+        bh_buffer_append(&libs_buff, base, strlen(base));
+        char line[20];
+        int n = snprintf(line, sizeof(line), ":%u", (unsigned)pos.line);
+        bh_buffer_append(&libs_buff, line, n + 1);
+    }
+
     output_unsigned_integer(libs_buff.length, buff);
 
     bh_buffer_concat(buff, libs_buff);

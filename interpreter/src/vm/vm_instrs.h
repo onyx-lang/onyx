@@ -712,7 +712,7 @@ OVMI_INSTR_EXEC(illegal) {
     OVMI_EXCEPTION_HOOK;
     if (engine->interrupt && state->trap_target) {
         state->trap_message = "unreachable";
-        longjmp(*state->trap_target, 1);
+        ovm_trap_restore(*state->trap_target, 1);
     }
     return ((ovm_value_t) {0});
 }

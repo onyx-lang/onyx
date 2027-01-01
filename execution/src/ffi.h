@@ -6,10 +6,11 @@
 #define FFI_MAX_SLOTS (FFI_MAX_ARGS * 2) // slices expand to pointer and length
 #define FFI_STATIC_BUILD
 #include <ffi.h>
+#include "stb_ds.h"
 
 typedef struct FFILibrary {
     void *handle;
-    char *path;
+    char *path, *resolved;
     b32 imported;
     struct FFILibrary *next;
 } FFILibrary;
@@ -21,7 +22,7 @@ typedef struct FFICallback {
     wasm_table_t *table;
     u32 index;
     FFICall *call;
-    u32 frame_size;
+    u32 frame_size, sig_length;
     ffi_closure *closure;
     void *code;
     b32 cached, legacy;
@@ -31,8 +32,19 @@ typedef struct FFICallback {
 } FFICallback;
 
 static FFILibrary *ffi_libraries;
-static FFICall *ffi_imports;
+typedef struct FFIImport {
+    void *fn, *legacy_handle;
+    FFICall *call;
+    struct FFIImport *next;
+} FFIImport;
+
+// The same signature can describe different Wasm slots on indirect calls.
+typedef struct { char *key; FFICall *value; } FFIPlanEntry;
+static FFIPlanEntry *ffi_plans[2];
+static FFIImport *ffi_imports;
 static FFICallback *ffi_callbacks;
+// Cache only borrowed trampolines, which live until module teardown.
+static FFICallback *ffi_hot[64];
 // The process runner has one owner thread. Native workers must never
 // reenter that thread's Wasm stack or mutate its library/closure lists.
 static BH_THREAD_LOCAL b32 ffi_owner;
@@ -43,29 +55,41 @@ static wasm_trap_t *ffi_error(const char *message) {
     return wasm_trap_new(wasm_store, &msg);
 }
 
-static FFILibrary *ffi_open(const char *path, char **paths, b32 imported) {
+static FFILibrary *ffi_open(const char *path, char **paths, b32 imported, b32 required) {
     if (imported) {
         for (FFILibrary *lib = ffi_libraries; lib; lib = lib->next)
             if (lib->imported && !strcmp(lib->path, path)) return lib;
     }
-    void *handle = open_ffi_library(path, paths);
+    char *resolved = NULL;
+    void *handle = open_ffi_library(path, paths, required, &resolved);
     if (!handle) return NULL;
     FFILibrary *lib = calloc(1, sizeof(*lib));
     if (!lib || !(lib->path = bh_strdup(bh_heap_allocator(), (char *) path))) {
+        bh_free(bh_heap_allocator(), resolved);
         close_native_library(handle);
         free(lib);
         return NULL;
     }
+    lib->resolved = resolved;
     lib->handle = handle;
     lib->imported = imported;
     lib->next = ffi_libraries;
     return ffi_libraries = lib;
 }
 
+static void *ffi_symbol(FFILibrary *lib, const char *name, b32 required) {
+    void *addr = library_symbol(lib->handle, name);
+    const char *path = lib->resolved ? lib->resolved : lib->path;
+    if (!addr && required) fprintf(stderr, "Native symbol '%s' not found in '%s'\n", name, path);
+    if (ffi_tracing()) fprintf(stderr, "[ffi] %s %s in %s\n", addr ? "resolved" : "missing", name, path);
+    return addr;
+}
+
 static void ffi_close(FFILibrary **slot) {
     FFILibrary *lib = *slot;
     *slot = lib->next;
     close_native_library(lib->handle);
+    bh_free(bh_heap_allocator(), lib->resolved);
     bh_free(bh_heap_allocator(), lib->path);
     free(lib);
 }
@@ -149,19 +173,32 @@ static wasm_func_t *link_and_prepare_native_function(wasm_externtype_t *type,
     }
     if (!ft || (src[0] == '4') != (strchr(sig, '|') != NULL)) return NULL;
     if (src[0] != '4' && (src[0] == '3') != (strchr(sig, '{') != NULL)) return NULL;
-    FFICall *call = prepare_call(ft, sig, indirect, 0);
-    if (!call) return NULL;
-    if (legacy) {
-        call->legacy_handle = open_legacy_ffi_library(path, name);
-        call->fn = library_symbol(call->legacy_handle, name);
-    } else if (!indirect) {
-        FFILibrary *lib = ffi_open(path, ctx->library_paths, 1);
-        if (lib) call->fn = library_symbol(lib->handle, name);
+    FFIPlanEntry *plans = ffi_plans[indirect];
+    if (!plans) sh_new_strdup(plans);
+    FFICall *call = shget(plans, sig);
+    if (!call) {
+        call = prepare_call(ft, sig, indirect, 0);
+        if (call) shput(plans, sig, call);
+        ffi_plans[indirect] = plans;
+        if (!call) return NULL;
+    } else if (!ffi_matches(ft, call->wasm + (call->result != '{'))) {
+        return NULL;
     }
-    call->next = ffi_imports;
-    ffi_imports = call;
-    if (!indirect && !call->fn) return NULL;
-    return wasm_func_new_with_env(wasm_store, ft, invoke_call, call, NULL);
+
+    FFIImport *binding = calloc(1, sizeof(*binding));
+    if (!binding) return NULL;
+    binding->call = call;
+    if (legacy) {
+        binding->legacy_handle = open_legacy_ffi_library(path, name);
+        binding->fn = library_symbol(binding->legacy_handle, name);
+    } else if (!indirect) {
+        FFILibrary *lib = ffi_open(path, ctx->library_paths, 1, 1);
+        if (lib) binding->fn = ffi_symbol(lib, name, 1);
+    }
+    binding->next = ffi_imports;
+    ffi_imports = binding;
+    if (!indirect && !binding->fn) return NULL;
+    return wasm_func_new_with_env(wasm_store, ft, call->scalar_result >= 0 ? invoke_scalar : invoke_call, binding, NULL);
 }
 
 // Closures use a separate writable allocation and executable address on
@@ -245,10 +282,13 @@ static void ffi_release(FFICallback **slot) {
 
 static void *ffi_make_callback(wasm_table_t *table, u32 index, const char *sig, b32 cached, b32 legacy) {
     if (!ffi_owner || !table || !sig || strpbrk(sig, "gz|")) return NULL;
+    FFICallback **hot = &ffi_hot[index % 64];
     if (cached) {
         for (FFICallback *c = ffi_callbacks; c; c = c->next) {
-            if (c->cached && c->legacy == legacy && c->table == table && c->index == index && !strcmp(c->sig, sig))
+            if (c->cached && c->legacy == legacy && c->table == table && c->index == index && !strcmp(c->sig, sig)) {
+                *hot = c;
                 return c->code;
+            }
         }
     }
     wasm_ref_t *ref = wasm_table_get(table, index);
@@ -261,6 +301,7 @@ static void *ffi_make_callback(wasm_table_t *table, u32 index, const char *sig, 
     cb->func = func;
     cb->cached = cached;
     cb->legacy = legacy;
+    cb->sig_length = strlen(sig);
     strcpy(cb->sig, sig);
     FFICall *call = cb->call = prepare_call(wasm_func_type(func), sig, 0, 1);
     if (call) {
@@ -277,6 +318,7 @@ static void *ffi_make_callback(wasm_table_t *table, u32 index, const char *sig, 
     }
     cb->next = ffi_callbacks;
     ffi_callbacks = cb;
+    if (cached) *hot = cb;
     return cb->code;
 }
 
@@ -287,7 +329,7 @@ static void (*wasm_func_from_idx(wasm_table_t *table, unsigned int index, char *
 
 // Matches the private operations in core/interop/native/ffi.onyx.
 enum { FFI_OPEN, FFI_LOOKUP, FFI_CLOSE, FFI_CACHED, FFI_OWNED, FFI_FREE, FFI_CALL, FFI_IMPORT,
-       FFI_ALLOC, FFI_FREE_MEMORY, FFI_WRITE };
+       FFI_ALLOC, FFI_FREE_MEMORY, FFI_WRITE, FFI_READ, FFI_ZERO };
 
 typedef struct NativeAllocation {
     struct NativeAllocation *next;
@@ -322,10 +364,17 @@ static wasm_trap_t *ffi_dispatch(void *env, const wasm_val_vec_t *args, wasm_val
         results->data[0] = WASM_I64_VAL(0);
         return NULL;
     }
-    if (op == FFI_WRITE) {
-        void *src = ffi_memory(a[2].of.i32, length);
-        if (!handle || !src) return ffi_error("Invalid native write");
-        memmove((void *)(uintptr_t)handle, src, length);
+    if (op == FFI_WRITE || op == FFI_READ || op == FFI_ZERO) {
+        void *native = (void *)(uintptr_t) handle;
+        if (!native) return ffi_error("Null native address");
+        if (op == FFI_ZERO) {
+            memset(native, 0, length);
+        } else {
+            void *guest = ffi_memory(a[2].of.i32, length);
+            if (!guest) return ffi_error("Invalid guest buffer");
+            if (op == FFI_WRITE) memmove(native, guest, length);
+            else memmove(guest, native, length);
+        }
         results->data[0] = WASM_I64_VAL(0);
         return NULL;
     }
@@ -333,7 +382,16 @@ static wasm_trap_t *ffi_dispatch(void *env, const wasm_val_vec_t *args, wasm_val
     if (length >= sizeof(text)) return ffi_error("FFI string too long");
     if (length) {
         void *data = ffi_memory(a[2].of.i32, length);
-        if (!data || memchr(data, 0, length)) return ffi_error("Invalid FFI string");
+        if (!data) return ffi_error("Invalid FFI string");
+        if (op == FFI_CACHED) {
+            FFICallback *hit = ffi_hot[handle % 64];
+            if (hit && !hit->legacy && hit->index == handle && hit->table == wasm_runtime.wasm_func_table &&
+                hit->sig_length == length && !memcmp(hit->sig, data, length)) {
+                results->data[0] = WASM_I64_VAL((uintptr_t)hit->code);
+                return NULL;
+            }
+        }
+        if (memchr(data, 0, length)) return ffi_error("Invalid FFI string");
         memcpy(text, data, length);
     }
     text[length] = 0;
@@ -341,7 +399,7 @@ static wasm_trap_t *ffi_dispatch(void *env, const wasm_val_vec_t *args, wasm_val
     switch (op) {
         case FFI_OPEN:
         case FFI_IMPORT:
-            result = (uintptr_t) ffi_open(text, ctx->library_paths, op == FFI_IMPORT);
+            result = (uintptr_t) ffi_open(text, ctx->library_paths, op == FFI_IMPORT, 0);
             break;
         case FFI_LOOKUP:
         case FFI_CLOSE: {
@@ -349,7 +407,7 @@ static wasm_trap_t *ffi_dispatch(void *env, const wasm_val_vec_t *args, wasm_val
             while (*slot && (uintptr_t) *slot != handle) slot = &(*slot)->next;
             if (!*slot || (op == FFI_CLOSE && (*slot)->imported)) return ffi_error("Invalid FFI library");
             if (op == FFI_CLOSE) ffi_close(slot);
-            else result = (uintptr_t) library_symbol((*slot)->handle, text);
+            else result = (uintptr_t) ffi_symbol(*slot, text, 0);
             break;
         }
         case FFI_CACHED:
@@ -374,11 +432,11 @@ static wasm_trap_t *ffi_dispatch(void *env, const wasm_val_vec_t *args, wasm_val
             if (!handle) return ffi_error("Null native function");
             FFICall *call = prepare_call(NULL, text, 0, 0);
             if (!call) return ffi_error("Invalid indirect FFI signature");
-            call->fn = (void *)(uintptr_t) handle;
+            FFIImport binding = { .fn = (void *)(uintptr_t) handle, .call = call };
             wasm_val_t values[FFI_MAX_ARGS], out = {0};
             for (u32 i = 0; i < count; i++) memcpy(&values[i].of, slots + 8*i, 8);
             wasm_val_vec_t params = {count, values}, returns = {1, &out};
-            wasm_trap_t *trap = invoke_call(call, &params, &returns);
+            wasm_trap_t *trap = invoke_call(&binding, &params, &returns);
             ffi_call_plan_free(call->plan);
             free(call);
             if (trap) return trap;
@@ -393,13 +451,22 @@ static wasm_trap_t *ffi_dispatch(void *env, const wasm_val_vec_t *args, wasm_val
 
 static void ffi_cleanup(void) {
     ffi_owner = 0;
+    memset(ffi_hot, 0, sizeof(ffi_hot));
     while (ffi_callbacks) ffi_release(&ffi_callbacks);
     while (ffi_imports) {
-        FFICall *next = ffi_imports->next;
+        FFIImport *next = ffi_imports->next;
         if (ffi_imports->legacy_handle) close_native_library(ffi_imports->legacy_handle);
-        ffi_call_plan_free(ffi_imports->plan);
         free(ffi_imports);
         ffi_imports = next;
+    }
+    for (int i = 0; i < 2; i++) {
+        FFIPlanEntry *plans = ffi_plans[i];
+        for (ptrdiff_t j = 0; j < shlen(plans); j++) {
+            ffi_call_plan_free(plans[j].value->plan);
+            free(plans[j].value);
+        }
+        shfree(plans);
+        ffi_plans[i] = NULL;
     }
     while (ffi_libraries) ffi_close(&ffi_libraries);
     while (ffi_allocations) {

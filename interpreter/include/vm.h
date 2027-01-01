@@ -5,6 +5,16 @@
 #include "ovm_debug.h"
 #include <stdbool.h>
 #include <setjmp.h>
+
+// VM traps are synchronous and never jump out of a signal handler.
+// Darwin's regular setjmp saves the signal mask on every guest entry.
+#ifdef __APPLE__
+#define ovm_trap_save _setjmp
+#define ovm_trap_restore _longjmp
+#else
+#define ovm_trap_save setjmp
+#define ovm_trap_restore longjmp
+#endif
 #if !defined(_WIN32)
 #include <pthread.h>
 #define ovm_mutex_lock(m)   pthread_mutex_lock(m)

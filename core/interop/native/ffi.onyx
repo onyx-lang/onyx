@@ -4,7 +4,6 @@
 package core.ffi
 
 use core { cptr, Result }
-use runtime.info
 
 /// A native function address, including the zero value for a null pointer.
 Fn :: struct (Sig: type_expr) { addr: u64 }
@@ -14,7 +13,7 @@ Library :: struct { handle: u64 }
 Error :: enum { Open; Missing_Symbol; Unsupported_Signature; Captured_Procedure; Callback_Failed }
 
 // Keep in sync with execution/src/ffi.h.
-#local Operation :: enum { Open; Lookup; Close; Cached; Owned; Free; Call; Import; Alloc; Free_Memory; Write }
+#local Operation :: enum { Open; Lookup; Close; Cached; Owned; Free; Call; Import; Alloc; Free_Memory; Write; Read; Zero }
 #foreign "onyx:ffi" {
     #local dispatch :: (op: Operation, handle: u64, data: rawptr, length: i32, args: rawptr) -> u64 ---
 }
@@ -40,7 +39,7 @@ Library.close :: (self: &Library) {
 }
 
 Library.lookup :: (self: Library, name: str, $Sig: type_expr) -> Result(Fn(Sig), Error) {
-    if signature(Sig, false).count == 0 do return .{Err=.Unsupported_Signature}
+    if signature_of(Sig).count == 0 do return .{Err=.Unsupported_Signature}
     addr := dispatch(.Lookup, self.handle, name.data, name.count, null)
     if addr == 0 do return .{Err=.Missing_Symbol}
     return .{Ok=.{addr}}
@@ -78,6 +77,27 @@ write :: (ptr: cptr($T), value: T) {
     dispatch(.Write, ptr.data, &copy, sizeof T, null)
 }
 
+#local transfer_size :: ($T: type_expr, count: i32) -> i32 {
+    bytes := cast(i64) count * cast(i64) sizeof T
+    assert(count >= 0 && sizeof T > 0 && bytes <= 0x7fffffff, "Invalid native transfer size")
+    return ~~bytes
+}
+
+/// Copy a slice in one call. The native region must hold src.count elements.
+copy_to_native :: (dest: cptr($T), src: [] T) {
+    if src.count != 0 do dispatch(.Write, dest.data, src.data, transfer_size(T, src.count), null)
+}
+
+/// Copy into a guest slice. The native region must hold dest.count elements.
+copy_from_native :: (src: cptr($T), dest: [] T) {
+    if dest.count != 0 do dispatch(.Read, src.data, dest.data, transfer_size(T, dest.count), null)
+}
+
+/// Clear count elements, including their padding.
+zero :: (dest: cptr($T), count := 1) {
+    if count != 0 do dispatch(.Zero, dest.data, null, transfer_size(T, count), null)
+}
+
 /// A bounded view. Ownership remains with the original allocation.
 Slice :: struct (T: type_expr) { data: cptr(T); count: i32 }
 
@@ -101,108 +121,15 @@ borrow :: (values: [] $T) -> Slice(T) {
     return .{cptr.make(&values[0]), values.count}
 }
 
-#local code :: (t: type_expr) -> u8 {
-    switch t {
-        case void do return #char "v"
-        case bool do return #char "B"
-        case i8 do return #char "c"
-        case u8 do return #char "C"
-        case i16 do return #char "s"
-        case u16 do return #char "S"
-        case i32 do return #char "i"
-        case u32 do return #char "I"
-        case i64 do return #char "l"
-        case u64 do return #char "L"
-        case f32 do return #char "f"
-        case f64 do return #char "d"
-        case rawptr do return #char "g"
-    }
-    ti := t->info()
-    switch ti.kind {
-        case .Pointer, .Multi_Pointer do return #char "g"
-        case .Distinct do return code(ti->as_distinct().base_type)
-        case .Enum do return code(ti->as_enum().backing_type)
-        case .Struct {
-            base := ti->as_struct().constructed_from
-            if base == cptr || base == Fn do return #char "p"
-        }
-    }
-    return 0
-}
-
-// Each specialization owns its encoding. Callbacks have stricter pointer
-// rules, so keep their signatures separate from outbound calls.
-#local Max_Signature :: 4095
-#local Signature :: struct { data: [Max_Signature] u8; count: i32 }
-
-#local signature :: ($Sig: type_expr, $reverse: bool) -> &Signature {
-    #persist sig: Signature
-    if sig.count == 0 do sig.count = encode_signature(Sig, &sig, reverse)
-    return &sig
-}
-
-#local append_type :: (sig: &Signature, t: type_expr, reverse: bool, depth := 0) -> bool {
-    if depth > 16 || sig.count >= Max_Signature do return false
-    c := code(t)
-    if c != 0 {
-        if (reverse || depth > 0) && c == #char "g" do return false
-        if depth > 0 && c == #char "v" do return false
-        sig.data[sig.count] = c
-        sig.count += 1
-        return true
-    }
-    ti := t->info()
-    if ti.kind == .Array && depth > 0 {
-        a := ti->as_array()
-        for 0 .. a.count do if !append_type(sig, a.of, reverse, depth + 1) do return false
-        return a.count > 0
-    }
-    if ti.kind != .Struct do return false
-    fields := ti->as_struct().members
-    if fields.count == 0 || (depth == 0 && fields.count == 1 && fields[0].type->info().kind == .Basic) do return false
-    sig.data[sig.count] = #char "{"
-    sig.count += 1
-    size: u32 = 0
-    alignment: u32 = 1
-    for field in fields {
-        f := field.type->info()
-        if f.alignment == 0 || field.offset != ((size + f.alignment - 1) & ~(f.alignment - 1)) do return false
-        if f.alignment > alignment do alignment = f.alignment
-        size = field.offset + f.size
-        if !append_type(sig, field.type, reverse, depth + 1) do return false
-    }
-    if sig.count >= Max_Signature || ti.alignment != alignment || ti.size != ((size + alignment - 1) & ~(alignment - 1)) do return false
-    sig.data[sig.count] = #char "}"
-    sig.count += 1
-    return true
-}
-
-#local encode_signature :: (t: type_expr, sig: &Signature, reverse: bool) -> i32 {
-    if !info.Type_Info_Enabled || t->info().kind != .Function do return 0
-    f := t->info()->as_function()
-    params := f.parameter_types
-    if params.count > 0 && params[params.count - 1]->info().kind == .Variadic_Argument {
-        if reverse || params.count == 1 || params[params.count - 1]->info()->as_variadic_argument().of != any do return 0
-        // The compiler specializes the trailing arguments at each ffi.call.
-        params.count -= 1
-    } elseif f.is_variadic do return 0
-    if params.count > 64 do return 0
-    for param in params {
-        if param == void || !append_type(sig, param, reverse) do return 0
-    }
-    if sig.count >= Max_Signature || code(f.return_type) == #char "g" do return 0
-    sig.data[sig.count] = #char ")"
-    sig.count += 1
-    if !append_type(sig, f.return_type, reverse) do return 0
-    return sig.count
-}
+/// Compile-time native ABI descriptor. The encoding is internal to the runner.
+signature_of :: (sig: type_expr) -> str #intrinsic "ffi_signature" ---
+#local callback_signature :: (sig: type_expr) -> str #intrinsic "ffi_callback_signature" ---
 
 #local wrap :: (proc: $Sig, op: Operation) -> Result(Fn(Sig), Error) {
     if proc == null_proc do return .{Err=.Callback_Failed}
     if proc.closure != null do return .{Err=.Captured_Procedure}
-    sig := signature(Sig, true)
-    if sig.count == 0 do return .{Err=.Unsupported_Signature}
-    addr := dispatch(op, cast(u64) proc.__funcidx, &sig.data, sig.count, null)
+    sig := callback_signature(Sig)
+    addr := dispatch(op, cast(u64) proc.__funcidx, sig.data, sig.count, null)
     if addr == 0 do return .{Err=.Callback_Failed}
     return .{Ok=.{addr}}
 }

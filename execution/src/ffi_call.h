@@ -1,8 +1,7 @@
 // All argument descriptors and nested records live as long as the import.
 struct FFICall {
-    void *fn;
-    void *legacy_handle;
-    FFICall *next;
+    char wasm[FFI_MAX_ARGS + 5];
+    int scalar_result;
     ffi_cif cif;
     ffi_call_plan *plan;
     ffi_type *args[FFI_MAX_SLOTS];
@@ -87,7 +86,8 @@ static FFICall *prepare_call(wasm_functype_t *ft, const char *sig, b32 indirect,
     if (!call) return NULL;
     call->elements = (ffi_type **) (call->records + records);
 
-    char wasm[FFI_MAX_ARGS + 5] = {0};
+    char *wasm = call->wasm;
+    b32 plain = !indirect && !strpbrk(sig, "gz{|");
     char *w = wasm + 1;
     if (indirect) *w++ = *sig++;
     unsigned count = 0, params = 0;
@@ -133,6 +133,8 @@ static FFICall *prepare_call(wasm_functype_t *ft, const char *sig, b32 indirect,
         : ffi_prep_cif(&call->cif, FFI_DEFAULT_ABI, count, result, call->args);
     if (status != FFI_OK) goto fail;
     if (callback) return call;
+    // Narrow results still need sign or zero extension in invoke_call.
+    call->scalar_result = plain && strchr("iIlLpdf", call->result) ? ffi_kind(call->result) : -1;
     call->plan = ffi_call_plan_alloc(&call->cif);
     if (!call->plan) goto fail;
     return call;
@@ -141,15 +143,35 @@ fail:
     return NULL;
 }
 
+static inline wasm_trap_t *invoke_plan(FFICall *call, void *fn, void *storage, void **argv) {
+    wasm_trap_t *trap = NULL;
+    wasm_trap_t **outer = ffi_active_call;
+    ffi_active_call = &trap;
+    ffi_call_plan_invoke(call->plan, FFI_FN(fn), storage, argv);
+    ffi_active_call = outer;
+    return trap;
+}
+
+// Plain direct imports need no temporary records, address translations or
+// variadic promotions. Select this binding once at link time.
+static wasm_trap_t *invoke_scalar(void *env, const wasm_val_vec_t *args, wasm_val_vec_t *results) {
+    FFIImport *binding = env;
+    void *argv[FFI_MAX_ARGS];
+    for (unsigned i = 0; i < args->size; i++) argv[i] = (void *)&args->data[i].of;
+    results->data[0].kind = binding->call->scalar_result;
+    return invoke_plan(binding->call, binding->fn, &results->data[0].of, argv);
+}
+
 static wasm_trap_t *invoke_call(void *env, const wasm_val_vec_t *args, wasm_val_vec_t *results) {
-    FFICall *call = env;
+    FFIImport *binding = env;
+    FFICall *call = binding->call;
     const wasm_val_t *a = args->data;
     void *ret = NULL;
     if (call->result == '{') {
         ret = ffi_memory(a++->of.i32, call->cif.rtype->size);
         if (!ret) return ffi_error("Invalid native record result address");
     }
-    void *fn = call->fn;
+    void *fn = binding->fn;
     if (!fn) {
         if (!ffi_owner) return ffi_error("FFI operations require the process runner thread");
         fn = (void *)(uintptr_t) a++->of.i64;
@@ -188,14 +210,10 @@ static wasm_trap_t *invoke_call(void *env, const wasm_val_vec_t *args, wasm_val_
             default: argv[i] = (void *) &a->of;
         }
     }
-    wasm_trap_t *trap = NULL;
-    wasm_trap_t **outer = ffi_active_call;
-    ffi_active_call = &trap;
     wasm_val_t value = {0};
     // libffi may widen a small result to a machine word.
     void *storage = ret && call->cif.rtype->size >= sizeof(ffi_arg) ? ret : &value.of;
-    ffi_call_plan_invoke(call->plan, FFI_FN(fn), storage, argv);
-    ffi_active_call = outer;
+    wasm_trap_t *trap = invoke_plan(call, fn, storage, argv);
     if (ret && storage != ret) memcpy(ret, storage, call->cif.rtype->size);
     if (!ret && call->result != 'v') {
         normalize_value(&value, call->result);

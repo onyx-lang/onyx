@@ -1,6 +1,7 @@
 package clang
 #load "./direct"
 use core {*}
+use runtime
 
 // 64-bit libclang ABI. The data words are opaque to Onyx.
 Cursor :: struct { kind: i32; extra: i32; data: [3] u64 }
@@ -39,7 +40,7 @@ SourceRange :: struct { data: [2]u64; start, end: u32 }
     #error "Unexpected libclang ABI layout"
 }
 
-#foreign #ffi "clang" {
+#foreign #ffi "onyx:platform:clang|clang|libclang.dll" {
     clang_parseTranslationUnit :: (index: Handle, filename: cstr, args: [&]cptr(u8), count: i32, files: &File, n, flags: i32) -> cptr(CXTranslationUnitImpl) ---
     clang_getTranslationUnitCursor :: (unit: cptr(CXTranslationUnitImpl)) -> Cursor ---
     clang_visitChildren :: (cursor: Cursor, visitor: Visitor, data: Handle) -> u32 ---
@@ -89,8 +90,15 @@ SourceRange :: struct { data: [2]u64; start, end: u32 }
     clang_getDiagnosticLocation :: (d: Handle) -> Location ---
 }
 
-#foreign #ffi "onyx:platform:libc.so.6|libSystem.B.dylib|ucrtbase.dll" {
-    snprintf :: (dest: [&]u8, size: u64, fmt: cstr, args: ..any) -> i32 ---
+#if runtime.compiler_os == .Windows {
+    #foreign #ffi "msvcrt.dll" {
+        _snprintf :: (dest: [&]u8, size: u64, fmt: cstr, args: ..any) -> i32 ---
+    }
+    snprintf :: _snprintf
+} else {
+    #foreign #ffi "onyx:platform:libc.so.6|libSystem.B.dylib|ucrtbase.dll" {
+        snprintf :: (dest: [&]u8, size: u64, fmt: cstr, args: ..any) -> i32 ---
+    }
 }
 
 String.take :: (s: String) -> str {

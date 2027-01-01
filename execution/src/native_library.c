@@ -110,7 +110,12 @@ static void *open_ffi_path(const char *path) {
 #endif
 }
 
-void *open_ffi_library(const char *path, char **paths) {
+int ffi_tracing(void) {
+    const char *flag = getenv("ONYX_TRACE_FFI");
+    return flag && !strcmp(flag, "1");
+}
+
+void *open_ffi_library(const char *path, char **paths, int required, char **resolved) {
     if (!path || !*path) return NULL;
     // Bindgen encodes overrides in Linux, Darwin, Windows order. Select
     // here so one Wasm module can be moved between compatible hosts.
@@ -133,10 +138,23 @@ void *open_ffi_library(const char *path, char **paths) {
 #endif
         if (!*path) return NULL;
     }
-    if (strchr(path, '/') || strchr(path, '\\')) return open_ffi_path(path);
+    int explicit_path = strchr(path, '/') || strchr(path, '\\');
+    int trace = ffi_tracing();
+#if defined(_BH_WINDOWS)
+    const char *os = "windows";
+#elif defined(_BH_DARWIN)
+    const char *os = "darwin";
+#else
+    const char *os = "linux";
+#endif
+#if defined(__aarch64__) || defined(_M_ARM64)
+    const char *arch = "arm64";
+#else
+    const char *arch = "x86_64";
+#endif
     char decorated[4096];
     const char *names[] = {path, NULL};
-    if (!strchr(path, '.')) {
+    if (!explicit_path && !strchr(path, '.')) {
 #ifdef _BH_WINDOWS
         const char *prefix = "";
 #else
@@ -148,22 +166,62 @@ void *open_ffi_library(const char *path, char **paths) {
             names[1] = path;
         }
     }
-    bh_arr_each(char *, dir, paths) {
+    // Keep OS loader errors for required imports. Optional probes are
+    // silent unless tracing was explicitly requested.
+    bh_buffer attempts;
+    if (required) bh_buffer_init(&attempts, bh_heap_allocator(), 256);
+    int dirs = explicit_path ? 0 : bh_arr_length(paths);
+    for (int dir = 0; dir <= dirs; dir++) {
         for (int i = 0; i < 2 && names[i]; i++) {
             char full[4096];
-            int n = snprintf(full, sizeof(full), "%s/%s", *dir, names[i]);
-            if (n <= 0 || n >= (int) sizeof(full)) continue;
-            void *handle = open_ffi_path(full);
-            if (handle) return handle;
+            const char *candidate = names[i];
+            if (dir < dirs) {
+                int n = snprintf(full, sizeof(full), "%s/%s", paths[dir], candidate);
+                if (n <= 0 || n >= (int) sizeof(full)) continue;
+                candidate = full;
+            }
+#ifdef _BH_WINDOWS
+            void *handle = dir == dirs && !explicit_path ? LoadLibraryA(candidate) : open_ffi_path(candidate);
+            DWORD code = handle ? 0 : GetLastError();
+#else
+            void *handle = open_ffi_path(candidate);
+#endif
+            if (handle) {
+                *resolved = bh_strdup(bh_heap_allocator(), candidate);
+                if (trace) fprintf(stderr, "[ffi] loaded %s\n", candidate);
+                if (required) bh_buffer_free(&attempts);
+                return handle;
+            }
+            if (!trace && !required) continue;
+#ifdef _BH_WINDOWS
+            char message[512];
+            if (!FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                    NULL, code, 0, message, sizeof(message), NULL))
+                snprintf(message, sizeof(message), "Windows loader error %lu", code);
+            const char *error = message;
+#else
+            const char *error = dlerror();
+            if (!error) error = "unknown loader error";
+#endif
+            if (trace) {
+                fprintf(stderr, "[ffi] tried %s\n", candidate);
+                if (dir == dirs && (i == 1 || !names[1])) fprintf(stderr, "[ffi] %s\n", error);
+            }
+            else {
+                bh_buffer_append(&attempts, "  ", 2);
+                bh_buffer_append(&attempts, candidate, strlen(candidate));
+                if (dir == dirs && (i == 1 || !names[1])) {
+                    bh_buffer_append(&attempts, "\nLoader error: ", 15);
+                    bh_buffer_append(&attempts, error, strlen(error));
+                }
+                bh_buffer_write_byte(&attempts, '\n');
+            }
         }
     }
-    for (int i = 0; i < 2 && names[i]; i++) {
-#ifdef _BH_WINDOWS
-        void *handle = LoadLibraryA(names[i]);
-#else
-        void *handle = open_ffi_path(names[i]);
-#endif
-        if (handle) return handle;
+    if (required) {
+        fprintf(stderr, "Unable to load native library '%s' on %s_%s\n", path, os, arch);
+        if (attempts.length) fwrite(attempts.data, 1, attempts.length, stderr);
+        bh_buffer_free(&attempts);
     }
     return NULL;
 }

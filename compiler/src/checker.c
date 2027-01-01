@@ -1525,6 +1525,27 @@ CHECK_FUNC(call, AstCall** pcall) {
 
     AstFunction* callee=NULL;
     CHECK(resolve_callee, call, (AstTyped **) &callee, call->pending_expected_return);
+    if (callee->kind == Ast_Kind_Function && callee->is_intrinsic &&
+        (token_text_equals(callee->intrinsic_name, "ffi_signature") ||
+         token_text_equals(callee->intrinsic_name, "ffi_callback_signature"))) {
+        if (bh_arr_length(call->args.values) != 1 || bh_arr_length(call->args.named_values))
+            ERROR(call->token->pos, "Expected a single native function type.");
+        AstTyped *arg = ((AstArgument *) call->args.values[0])->value;
+        if (!node_is_type((AstNode *) arg)) ERROR(call->token->pos, "Expected a compile-time function type.");
+        Type *fn = type_build_from_ast(context, (AstType *) arg);
+        if (!fn) YIELD(call->token->pos, "Waiting for native signature.");
+        bh_buffer sig;
+        b32 callback = token_text_equals(callee->intrinsic_name, "ffi_callback_signature");
+        const char *error = encode_ffi_signature(context, fn, 0, 0, callback, &sig);
+        if (error) ERROR_(call->token->pos, "%s", error);
+        OnyxToken *token = bh_alloc_item(context->ast_alloc, OnyxToken);
+        *token = (OnyxToken) { .type = Token_Type_Literal_String, .pos = call->token->pos,
+            .text = bh_aprintf(context->ast_alloc, "%b", sig.data, sig.length), .length = sig.length };
+        AstStrLit *str = make_string_literal(context, token);
+        add_entities_for_node(&context->entities, NULL, (AstNode *) str, NULL, NULL);
+        *pcall = (AstCall *) str;
+        return check_expression(context, (AstTyped **) pcall);
+    }
     b32 indirect_ffi = callee->kind == Ast_Kind_Function && callee->is_intrinsic &&
         token_text_equals(callee->intrinsic_name, "ffi_call");
     if (indirect_ffi) {

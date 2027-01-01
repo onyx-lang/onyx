@@ -351,13 +351,13 @@ bool ovm_check_division(ovm_state_t *state, ovm_instr_t *instr) {
         if (op == OVMI_REM_S) return true;
         state->trap_message = "integer overflow";
     } else return false;
-    longjmp(*state->trap_target, 1);
+    ovm_trap_restore(*state->trap_target, 1);
 }
 
 void ovm_check_interrupt(ovm_state_t *state) {
     ovm_engine_t *engine = state->engine;
     if (engine->interrupt && state->trap_target && engine->interrupt(engine->interrupt_data)) {
-        longjmp(*state->trap_target, 1);
+        ovm_trap_restore(*state->trap_target, 1);
     }
 }
 
@@ -592,7 +592,7 @@ i32 ovm_table_lookup(ovm_state_t *state, u32 index) {
     } else {
         state->trap_message = "Function table index out of bounds";
     }
-    longjmp(*state->trap_target, 1);
+    ovm_trap_restore(*state->trap_target, 1);
 }
 
 static ovm_value_t call_impl(ovm_engine_t *engine, ovm_state_t *state, ovm_program_t *program, i32 func_idx, i32 param_count, ovm_value_t *params) {
@@ -648,7 +648,7 @@ ovm_value_t ovm_func_call(ovm_engine_t *engine, ovm_state_t *state, ovm_program_
     state->trap_message = NULL;
     state->call_depth++;
     ovm_value_t result;
-    if (setjmp(target) == 0) {
+    if (ovm_trap_save(target) == 0) {
 #if defined(_MSC_VER) && defined(_M_X64)
         // Generated frames have no Windows unwind tables. Restore the saved
         // C context directly when a trap or cancellation crosses JIT code.

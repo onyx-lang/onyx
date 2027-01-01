@@ -1,6 +1,8 @@
 bindings "clang" {
     header "clang-c/Index.h"
-    library "clang"
+    library "clang" {
+        windows "libclang.dll"
+    }
     output "direct.onyx"
     include "clang_createIndex" "clang_disposeIndex" "clang_disposeTranslationUnit"
     include "clang_getNumDiagnostics" "clang_getDiagnostic" "clang_getDiagnosticSeverity"

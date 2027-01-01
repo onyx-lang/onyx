@@ -51,7 +51,20 @@ fail :: (message: str) {
     os.exit(1)
 }
 
-relative :: (base, path: str) -> str {
+// KDL files and libclang can use forward slashes on Windows.
+native_path :: (input: str) -> str {
+    #if runtime.compiler_os == .Windows {
+        if str.contains(input, '/') {
+            result := str.copy(input, context.temp_allocator)
+            str.replace(result, '/', os.Path.SEP)
+            return result
+        }
+    }
+    return input
+}
+
+relative :: (base, input: str) -> str {
+    path := native_path(input)
     if os.Path.is_absolute(path) do return path
     return os.Path.join(base, path)
 }
@@ -222,7 +235,7 @@ visit :: (input: clang.Cursor) {
         file: clang.String
         line: u32
         clang.bg_location(&c, &file, &line)
-        base := os.Path.basename(file->take())
+        base := os.Path.basename(native_path(file->take()))
         for header in include_headers {
             if header == base {
                 selected << Selection.{name, c}
@@ -256,7 +269,7 @@ select_constant :: (c: &clang.Cursor) {
         file: clang.String
         line: u32
         clang.bg_location(c, &file, &line)
-        base := os.Path.basename(file->take())
+        base := os.Path.basename(native_path(file->take()))
         for header in constant_headers do if base == header do matched = true
     }
     if !matched do return
@@ -276,7 +289,7 @@ main :: () {
     if parsed.Err do fail(tprintf("invalid KDL in {}", spec))
     use doc := parsed->unwrap()
     if doc.nodes.count != 1 || doc.nodes[0].node != "bindings" do fail("expected one bindings node")
-    configure(doc.nodes[0], os.Path.directory(spec))
+    configure(doc.nodes[0], os.Path.directory(native_path(spec)))
 
     index := clang.clang_createIndex(0, 0)
     if index.data == 0 do fail("cannot create clang index")

@@ -267,6 +267,7 @@ void build_linear_types_with_offset(struct Context *context, Type* type, bh_arr(
 b32  type_struct_member_apply_use(struct Context *context, Type *s_type, StructMember *smem);
 
 const char* type_get_unique_name(struct Context *context, Type* type);
+const char *encode_ffi_signature(struct Context *ctx, Type *fn, i32 fixed, b32 indirect, b32 callback, bh_buffer *sig);
 const char* type_get_name(struct Context *context, Type* type);
 u32 type_get_alignment_log2(Type* type);
 Type* type_get_contained_type(Type* type);

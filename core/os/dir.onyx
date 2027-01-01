@@ -67,6 +67,10 @@ Directory.create_all :: (path: str) -> bool {
 
     i := 0;
     if cleaned[0] == PATH_SEP do i = 1;
+    #if runtime.compiler_os == .Windows {
+        // A drive prefix such as C: is not a directory to create.
+        if cleaned.count >= 3 && cleaned[1] == ':' && cleaned[2] == PATH_SEP do i = 3;
+    }
 
     while i <= cleaned.length {
         if i == cleaned.length || cleaned[i] == PATH_SEP {

@@ -4845,80 +4845,6 @@ static void emit_function(OnyxWasmModule* mod, AstFunction* fd) {
     debug_end_function(mod);
 }
 
-// Keep the existing Wasm import encoding, including g (guest pointer) and
-// z (guest slice). A native pointer is carried in a single Wasm i64.
-static char native_ffi_type(Context *context, Type *t) {
-    switch (t->kind) {
-        case Type_Kind_Distinct: return native_ffi_type(context, t->Distinct.base_type);
-        case Type_Kind_Enum: return native_ffi_type(context, t->Enum.backing);
-        case Type_Kind_Slice: return 'z';
-        case Type_Kind_Pointer:
-        case Type_Kind_MultiPointer: return 'g';
-        case Type_Kind_Struct: {
-            Package *core = package_lookup(context, "core");
-            Package *ffi = package_lookup(context, "core.ffi");
-            AstType *from = t->Struct.constructed_from;
-            if (from && ((core && (AstNode *) from == symbol_raw_resolve_no_ascend(context, core->scope, "cptr"))
-                      || (ffi && (AstNode *) from == symbol_raw_resolve_no_ascend(context, ffi->scope, "Fn"))))
-                return 'p';
-            return 0;
-        }
-        case Type_Kind_Basic:
-            switch (t->Basic.kind) {
-                case Basic_Kind_Void: return 'v';
-                case Basic_Kind_Bool: return 'B';
-                case Basic_Kind_I8: return 'c';
-                case Basic_Kind_U8: return 'C';
-                case Basic_Kind_I16: return 's';
-                case Basic_Kind_U16: return 'S';
-                case Basic_Kind_I32: return 'i';
-                case Basic_Kind_U32: return 'I';
-                case Basic_Kind_I64: return 'l';
-                case Basic_Kind_U64: return 'L';
-                case Basic_Kind_F32: return 'f';
-                case Basic_Kind_F64: return 'd';
-                case Basic_Kind_Rawptr: return 'g';
-                default: return 0;
-            }
-        default: return 0;
-    }
-}
-
-// Version 3 describes natural C records recursively, e.g. {ff}f{CCCC})v.
-// Only native addresses are valid inside a record. A Wasm offset would
-// have the wrong size and require an implicit deep copy.
-static b32 encode_native_type(Context *ctx, bh_buffer *sig, Type *t, int depth) {
-    if (depth > 16 || sig->length >= 4000) return 0;
-    char c = native_ffi_type(ctx, t);
-    if (c) {
-        if (depth && (c == 'g' || c == 'z' || c == 'v')) return 0;
-        bh_buffer_write_byte(sig, c);
-        return 1;
-    }
-    if (depth && t->kind == Type_Kind_Array) {
-        fori (i, 0, t->Array.count)
-            if (!encode_native_type(ctx, sig, t->Array.elem, depth + 1)) return 0;
-        return t->Array.count > 0;
-    }
-    if (t->kind != Type_Kind_Struct || !t->Struct.mem_count ||
-        (!depth && type_struct_is_just_one_basic_value(t))) return 0;
-
-    u32 size = 0, alignment = 1;
-    bh_buffer_write_byte(sig, '{');
-    fori (i, 0, t->Struct.mem_count) {
-        StructMember *m = t->Struct.memarr[i];
-        u32 a = type_alignment_of(m->type);
-        if (!a || !encode_native_type(ctx, sig, m->type, depth + 1)) return 0;
-        bh_align(size, a);
-        if (m->offset != size) return 0;
-        size += type_size_of(m->type);
-        if (a > alignment) alignment = a;
-    }
-    bh_align(size, alignment);
-    bh_buffer_write_byte(sig, '}');
-    return size == type_size_of(t) && alignment == type_alignment_of(t);
-}
-
 static void dynsym_put_name(bh_buffer *, const char *);
 static void dynsym_put_u32(bh_buffer *, u32);
 
@@ -5026,35 +4952,14 @@ static void emit_foreign_function(OnyxWasmModule* mod, AstFunction* fd) {
         // Keep the established module prefix for Wasm compatibility.
         module = bh_aprintf(mod->context->gp_alloc, "dyncall:%b", foreign_module->text, foreign_module->length);
 
-        i32 count = bh_arr_length(fd->params);
-        i32 indirect = token_text_equals(foreign_module, "onyx:ffi") && token_text_equals(foreign_import, "call");
-        if (count > 64 + indirect) {
-            ONYX_ERROR(fd->token->pos, Error_Critical, "#ffi supports at most 64 parameters.");
-            return;
-        }
+        b32 indirect = token_text_equals(foreign_module, "onyx:ffi") && token_text_equals(foreign_import, "call");
         bh_buffer signature;
-        bh_buffer_init(&signature, mod->context->scratch_alloc, 80);
-        fori (i, 0, count) {
-            AstLocal *local = fd->params[i].local;
-            if (!encode_native_type(mod->context, &signature, local->type, 0) || signature.data[signature.length - 1] == 'v') {
-                ONYX_ERROR(local->token->pos, Error_Critical, "Unsupported #ffi parameter '%s'.", type_get_name(mod->context, local->type));
-                return;
-            }
-            if (fd->ffi_fixed_count == i + 1) bh_buffer_write_byte(&signature, '|');
-        }
-        bh_buffer_write_byte(&signature, ')');
-        Type *result = fd->type->Function.return_type;
-        char ret = native_ffi_type(mod->context, result);
-        if (ret == 'g' || ret == 'z' || !encode_native_type(mod->context, &signature, result, 0)) {
-            ONYX_ERROR(fd->token->pos, Error_Critical, "Unsupported #ffi result '%s'. Use cptr(T) for native pointers.",
-                type_get_name(mod->context, result));
+        const char *error = encode_ffi_signature(mod->context, fd->type, fd->ffi_fixed_count, indirect, 0, &signature);
+        if (error) {
+            ONYX_ERROR(fd->token->pos, Error_Critical, "%s", error);
             return;
         }
         b32 records = memchr(signature.data, '{', signature.length) != NULL;
-        if (records && memchr(signature.data, 'z', signature.length)) {
-            ONYX_ERROR(fd->token->pos, Error_Critical, "Use separate pointer and length arguments with native records.");
-            return;
-        }
         name = bh_aprintf(mod->context->gp_alloc, "%b:%d%b", foreign_import->text, foreign_import->length,
                           fd->ffi_fixed_count ? 4 : records ? 3 : 2, signature.data, signature.length);
 
@@ -5068,6 +4973,7 @@ static void emit_foreign_function(OnyxWasmModule* mod, AstFunction* fd) {
         .idx  = type_idx,
         .mod  = module,
         .name = name,
+        .ffi_source = fd->is_foreign_ffi ? fd->token : NULL,
     };
 
     embed_signature(mod, module, name, fd->type);

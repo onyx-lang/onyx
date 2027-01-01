@@ -75,6 +75,7 @@ static const char *build_docstring = DOCSTRING_HEADER
     C_LBLUE "    --param " C_GREY "pack.param=value    " C_NORM "Provide a package parameter\n"
     "\n"
     C_LBLUE "    --debug                     " C_NORM "Output a debugable build\n"
+    C_LBLUE "    --trace-ffi                 " C_NORM "Trace native library and symbol resolution\n"
     C_LBLUE "    --jit                       " C_NORM "Use the OVM native backend when running\n"
     C_LBLUE "    --feature " C_GREY "feature           " C_NORM "Enable an experimental language feature\n"
     C_LBLUE "    --multi-threaded            " C_NORM "Enables multi-threading for this compilation\n"
@@ -539,6 +540,13 @@ static int32_t cli_parse_compilation_options(CLIArgs *cli_args, onyx_context_t *
                 return 0;
             }
             cli_args->events_file = argv[++i];
+        }
+        else if (!strcmp(argv[i], "--trace-ffi")) {
+#ifdef _WIN32
+            _putenv_s("ONYX_TRACE_FFI", "1");
+#else
+            setenv("ONYX_TRACE_FFI", "1", 1);
+#endif
         }
         else if (!strcmp(argv[i], "--jit")) {
             cli_args->enable_jit = 1;

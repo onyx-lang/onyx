@@ -31,7 +31,8 @@ const char *load_native_library(NativeLibrary *lib, char *name, char **paths, co
 void close_native_library(void *handle);
 int onyx_library_directory(char *dir, size_t capacity);
 #ifdef USE_FFI
-void *open_ffi_library(const char *path, char **paths);
+int ffi_tracing(void);
+void *open_ffi_library(const char *path, char **paths, int required, char **resolved);
 void *library_symbol(void *handle, const char *name);
 void *open_legacy_ffi_library(char *path, const char *name);
 #endif
