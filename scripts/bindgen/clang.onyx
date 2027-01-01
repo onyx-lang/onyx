@@ -1,0 +1,64 @@
+package clang
+#load "./direct"
+use core {*}
+
+// Layout checked in adapter.c. The data words are opaque to Onyx.
+Cursor :: struct { kind: i32; extra: i32; data: [3] u64 }
+Type :: struct { kind: Kind; padding: i32; data: [2] u64 }
+String :: struct { data: cptr(u8); flags: u64 }
+Handle :: #type cptr(void)
+Visitor :: #type ffi.Fn(#type (cptr(Cursor)) -> void)
+
+// Stable CXTypeKind values from clang-c/Index.h.
+Kind :: enum {
+    Invalid :: 0; Void :: 2; Bool :: 3; Char_U :: 4; UChar :: 5;
+    UShort :: 8; UInt :: 9; ULong :: 10; ULongLong :: 11;
+    Char_S :: 13; SChar :: 14; Short :: 16; Int :: 17; Long :: 18; LongLong :: 19;
+    Float :: 21; Double :: 22; Pointer :: 101; Record :: 105; Enum :: 106;
+    FunctionNoProto :: 110; FunctionProto :: 111;
+}
+EnumConstantDecl :: 7
+FunctionDecl :: 8
+ExternalLinkage :: 4
+
+#foreign #dyncall "onyx_bindgen" {
+
+    bg_parse :: (index: Handle, source: cstr, args: [&]cptr(u8), count: i32) -> cptr(CXTranslationUnitImpl) ---
+    bg_root :: (unit: cptr(CXTranslationUnitImpl), out: &Cursor) -> void ---
+    bg_children :: (cursor: &Cursor, fn: Visitor) -> void ---
+    bg_name :: (cursor: &Cursor, out: &String) -> void ---
+    bg_type :: (cursor: &Cursor, out: &Type) -> void ---
+    bg_backing :: (cursor: &Cursor, out: &Type) -> void ---
+    bg_spelling :: (t: &Type, out: &String) -> void ---
+    bg_canonical :: (t: &Type, out: &Type) -> void ---
+    bg_pointee :: (t: &Type, out: &Type) -> void ---
+    bg_result :: (t: &Type, out: &Type) -> void ---
+    bg_declaration :: (t: &Type, out: &Cursor) -> void ---
+    bg_linkage :: (c: &Cursor) -> i32 ---
+    bg_inlined :: (c: &Cursor) -> i32 ---
+    bg_value :: (c: &Cursor) -> i64 ---
+    bg_unsigned_value :: (c: &Cursor) -> u64 ---
+    bg_size :: (t: &Type) -> i64 ---
+    bg_convention :: (t: &Type) -> i32 ---
+    bg_variadic :: (t: &Type) -> i32 ---
+    bg_count :: (t: &Type) -> i32 ---
+    bg_bytes :: (s: &String) -> cptr(u8) ---
+    bg_dispose :: (s: &String) -> void ---
+    bg_arg :: (t: &Type, i: i32, out: &Type) -> void ---
+    bg_param :: (c: &Cursor, i: i32, out: &Cursor) -> void ---
+    bg_location :: (c: &Cursor, file: &String, line: &u32) -> void ---
+    bg_diagnostic :: (d: Handle, out: &String) -> void ---
+}
+
+String.take :: (s: &String) -> str {
+    defer bg_dispose(s)
+    p := bg_bytes(s)
+    if p.data == 0 do return ""
+    return p->copy_str(context.temp_allocator)
+}
+Cursor.name :: (c: &Cursor) -> str { s: String; bg_name(c, &s); return s->take() }
+Cursor.type :: (c: &Cursor) -> Type { t: Type; bg_type(c, &t); return t }
+Type.spelling :: (t: &Type) -> str { s: String; bg_spelling(t, &s); return s->take() }
+Type.canonical :: (t: &Type) -> Type { r: Type; bg_canonical(t, &r); return r }
+Type.pointee :: (t: &Type) -> Type { r: Type; bg_pointee(t, &r); return r }
+Type.result :: (t: &Type) -> Type { r: Type; bg_result(t, &r); return r }

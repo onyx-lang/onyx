@@ -150,6 +150,37 @@ sign_tree() {
     [ -f "$root/lib/libonyx.dylib" ] && codesign -s - -f "$root/lib/libonyx.dylib"
     [ -f "$root/lib/onyx_autocompiler.dylib" ] && codesign -s - -f "$root/lib/onyx_autocompiler.dylib"
     [ -f "$root/lib/onyx_runtime.dylib" ] && codesign -s - -f "$root/lib/onyx_runtime.dylib"
+    if [ -f "$root/lib/onyx_bindgen" ]; then
+        codesign -s - -f "$root/lib/onyx_bindgen"
+    fi
+}
+
+# Keep libclang optional for users who only consume generated bindings.
+package_bindgen() {
+    [ "$ONYX_USE_DYNCALL" = 1 ] || return 0
+    llvm="${ONYX_LLVM_PREFIX:-}"
+    if [ -z "$llvm" ] && ! compiler_needs_emulator; then
+        for prefix in "$(llvm-config --prefix 2>/dev/null)" /opt/homebrew/opt/llvm /usr/local/opt/llvm /usr/lib/llvm-* /usr/local /usr; do
+            if [ -n "$prefix" ] && [ -f "$prefix/include/clang-c/Index.h" ] && [ -f "$prefix/lib/libclang.$suffix" ]; then
+                llvm="$prefix"
+                break
+            fi
+        done
+    fi
+    if [ -z "$llvm" ]; then
+        echo "Skipping bindgen. Set ONYX_LLVM_PREFIX to the target LLVM installation with libclang headers and library."
+        return 0
+    fi
+
+    echo "Compiling bindgen with libclang from $llvm"
+    set -- -std=c11 -O2 -fPIC -shared
+    if [ -n "$ONYX_TARGET" ]; then
+        set -- "$@" "--target=$ONYX_TARGET"
+    fi
+    # Use a single import name for the portable Wasm tool across hosts.
+    "$ONYX_CC" "$@" -I"$llvm/include" scripts/bindgen/adapter.c \
+        -L"$llvm/lib" "-Wl,-rpath,$llvm/lib" -lclang -o "$DIST_DIR/lib/onyx_bindgen" || exit 1
+    ONYX_PATH="$(pwd)" invoke_built_onyx build -r onyx -o "$DIST_DIR/tools/bindgen.wasm" scripts/bindgen.onyx || exit 1
 }
 
 package_all() {
@@ -186,6 +217,8 @@ package_all() {
         echo "Compiling debug CLI"
         ONYX_PATH="$(pwd)" invoke_built_onyx build -r onyx -o "$DIST_DIR/tools/debug.wasm" scripts/debug_cli/debug_cli.onyx || exit 1
     fi
+
+    package_bindgen
 
     echo "Compiling wit-bindgen"
     ONYX_PATH="$(pwd)" invoke_built_onyx build -r onyx -o "$DIST_DIR/tools/wit-bindgen.wasm" scripts/wit-bindgen.onyx

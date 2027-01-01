@@ -1,0 +1,196 @@
+#wasm_section "onyx-command-description" "Generate native Onyx bindings from C headers and KDL"
+#load "bindgen/clang"
+#load "bindgen/emit"
+
+use core {*}
+use core.encoding.kdl
+use clang
+use runtime
+
+// One invocation processes one binding file and one translation unit.
+Rule :: struct {
+    function, param, kind: str
+    both, retained, used: bool
+}
+Alias :: struct { spelling, name: str; used: bool }
+Selection :: struct { name: str; cursor: clang.Cursor }
+
+module_name: str
+library: str
+output: str
+location: str
+headers: dyn_str
+flags: [..] str
+selected: [..] Selection
+aliases: [..] Alias
+rules: [..] Rule
+
+fail :: (message: str) {
+    printf("bindgen: {}{}\n", location, message)
+    os.exit(1)
+}
+
+relative :: (base, path: str) -> str {
+    if os.Path.is_absolute(path) do return path
+    return os.Path.join(base, path)
+}
+
+configure :: (root: &kdl.Node, base: str) {
+    if root.values.count != 1 || root.props.entries.count != 0 do fail("expected a package name")
+    module_name = root.values[0]->as_str() ?? ""
+    for part in str.split(module_name, '.') do identifier(part)
+    flags << "-x"
+    flags << "c"
+    flags << tprintf("-I{}", base)
+    target := ""
+    for node in root.children {
+        key := node.node
+        if node.children.count != 0 || (key != "callback" && node.props.entries.count != 0) {
+            fail(tprintf("unexpected children or properties in {}", key))
+        }
+        values: [..] str
+        for value, i in node.values {
+            s := value->as_str() ?? ""
+            if i == 1 && (key == "parameter" || key == "callback") {
+                if value->as_int() as n do s = tprintf("{}", n)
+            }
+            if s == "" || str.contains(s, '\0') do fail(tprintf("invalid argument in {}", key))
+            values << s
+        }
+        expected := 1
+        if key == "parameter" do expected = 3
+        if key == "alias" || key == "callback" do expected = 2
+        if values.count == 0 || (key != "include" && values.count != expected) {
+            fail(tprintf("invalid arguments for {}", key))
+        }
+        first := values[0]
+        switch key {
+            case "library" {
+                if library != "" do fail("duplicate library")
+                library = first
+            }
+            case "output" {
+                if output != "" do fail("duplicate output")
+                output = relative(base, first)
+            }
+            case "target" {
+                if target != "" do fail("duplicate target")
+                target = first
+                flags << "-target"
+                flags << target
+            }
+            case "define" do flags << tprintf("-D{}", first)
+            case "include-dir" do flags << tprintf("-I{}", relative(base, first))
+            case "header" {
+                if str.contains(first, '"') || str.contains(first, '\n') || str.contains(first, '\r') do fail("invalid header")
+                conv.format(&headers, "#include \"{}\"\n", first)
+            }
+            case "include" {
+                for name in values {
+                    for entry in selected do if entry.name == name do continue continue
+                    selected << Selection.{name=identifier(name)}
+                }
+            }
+            case "alias" {
+                spelling := compact(first)
+                for a in aliases do if a.spelling == spelling do fail(tprintf("duplicate alias {}", first))
+                aliases << Alias.{spelling, identifier(values[1])}
+            }
+            case "parameter", "callback" {
+                rule := Rule.{function=first, param=values[1], kind=key}
+                if key == "parameter" {
+                    rule.kind = values[2]
+                    if rule.kind != "guest" && rule.kind != "cstr" do fail("expected guest or cstr")
+                } else {
+                    lifetime := ""
+                    for prop in node.props->as_iter() {
+                        v := prop.value->as_str() ?? ""
+                        switch prop.key {
+                            case "mode" {
+                                if v != "both" && v != "explicit" do fail("invalid callback mode")
+                                rule.both = v == "both"
+                            }
+                            case "lifetime" {
+                                if v != "call" && v != "retained" do fail("invalid callback lifetime")
+                                lifetime = v
+                            }
+                            case _ do fail(tprintf("unknown callback property {}", prop.key))
+                        }
+                    }
+                    if rule.both && lifetime == "" do fail("both requires a lifetime")
+                    rule.retained = lifetime != "call"
+                }
+                rules << rule
+            }
+            case _ do fail(tprintf("unknown binding option {}", key))
+        }
+    }
+    if module_name == "" || library == "" || !str.ends_with(output, ".onyx") || headers.count == 0 || selected.count == 0 {
+        fail("expected a package, library, .onyx output, header and include")
+    }
+    #if runtime.compiler_os == .MacOS {
+        flags << "-I/opt/homebrew/include"
+        flags << "-I/usr/local/include"
+    }
+}
+
+// The visitor receives a pointer to a stack-local CXCursor. Copy it before
+// returning to libclang. The underlying AST lives until TU disposal.
+visit :: (p: cptr(clang.Cursor)) {
+    c := p->read()
+    if c.kind != clang.FunctionDecl do return
+    name := c->name()
+    for &entry in selected {
+        if entry.name == name do entry.cursor = c
+    }
+}
+
+main :: () {
+    args := os.args()
+    if args.count != 2 do fail("usage: onyx bindgen bindings.kdl")
+    use contents := os.get_contents(args[1])
+    if !contents do fail(tprintf("cannot read {}", args[1]))
+    parsed := kdl.parse(contents)
+    if parsed.Err do fail(tprintf("invalid KDL in {}", args[1]))
+    use doc := parsed->unwrap()
+    if doc.nodes.count != 1 || doc.nodes[0].node != "bindings" do fail("expected one bindings node")
+    configure(doc.nodes[0], os.Path.directory(args[1]))
+
+    index := clang.clang_createIndex(0, 0)
+    if index.data == 0 do fail("cannot create clang index")
+    defer clang.clang_disposeIndex(index)
+    argv: [..] cptr(u8)
+    for flag in flags {
+        bytes := make([] u8, flag.count + 1)
+        memory.copy(bytes.data, flag.data, flag.count)
+        bytes[flag.count] = 0
+        argv << cptr.make(&bytes[0])
+    }
+    headers << 0
+    unit := clang.bg_parse(index, headers.data, argv.data, argv.count)
+    if unit.data == 0 do fail("cannot parse headers with libclang")
+    defer clang.clang_disposeTranslationUnit(unit)
+    for i in 0 .. cast(i32) clang.clang_getNumDiagnostics(unit) {
+        d := clang.clang_getDiagnostic(unit, ~~i)
+        defer clang.clang_disposeDiagnostic(d)
+        severity := clang.clang_getDiagnosticSeverity(d)
+        if severity == .CXDiagnostic_Error || severity == .CXDiagnostic_Fatal {
+            s: clang.String
+            clang.bg_diagnostic(d, &s)
+            fail(s->take())
+        }
+    }
+    root: clang.Cursor
+    clang.bg_root(unit, &root)
+    clang.bg_children(&root, ffi.cached(visit)->unwrap())
+    for &entry in selected {
+        if entry.cursor.kind != clang.FunctionDecl do fail(tprintf("no function declaration for {}", entry.name))
+        file: clang.String
+        line: u32
+        clang.bg_location(&entry.cursor, &file, &line)
+        location = tprintf("{}:{}: {}: ", file->take(), line, entry.name)
+        emit_function(entry.name, &entry.cursor)
+    }
+    location = ""
+    write_output()
+}

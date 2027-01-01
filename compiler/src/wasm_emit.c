@@ -4840,37 +4840,43 @@ static void emit_function(OnyxWasmModule* mod, AstFunction* fd) {
     debug_end_function(mod);
 }
 
-static void encode_type_as_dyncall_symbol(char *out, Type *t) {
-    if (type_struct_is_just_one_basic_value(t)) {
-        Type *inner = type_struct_is_just_one_basic_value(t);
-        encode_type_as_dyncall_symbol(out, inner);
-    }
-
-    else if (t->kind == Type_Kind_Slice) strncat(out, "s", 64);
-    else if (t->kind == Type_Kind_Pointer) strncat(out, "p", 64);
-    else if (t->kind == Type_Kind_MultiPointer) strncat(out, "p", 64);
-    else if (t->kind == Type_Kind_Enum) encode_type_as_dyncall_symbol(out, t->Enum.backing);
-    else if (t->kind == Type_Kind_Basic) {
-        TypeBasic* basic = &t->Basic;
-        if (basic->flags & Basic_Flag_Boolean) strncat(out, "i", 64);
-        else if (basic->flags & Basic_Flag_Integer) {
-            if (basic->size <= 4) strncat(out, "i", 64);
-            if (basic->size == 8) strncat(out, "l", 64);
+// dyncall v2 uses the dyncallback alphabet plus g (guest pointer) and
+// z (guest slice). A native pointer is carried in a single Wasm i64.
+static char dyncall_type(Context *context, Type *t) {
+    switch (t->kind) {
+        case Type_Kind_Distinct: return dyncall_type(context, t->Distinct.base_type);
+        case Type_Kind_Enum: return dyncall_type(context, t->Enum.backing);
+        case Type_Kind_Slice: return 'z';
+        case Type_Kind_Pointer:
+        case Type_Kind_MultiPointer: return 'g';
+        case Type_Kind_Struct: {
+            Package *core = package_lookup(context, "core");
+            Package *ffi = package_lookup(context, "core.ffi");
+            AstType *from = t->Struct.constructed_from;
+            if (from && ((core && (AstNode *) from == symbol_raw_resolve_no_ascend(context, core->scope, "cptr"))
+                      || (ffi && (AstNode *) from == symbol_raw_resolve_no_ascend(context, ffi->scope, "Fn"))))
+                return 'p';
+            return 0;
         }
-        else if (basic->flags & Basic_Flag_Pointer) strncat(out, "p", 64);
-        else if (basic->flags & Basic_Flag_Float) {
-            if (basic->size <= 4) strncat(out, "f", 64);
-            if (basic->size == 8) strncat(out, "d", 64);
-        }
-        else if (basic->flags & Basic_Flag_SIMD) strncat(out, "v", 64);
-        else if (basic->flags & Basic_Flag_Type_Index) strncat(out, "i", 64);
-        else strncat(out, "v", 64);
+        case Type_Kind_Basic:
+            switch (t->Basic.kind) {
+                case Basic_Kind_Void: return 'v';
+                case Basic_Kind_Bool: return 'B';
+                case Basic_Kind_I8: return 'c';
+                case Basic_Kind_U8: return 'C';
+                case Basic_Kind_I16: return 's';
+                case Basic_Kind_U16: return 'S';
+                case Basic_Kind_I32: return 'i';
+                case Basic_Kind_U32: return 'I';
+                case Basic_Kind_I64: return 'l';
+                case Basic_Kind_U64: return 'L';
+                case Basic_Kind_F32: return 'f';
+                case Basic_Kind_F64: return 'd';
+                case Basic_Kind_Rawptr: return 'g';
+                default: return 0;
+            }
+        default: return 0;
     }
-    else if (t->kind == Type_Kind_Distinct) {
-        encode_type_as_dyncall_symbol(out, t->Distinct.base_type);
-    }
-
-    else strncat(out, "v", 64);
 }
 
 static void dynsym_put_name(bh_buffer *, const char *);
@@ -4979,14 +4985,29 @@ static void emit_foreign_function(OnyxWasmModule* mod, AstFunction* fd) {
     if (fd->is_foreign_dyncall) {
         module = bh_aprintf(mod->context->gp_alloc, "dyncall:%b", foreign_module->text, foreign_module->length);
 
-        char type_encoding[65] = {0};
-        encode_type_as_dyncall_symbol(type_encoding, fd->type->Function.return_type);
-
-        bh_arr_each(AstParam, param, fd->params) {
-            encode_type_as_dyncall_symbol(type_encoding, param->local->type);
+        i32 count = bh_arr_length(fd->params);
+        char signature[67] = {0};
+        if (count > 64) {
+            ONYX_ERROR(fd->token->pos, Error_Critical, "#dyncall supports at most 64 parameters.");
+            return;
         }
-
-        name = bh_aprintf(mod->context->gp_alloc, "%b:%s", foreign_import->text, foreign_import->length, type_encoding);
+        fori (i, 0, count) {
+            AstLocal *local = fd->params[i].local;
+            signature[i] = dyncall_type(mod->context, local->type);
+            if (!signature[i] || signature[i] == 'v') {
+                ONYX_ERROR(local->token->pos, Error_Critical, "Unsupported #dyncall parameter '%s'.", type_get_name(mod->context, local->type));
+                return;
+            }
+        }
+        signature[count] = ')';
+        char ret = dyncall_type(mod->context, fd->type->Function.return_type);
+        if (!ret || ret == 'g' || ret == 'z') {
+            ONYX_ERROR(fd->token->pos, Error_Critical, "Unsupported #dyncall result '%s'. Use cptr(T) for native pointers.",
+                type_get_name(mod->context, fd->type->Function.return_type));
+            return;
+        }
+        signature[count+1] = ret;
+        name = bh_aprintf(mod->context->gp_alloc, "%b:2%s", foreign_import->text, foreign_import->length, signature);
 
     } else {
         module = bh_aprintf(mod->context->gp_alloc, "%b", foreign_module->text, foreign_module->length);

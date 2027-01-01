@@ -90,7 +90,7 @@ static void *open_process_library(char *path, const char *symbol, const char *fa
 #endif
 }
 
-static void *library_symbol(void *handle, const char *name) {
+void *library_symbol(void *handle, const char *name) {
     if (!handle) return NULL;
 #ifdef _BH_WINDOWS
     return GetProcAddress(handle, name);
@@ -100,14 +100,38 @@ static void *library_symbol(void *handle, const char *name) {
 }
 
 #ifdef USE_DYNCALL
-void *load_native_symbol(char *path, const char *name) {
-    return library_symbol(open_process_library(path, name, NULL), name);
+// FFI imports name an actual shared library, including its suffix. Do not
+// silently bind a same-named symbol from the executable or another DSO.
+static void *open_ffi_path(const char *path) {
+#ifdef _BH_WINDOWS
+    return open_dll(path);
+#else
+    return dlopen(path, RTLD_NOW | RTLD_LOCAL);
+#endif
+}
+
+void *open_ffi_library(const char *path, char **paths) {
+    if (!path || !*path) return NULL;
+    if (!strchr(path, '/') && !strchr(path, '\\')) {
+        bh_arr_each(char *, dir, paths) {
+            char full[4096];
+            int n = snprintf(full, sizeof(full), "%s/%s", *dir, path);
+            if (n <= 0 || n >= (int) sizeof(full)) continue;
+            void *handle = open_ffi_path(full);
+            if (handle) return handle;
+        }
+    }
+    return open_ffi_path(path);
+}
+
+void *open_legacy_ffi_library(char *path, const char *name) {
+    return open_process_library(path, name, NULL);
 }
 #endif
 
 void close_native_library(void *handle) {
 #ifdef _BH_WINDOWS
-    FreeLibrary(handle);
+    if (handle != GetModuleHandleA(NULL)) FreeLibrary(handle);
 #else
     dlclose(handle);
 #endif
