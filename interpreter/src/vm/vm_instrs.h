@@ -526,7 +526,7 @@ OVMI_INSTR_EXEC(return) {
     } else { \
         i32 saved_pc = (i32)(instr - code); \
         ovm_external_func_t external_func = state->external_funcs[func->external_func_idx]; \
-        external_func.native_func(external_func.userdata, &state->param_buf[extra_params], &state->__tmp_value); \
+        external_func.native_func(state, external_func.userdata, &state->param_buf[extra_params], &state->__tmp_value); \
         if (state->__tmp_value.type == OVM_TYPE_ERR) { \
             ovm__func_teardown_stack_frame(state); \
             return state->__tmp_value; \

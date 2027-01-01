@@ -58,11 +58,6 @@ static wasm_func_t *link_and_prepare_native_function(wasm_externtype_t *type,
     if (legacy) {
         if (indirect || !ffi_decode_legacy(sig, src, n) || !ffi_valid(sig)) return NULL;
     } else {
-        // Older compilers prefixed this same grammar with 2, 3 or 4.
-        if (*src == '2' || *src == '3' || *src == '4') {
-            src++;
-            n--;
-        }
         memcpy(sig, src, n);
         sig[n] = 0;
     }

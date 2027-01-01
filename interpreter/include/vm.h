@@ -248,7 +248,8 @@ struct ovm_state_t {
 ovm_state_t *ovm_state_new(ovm_engine_t *engine, ovm_program_t *program, bh_allocator alloc);
 void         ovm_state_delete(ovm_state_t *state);
 void ovm_state_link_external_funcs(ovm_program_t *program, ovm_state_t *state, ovm_linkable_func_t *funcs);
-void ovm_state_register_external_func(ovm_state_t *state, i32 idx, void (*func)(void *, ovm_value_t *, ovm_value_t *), void *data);
+typedef void (*ovm_native_func_t)(ovm_state_t *state, void *userdata, ovm_value_t *params, ovm_value_t *result);
+void ovm_state_register_external_func(ovm_state_t *state, i32 idx, ovm_native_func_t func, void *data);
 ovm_value_t ovm_state_register_get(ovm_state_t *state, i32 idx);
 void ovm_state_register_set(ovm_state_t *state, i32 idx, ovm_value_t val);
 
@@ -295,7 +296,7 @@ struct ovm_func_t {
 };
 
 struct ovm_external_func_t {
-    void (*native_func)(void *userdata, ovm_value_t* params, ovm_value_t* result);
+    ovm_native_func_t native_func;
     void *userdata;
 };
 

@@ -175,13 +175,17 @@ wasm_func_t *ovm_raw_func_new(wasm_store_t *store, const wasm_functype_t *type, 
     return wasm_func_new_with_env(store, type, raw_adapter, binding, NULL);
 }
 
-static void raw_call(void *env, ovm_value_t *args, ovm_value_t *out) {
+// Trap messages are NUL-terminated and live in the engine arena.
+static void propagate_host_trap(ovm_state_t *state, wasm_trap_t *trap, ovm_value_t *out) {
+    state->trap_message = trap->msg.data;
+    out->type = OVM_TYPE_ERR;
+    wasm_trap_delete(trap);
+}
+
+static void raw_call(ovm_state_t *state, void *env, ovm_value_t *args, ovm_value_t *out) {
     raw_binding *binding = env;
     wasm_trap_t *trap = binding->invoke(binding->data, args, out);
-    if (trap) {
-        wasm_trap_delete(trap);
-        out->type = OVM_TYPE_ERR;
-    }
+    if (trap) propagate_host_trap(state, trap, out);
 }
 
 wasm_func_t *ovm_memory_func_new(wasm_store_t *store, const wasm_functype_t *type, ovm_raw_fn invoke, int width) {
@@ -214,7 +218,7 @@ void ovm_compile_process(wasm_instance_t *instance, bool specialize, ovm_native_
     free(widths);
 }
 
-static void ovm_to_wasm_func_call_binding(void *env, ovm_value_t* params, ovm_value_t *res) {
+static void ovm_to_wasm_func_call_binding(ovm_state_t *state, void *env, ovm_value_t* params, ovm_value_t *res) {
     ovm_wasm_binding *binding = (ovm_wasm_binding *) env;
 
     const wasm_valtype_vec_t *param_types = wasm_functype_params(wasm_func_type(binding->func));
@@ -235,8 +239,7 @@ static void ovm_to_wasm_func_call_binding(void *env, ovm_value_t* params, ovm_va
 
     wasm_trap_t *trap = wasm_func_call(binding->func, &binding->param_buffer, &wasm_results);
     if (trap) {
-        wasm_trap_delete(trap);
-        if (res) res->type = OVM_TYPE_ERR;
+        propagate_host_trap(state, trap, res);
         return;
     }
 
@@ -261,7 +264,7 @@ static void install_host_binding(ovm_state_t *state, bh_allocator alloc, ovm_hos
     ovm_state_register_external_func(state, hb->external_func_idx, ovm_to_wasm_func_call_binding, binding);
 }
 
-static void wasm_memory_init(void *env, ovm_value_t* params, ovm_value_t *res) {
+static void wasm_memory_init(ovm_state_t *state, void *env, ovm_value_t* params, ovm_value_t *res) {
     wasm_instance_t *instr = (wasm_instance_t *) env;
     (void)res;
 

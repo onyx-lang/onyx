@@ -54,7 +54,7 @@ void types_init(Context *context) {
     *context->types.basic[Basic_Kind_U64]           = ((Type) { Type_Kind_Basic, 0, 0, (AstType *) &context->basic_types.type_u64,       { Basic_Kind_U64,    Basic_Flag_Integer | Basic_Flag_Unsigned, 8,  8, "u64"    } });
     *context->types.basic[Basic_Kind_Float_Unsized] = ((Type) { Type_Kind_Basic, 0, 0, NULL,                                             { Basic_Kind_Float_Unsized, Basic_Flag_Float,                  0,  0, "unsized float" } });
     *context->types.basic[Basic_Kind_F32]           = ((Type) { Type_Kind_Basic, 0, 0, (AstType *) &context->basic_types.type_f32,       { Basic_Kind_F32,    Basic_Flag_Float,                         4,  4, "f32"    } });
-    *context->types.basic[Basic_Kind_F64]           = ((Type) { Type_Kind_Basic, 0, 0, (AstType *) &context->basic_types.type_f64,       { Basic_Kind_F64,    Basic_Flag_Float,                         8,  4, "f64"    } });
+    *context->types.basic[Basic_Kind_F64]           = ((Type) { Type_Kind_Basic, 0, 0, (AstType *) &context->basic_types.type_f64,       { Basic_Kind_F64,    Basic_Flag_Float,                         8,  8, "f64"    } });
     *context->types.basic[Basic_Kind_Rawptr]        = ((Type) { Type_Kind_Basic, 0, 0, (AstType *) &context->basic_types.type_rawptr,    { Basic_Kind_Rawptr, Basic_Flag_Pointer,                       POINTER_SIZE,  POINTER_SIZE, "rawptr" } });
     *context->types.basic[Basic_Kind_I8X16]         = ((Type) { Type_Kind_Basic, 0, 0, (AstType *) &context->basic_types.type_i8x16,     { Basic_Kind_I8X16,  Basic_Flag_SIMD,                          16, 16, "i8x16" } });
     *context->types.basic[Basic_Kind_I16X8]         = ((Type) { Type_Kind_Basic, 0, 0, (AstType *) &context->basic_types.type_i16x8,     { Basic_Kind_I16X8,  Basic_Flag_SIMD,                          16, 16, "i16x8" } });
@@ -2095,7 +2095,7 @@ static char native_ffi_type(Context *context, Type *t) {
     }
 }
 
-// Version 3 describes natural C records recursively, e.g. {ff}f{CCCC})v.
+// Encode natural C records recursively, e.g. {ff}f{CCCC})v.
 // Only native addresses are valid inside a record. A Wasm offset would
 // have the wrong size and require an implicit deep copy.
 static b32 encode_native_type(Context *ctx, bh_buffer *sig, Type *t, int depth) {

@@ -54,6 +54,7 @@ record_type :: (t: &clang.Type, decl: &clang.Cursor, indirect: bool) -> str {
     // A pointer to the same type may have introduced an opaque tag first.
     if d := find_declaration(name); d != null {
         if d.body == "struct {}" {
+            if permissive do expanded_records << name
             d.body = body
             return name
         }

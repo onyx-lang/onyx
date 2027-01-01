@@ -1,0 +1,10 @@
+use core { printf }
+use runtime.info
+
+Pair :: struct { tag: i32; value: f64 }
+Mixed :: struct { id: i64; tag: i32; value: f64 }
+
+main :: () {
+    printf("{} {} {} {} {}\n", alignof f64, sizeof Pair, info.offset_of(Pair, "value"),
+        sizeof Mixed, info.offset_of(Mixed, "value"))
+}

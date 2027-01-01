@@ -1331,6 +1331,26 @@ TypeMatch resolve_deferred_call(Context *context, AstTyped **pnode, Type *expect
     return TYPE_MATCH_SUCCESS;
 }
 
+static b32 lookup_ffi_specialization(AstFunction **callee, char *key) {
+    AstFunction *decl = *callee;
+    if (!decl->concrete_funcs) sh_new_arena(decl->concrete_funcs);
+    i32 idx = shgeti(decl->concrete_funcs, key);
+    if (idx < 0) return 0;
+    *callee = decl->concrete_funcs[idx].value.func;
+    return 1;
+}
+
+static void register_ffi_specialization(Context *context, AstFunction **callee, char *key, AstFunction *target, Package *package) {
+    target->type = type_build_function_type(context, target);
+    target->entity = entity_heap_register(&context->entities, (Entity) {
+        .type = Entity_Type_Foreign_Function_Header, .state = Entity_State_Finalized,
+        .function = target, .package = package,
+    });
+    AstSolidifiedFunction entry = {target, target->entity};
+    shput((*callee)->concrete_funcs, key, entry);
+    *callee = target;
+}
+
 // Specialize ffi.call into an ordinary foreign declaration whose first
 // argument is the native address. Normal call checking handles all the
 // remaining arguments (including literals) and resolves the return type.
@@ -1353,14 +1373,9 @@ CHECK_FUNC(ffi_call, AstCall *call, AstFunction **callee) {
     if (n > (variadic ? 65 : 64) || (sig->Function.vararg_arg_pos >= 0 && !variadic))
         ERROR(call->token->pos, "Expected up to 64 fixed arguments and an optional ..any tail.");
 
-    AstFunction *intrinsic = *callee;
-    if (!intrinsic->concrete_funcs) sh_new_arena(intrinsic->concrete_funcs);
-    char *key = bh_aprintf(context->scratch_alloc, "%d", fn->id);
-    i32 idx = shgeti(intrinsic->concrete_funcs, key);
-    if (idx >= 0) {
-        *callee = intrinsic->concrete_funcs[idx].value.func;
-        return Check_Success;
-    }
+    char key[16];
+    snprintf(key, sizeof(key), "%u", fn->id);
+    if (lookup_ffi_specialization(callee, key)) return Check_Success;
 
     AstFunction *target = onyx_ast_node_new(context->ast_alloc, sizeof(AstFunction), Ast_Kind_Function);
     target->token = call->token;
@@ -1381,14 +1396,7 @@ CHECK_FUNC(ffi_call, AstCall *call, AstFunction **callee) {
     AstTypeRawAlias *ret = onyx_ast_node_new(context->ast_alloc, sizeof(AstTypeRawAlias), Ast_Kind_Type_Raw_Alias);
     ret->to = sig->Function.return_type;
     target->return_type = (AstType *) ret;
-    target->type = type_build_function_type(context, target);
-    target->entity = entity_heap_register(&context->entities, (Entity) {
-        .type = Entity_Type_Foreign_Function_Header, .state = Entity_State_Finalized,
-        .function = target, .package = ffi,
-    });
-    AstSolidifiedFunction entry = {target, target->entity};
-    shput(intrinsic->concrete_funcs, key, entry);
-    *callee = target;
+    register_ffi_specialization(context, callee, key, target, ffi);
     return Check_Success;
 }
 
@@ -1416,12 +1424,8 @@ CHECK_FUNC(ffi_variadic, AstCall *call, AstFunction **callee, b32 indirect) {
         types[i] = t;
         len += snprintf(key + len, sizeof(key) - len, "_%u", t->id);
     }
-    if (!decl->concrete_funcs) sh_new_arena(decl->concrete_funcs);
-    i32 idx = shgeti(decl->concrete_funcs, key);
-    if (idx >= 0) {
-        *callee = decl->concrete_funcs[idx].value.func;
-        return Check_Success;
-    }
+    if (lookup_ffi_specialization(callee, key)) return Check_Success;
+
     AstFunction *target = onyx_ast_node_new(context->ast_alloc, sizeof(AstFunction), Ast_Kind_Function);
     target->token = call->token;
     target->name = target->assembly_name = decl->name;
@@ -1435,14 +1439,7 @@ CHECK_FUNC(ffi_variadic, AstCall *call, AstFunction **callee, b32 indirect) {
         AstParam param = { .local = make_local_with_type(context, call->token, types[i]) };
         bh_arr_push(target->params, param);
     }
-    target->type = type_build_function_type(context, target);
-    target->entity = entity_heap_register(&context->entities, (Entity) {
-        .type = Entity_Type_Foreign_Function_Header, .state = Entity_State_Finalized,
-        .function = target, .package = context->checker.current_entity->package,
-    });
-    AstSolidifiedFunction entry = {target, target->entity};
-    shput(decl->concrete_funcs, key, entry);
-    *callee = target;
+    register_ffi_specialization(context, callee, key, target, context->checker.current_entity->package);
     return Check_Success;
 }
 
@@ -1542,6 +1539,7 @@ CHECK_FUNC(call, AstCall** pcall) {
         *token = (OnyxToken) { .type = Token_Type_Literal_String, .pos = call->token->pos,
             .text = bh_aprintf(context->ast_alloc, "%b", sig.data, sig.length), .length = sig.length };
         AstStrLit *str = make_string_literal(context, token);
+        str->next = call->next;
         add_entities_for_node(&context->entities, NULL, (AstNode *) str, NULL, NULL);
         *pcall = (AstCall *) str;
         return check_expression(context, (AstTyped **) pcall);

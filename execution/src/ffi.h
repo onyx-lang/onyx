@@ -106,7 +106,7 @@ static void *ffi_memory(u32 offset, size_t length) {
 #include "ffi_link.h"
 
 // Matches the private operations in core/interop/native/ffi.onyx.
-enum { FFI_OPEN, FFI_LOOKUP, FFI_CLOSE, FFI_CACHED, FFI_OWNED, FFI_FREE, FFI_CALL, FFI_IMPORT,
+enum { FFI_OPEN, FFI_LOOKUP, FFI_CLOSE, FFI_CACHED, FFI_OWNED, FFI_FREE, FFI_IMPORT,
        FFI_ALLOC, FFI_FREE_MEMORY, FFI_WRITE, FFI_READ, FFI_ZERO };
 
 #include "ffi_memory.h"
@@ -164,7 +164,6 @@ static wasm_trap_t *ffi_dispatch(void *env, const wasm_val_vec_t *args, wasm_val
             ffi_release(slot);
             break;
         }
-        case FFI_CALL: return ffi_packed_call(a, handle, text, length, results->data);
         default: return ffi_error("Unknown FFI operation");
     }
     results->data[0] = WASM_I64_VAL(result);

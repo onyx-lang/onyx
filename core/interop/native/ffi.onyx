@@ -10,20 +10,20 @@ Fn :: struct (Sig: type_expr) { addr: u64 }
 /// Release once, after removing every registration in C.
 Callback :: struct (Sig: type_expr) { value: Fn(Sig) }
 Library :: struct { handle: u64 }
-Error :: enum { Open; Missing_Symbol; Unsupported_Signature; Captured_Procedure; Callback_Failed }
+Error :: enum { Open; Missing_Symbol; Captured_Procedure; Callback_Failed }
 
 // Keep in sync with execution/src/ffi.h.
-#local Operation :: enum { Open; Lookup; Close; Cached; Owned; Free; Call; Import; Alloc; Free_Memory; Write; Read; Zero }
+#local Operation :: enum { Open; Lookup; Close; Cached; Owned; Free; Import; Alloc; Free_Memory; Write; Read; Zero }
 #foreign "onyx:ffi" {
     #local store8 :: (address: u64, bits: u32) ---
     #local store16 :: (address: u64, bits: u32) ---
     #local store32 :: (address: u64, bits: u32) ---
     #local store64 :: (address: u64, bits: u64) ---
-    #local dispatch :: (op: Operation, handle: u64, data: rawptr, length: i32, args: rawptr) -> u64 ---
+    #local dispatch :: (op: Operation, handle: u64, data: rawptr, length: i32) -> u64 ---
 }
 
 open :: (path: str) -> Result(Library, Error) {
-    handle := dispatch(.Open, 0, path.data, path.count, null)
+    handle := dispatch(.Open, 0, path.data, path.count)
     if handle == 0 do return .{Err=.Open}
     return .{Ok=.{handle}}
 }
@@ -31,27 +31,27 @@ open :: (path: str) -> Result(Library, Error) {
 /// Look up an optional symbol without a mandatory Wasm import. Its library
 /// stays loaded until the process runner releases the module.
 optional :: (path, name: str, $Sig: type_expr) -> Result(Fn(Sig), Error) {
-    lib := Library.{dispatch(.Import, 0, path.data, path.count, null)}
+    lib := Library.{dispatch(.Import, 0, path.data, path.count)}
     if lib.handle == 0 do return .{Err=.Open}
     return lib->lookup(name, Sig)
 }
 
 Library.close :: (self: &Library) {
     if self.handle == 0 do return
-    dispatch(.Close, self.handle, null, 0, null)
+    dispatch(.Close, self.handle, null, 0)
     self.handle = 0
 }
 
 Library.lookup :: (self: Library, name: str, $Sig: type_expr) -> Result(Fn(Sig), Error) {
-    if signature_of(Sig).count == 0 do return .{Err=.Unsupported_Signature}
-    addr := dispatch(.Lookup, self.handle, name.data, name.count, null)
+    signature_of(Sig)  // Validate the function type at compile time.
+    addr := dispatch(.Lookup, self.handle, name.data, name.count)
     if addr == 0 do return .{Err=.Missing_Symbol}
     return .{Ok=.{addr}}
 }
 
 /// Borrow a data symbol until the library closes. T must match its C layout.
 Library.lookup_global :: (self: Library, name: str, $T: type_expr) -> Result(cptr(T), Error) {
-    addr := dispatch(.Lookup, self.handle, name.data, name.count, null)
+    addr := dispatch(.Lookup, self.handle, name.data, name.count)
     if addr == 0 do return .{Err=.Missing_Symbol}
     return .{Ok=.{addr}}
 }
@@ -60,19 +60,19 @@ Library.lookup_global :: (self: Library, name: str, $T: type_expr) -> Result(cpt
 alloc :: ($T: type_expr, count := 1) -> cptr(T) {
     bytes := cast(i64) count * cast(i64) sizeof T
     assert(count > 0 && bytes > 0 && bytes <= 0x7fffffff && alignof T <= 16, "Invalid native allocation")
-    addr := dispatch(.Alloc, 0, null, ~~bytes, null)
+    addr := dispatch(.Alloc, 0, null, ~~bytes)
     assert(addr != 0, "Native allocation failed")
     return .{addr}
 }
 
 free :: (ptr: cptr($T)) {
-    if ptr.data != 0 do dispatch(.Free_Memory, ptr.data, null, 0, null)
+    if ptr.data != 0 do dispatch(.Free_Memory, ptr.data, null, 0)
 }
 
 /// Allocate a NUL-terminated copy. Release with ffi.free.
 cstring :: (text: str) -> cptr(u8) {
     ptr := alloc(u8, text.count + 1)
-    if text.count > 0 do dispatch(.Write, ptr.data, text.data, text.count, null)
+    if text.count > 0 do dispatch(.Write, ptr.data, text.data, text.count)
     return ptr
 }
 
@@ -100,7 +100,7 @@ write :: macro (ptr: cptr($T), value: T) {
 
 #local write_bytes :: (ptr: cptr($T), value: T) {
     copy := value
-    dispatch(.Write, ptr.data, &copy, sizeof T, null)
+    dispatch(.Write, ptr.data, &copy, sizeof T)
 }
 
 #local transfer_size :: ($T: type_expr, count: i32) -> i32 {
@@ -111,17 +111,17 @@ write :: macro (ptr: cptr($T), value: T) {
 
 /// Copy a slice in one call. The native region must hold src.count elements.
 copy_to_native :: (dest: cptr($T), src: [] T) {
-    if src.count != 0 do dispatch(.Write, dest.data, src.data, transfer_size(T, src.count), null)
+    if src.count != 0 do dispatch(.Write, dest.data, src.data, transfer_size(T, src.count))
 }
 
 /// Copy into a guest slice. The native region must hold dest.count elements.
 copy_from_native :: (src: cptr($T), dest: [] T) {
-    if dest.count != 0 do dispatch(.Read, src.data, dest.data, transfer_size(T, dest.count), null)
+    if dest.count != 0 do dispatch(.Read, src.data, dest.data, transfer_size(T, dest.count))
 }
 
 /// Clear count elements, including their padding.
 zero :: (dest: cptr($T), count := 1) {
-    if count != 0 do dispatch(.Zero, dest.data, null, transfer_size(T, count), null)
+    if count != 0 do dispatch(.Zero, dest.data, null, transfer_size(T, count))
 }
 
 /// A bounded view. Ownership remains with the original allocation.
@@ -155,7 +155,7 @@ signature_of :: (sig: type_expr) -> str #intrinsic "ffi_signature" ---
     if proc == null_proc do return .{Err=.Callback_Failed}
     if proc.closure != null do return .{Err=.Captured_Procedure}
     sig := callback_signature(Sig)
-    addr := dispatch(op, cast(u64) proc.__funcidx, sig.data, sig.count, null)
+    addr := dispatch(op, cast(u64) proc.__funcidx, sig.data, sig.count)
     if addr == 0 do return .{Err=.Callback_Failed}
     return .{Ok=.{addr}}
 }
@@ -193,7 +193,7 @@ callback :: (proc: $Sig) -> Result(Callback(Sig), Error) {
 Callback.ptr :: (self: Callback($Sig)) -> Fn(Sig) { return self.value }
 Callback.free :: (self: &Callback($Sig)) {
     if self.value.addr == 0 do return
-    dispatch(.Free, self.value.addr, null, 0, null)
+    dispatch(.Free, self.value.addr, null, 0)
     self.value.addr = 0
 }
 

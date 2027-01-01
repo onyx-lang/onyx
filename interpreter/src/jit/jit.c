@@ -88,7 +88,7 @@ static void ovm_jit_finish_uncompiled(ovm_state_t *state, ovm_func_t *func, i32 
     } else {
         ovm_external_func_t external_func = state->external_funcs[func->external_func_idx];
         state->__tmp_value.type = OVM_TYPE_NONE;
-        external_func.native_func(external_func.userdata, &state->param_buf[extra_params], &state->__tmp_value);
+        external_func.native_func(state, external_func.userdata, &state->param_buf[extra_params], &state->__tmp_value);
         if (state->__tmp_value.type == OVM_TYPE_ERR && state->trap_target) ovm_trap_restore(*state->trap_target, 1);
         ovm__func_teardown_stack_frame(state);
         if (result_vn >= 0) {

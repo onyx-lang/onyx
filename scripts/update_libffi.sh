@@ -35,9 +35,6 @@ build() (
 )
 build darwin_arm64 arm64-apple-darwin "cc -arch arm64 -mmacosx-version-min=11.0"
 build darwin_x86_64 x86_64-apple-darwin "cc -arch x86_64 -mmacosx-version-min=10.15"
-mkdir -p shared/lib/darwin_amd64/include
-cp shared/lib/darwin_x86_64/include/ffi*.h shared/lib/darwin_amd64/include/
-cp shared/lib/darwin_x86_64/lib/libffi.a shared/lib/darwin_amd64/lib/
 build linux_x86_64 x86_64-linux-gnu "zig cc -target x86_64-linux-gnu -mcpu=baseline -fno-sanitize=all"
 build linux_aarch64 aarch64-linux-gnu "zig cc -target aarch64-linux-gnu -mcpu=baseline -fno-sanitize=all"
 build windows_x86_64 x86_64-w64-mingw32 "zig cc -target x86_64-windows-gnu -mcpu=baseline -fno-sanitize=all -fno-stack-protector"

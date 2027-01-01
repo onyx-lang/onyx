@@ -4,6 +4,7 @@ use clang
 Declaration :: struct { name, body: str }
 declarations: [..] Declaration
 declaration_index: Map(str, i32)
+expanded_records: [..] str
 find_declaration :: (name: str) -> &Declaration {
     if i := declaration_index->get_ptr(name); i != null do return &declarations[*i]
     return null
@@ -170,9 +171,8 @@ public_name :: (name: str) -> str {
 try_emit :: (entry: &Selection, constant: bool) -> bool {
     problem = entry.error
     pending_name = ""
-    snapshot: [..] Declaration
-    if permissive do snapshot = Array.make(declarations)
-    defer delete(&snapshot)
+    start := declarations.count
+    expanded_records.count = 0
     if problem == "" {
         if constant do emit_constant(entry.name, &entry.cursor)
         else {
@@ -185,9 +185,9 @@ try_emit :: (entry: &Selection, constant: bool) -> bool {
         if pending_name != "" do public_names[pending_name] = true
         return true
     }
-    for i in snapshot.count .. declarations.count do declaration_index->remove(declarations[i].name)
-    declarations.count = snapshot.count
-    for d, i in snapshot do declarations[i] = d
+    for name in expanded_records do find_declaration(name).body = "struct {}"
+    for i in start .. declarations.count do declaration_index->remove(declarations[i].name)
+    declarations.count = start
     printf("bindgen: {}skipped {}\n", location, problem)
     skipped += 1
     return false

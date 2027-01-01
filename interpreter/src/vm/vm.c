@@ -506,7 +506,7 @@ void ovm_state_delete(ovm_state_t *state) {
     bh_arr_free(state->external_funcs);
 }
 
-void ovm_state_register_external_func(ovm_state_t *state, i32 idx, void (*func)(void *, ovm_value_t *, ovm_value_t *), void *data) {
+void ovm_state_register_external_func(ovm_state_t *state, i32 idx, ovm_native_func_t func, void *data) {
     ovm_external_func_t external_func;
     external_func.native_func = func;
     external_func.userdata = data;
@@ -621,7 +621,7 @@ static ovm_value_t call_impl(ovm_engine_t *engine, ovm_state_t *state, ovm_progr
 
             ovm_value_t result = {0};
             ovm_external_func_t external_func = state->external_funcs[func->external_func_idx];
-            external_func.native_func(external_func.userdata, params, &result);
+            external_func.native_func(state, external_func.userdata, params, &result);
 
             ovm__func_teardown_stack_frame(state);
 

@@ -436,7 +436,7 @@ static b32 link_wasm_imports(
                 import = wasm_func_as_extern(scalar);
                 goto import_found;
             }
-            if (!wasm_name_equals_string(import_name, "dispatch") || !ffi_matches(ft, "iliii)l")) {
+            if (!wasm_name_equals_string(import_name, "dispatch") || !ffi_matches(ft, "ilii)l")) {
                 fprintf(stderr, "Invalid onyx:ffi import.\n");
                 wasm_importtype_vec_delete(&module_imports);
                 return 0;
