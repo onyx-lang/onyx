@@ -11,5 +11,5 @@ export ONYX_ARCH="$(uname | tr '[:upper:]' '[:lower:]')_$(uname -m)"
 export ONYX_RUNTIME_LIBRARY="ovmwasm"
 # export ONYX_RUNTIME_LIBRARY="wasmer"
 
-# Enable Dynamic call
-export ONYX_USE_DYNCALL=1
+# Enable native calls and callbacks with libffi
+export ONYX_USE_FFI=1

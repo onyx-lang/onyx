@@ -14,7 +14,7 @@ Library :: struct { handle: u64 }
 Error :: enum { Open; Missing_Symbol; Unsupported_Signature; Captured_Procedure; Callback_Failed }
 
 // Keep in sync with execution/src/ffi.h.
-#local Operation :: enum { Open; Lookup; Close; Cached; Owned; Free; Call }
+#local Operation :: enum { Open; Lookup; Close; Cached; Owned; Free; Call; Import }
 #foreign "onyx:ffi" {
     #local dispatch :: (op: Operation, handle: u64, data: rawptr, length: i32, args: rawptr) -> u64 ---
 }
@@ -23,6 +23,14 @@ open :: (path: str) -> Result(Library, Error) {
     handle := dispatch(.Open, 0, path.data, path.count, null)
     if handle == 0 do return .{Err=.Open}
     return .{Ok=.{handle}}
+}
+
+/// Look up an optional symbol without a mandatory Wasm import. Its library
+/// stays loaded until the process runner releases the module.
+optional :: (path, name: str, $Sig: type_expr) -> Result(Fn(Sig), Error) {
+    lib := Library.{dispatch(.Import, 0, path.data, path.count, null)}
+    if lib.handle == 0 do return .{Err=.Open}
+    return lib->lookup(name, Sig)
 }
 
 Library.close :: (self: &Library) {

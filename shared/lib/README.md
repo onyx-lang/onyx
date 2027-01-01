@@ -1,18 +1,31 @@
 Onyx includes these external libraries:
     - wasmer: This is used to run WebAssembly directly from Onyx using 'onyx run'. Instead of relying on the host system to have Wasmer installed, it is included in the project. This will need to be updated as Wasmer is updated.
-    - dyncall: Allows for dynamically calling arbitrary C function at runtime.
+    - libffi: Native calls and callbacks for OVM.
 
-## dyncall and dyncallback
+## libffi
 
-OVM uses [dyncall 1.4](https://dyncall.org/download) for native calls and
-callbacks on macOS and Linux (x86-64 and ARM64) and Windows (x86-64).
-The two Intel macOS directory names contain identical archives.
-The [upstream license](../include/dyncall/LICENSE) accompanies the headers.
+OVM links [libffi 3.8.3](https://github.com/libffi/libffi/releases/tag/v3.8.3)
+statically for scalar calls, records and callbacks. Each platform directory
+contains the configured headers and archive. Windows includes the call and
+closure objects for the x64 MSVC ABI. Both Intel macOS directory names use
+the same archive.
 
-Run `./scripts/update_dyncall.sh` from the repository root on macOS to
-regenerate all targets. The script needs Apple Clang, Zig and LLVM
-(`llvm-ar`, `llvm-lib`, `llvm-ml64`, `llvm-objcopy`) on PATH. It also accepts a local source
-tarball as its only argument. For an upgrade, update the version and
-[SHA-256](https://dyncall.org/r1.4/SHA256) in the script together and review
-the upstream object lists and public headers. CI runs `tests/dyncall.c`
-against each target's archives.
+Run `./scripts/update_libffi.sh` from the repository root on macOS with
+Apple Clang, Zig, make and LLVM (`llvm-ar`, `llvm-nm`, `llvm-ranlib`,
+`llvm-lib`, `llvm-objcopy`) on PATH. The script also accepts a local release
+tarball and verifies its SHA-256. The [upstream license](libffi-LICENSE)
+ships with the OVM distribution.
+
+To test the archives on a Unix host, set `target` to its directory name
+and run the following from the repository root.
+
+```sh
+target=$(uname | tr '[:upper:]' '[:lower:]')_$(uname -m)
+dir=shared/lib/$target
+cc -I"$dir/include" tests/libffi.c \
+    "$dir/lib/libffi.a" -o /tmp/test-onyx-ffi
+/tmp/test-onyx-ffi
+```
+
+With a packaged compiler and libclang installed, `python3 tests/native_ffi.py`
+also tests generated bindings, callbacks and standalone executables.

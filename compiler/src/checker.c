@@ -1365,7 +1365,7 @@ CHECK_FUNC(ffi_call, AstCall *call, AstFunction **callee) {
     AstFunction *target = onyx_ast_node_new(context->ast_alloc, sizeof(AstFunction), Ast_Kind_Function);
     target->token = call->token;
     target->name = target->assembly_name = "ffi.call";
-    target->is_foreign = target->is_foreign_dyncall = 1;
+    target->is_foreign = target->is_foreign_ffi = 1;
     static char module_name[] = "onyx:ffi", symbol_name[] = "call";
     static OnyxToken module = { .text = module_name, .length = sizeof(module_name) - 1 };
     static OnyxToken symbol = { .text = symbol_name, .length = sizeof(symbol_name) - 1 };
@@ -7303,7 +7303,7 @@ CHECK_FUNC(foreign_block, AstForeignBlock *fb) {
             ent->function->foreign.import_name = (AstTyped *) make_string_literal(context, ent->function->intrinsic_name);
             ent->function->foreign.module_name = fb->module_name;
             ent->function->is_foreign = 1;
-            ent->function->is_foreign_dyncall = fb->uses_dyncall;
+            ent->function->is_foreign_ffi = fb->uses_ffi;
             ent->function->entity = NULL;
             ent->function->entity_header = NULL;
             ent->function->entity_body = NULL;

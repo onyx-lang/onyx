@@ -99,8 +99,8 @@ void *library_symbol(void *handle, const char *name) {
 #endif
 }
 
-#ifdef USE_DYNCALL
-// FFI imports name an actual shared library, including its suffix. Do not
+#ifdef USE_FFI
+// FFI imports resolve only against the requested library. Do not
 // silently bind a same-named symbol from the executable or another DSO.
 static void *open_ffi_path(const char *path) {
 #ifdef _BH_WINDOWS
@@ -112,16 +112,60 @@ static void *open_ffi_path(const char *path) {
 
 void *open_ffi_library(const char *path, char **paths) {
     if (!path || !*path) return NULL;
-    if (!strchr(path, '/') && !strchr(path, '\\')) {
-        bh_arr_each(char *, dir, paths) {
+    // Bindgen encodes overrides in Linux, Darwin, Windows order. Select
+    // here so one Wasm module can be moved between compatible hosts.
+    char platform[4096];
+    if (!strncmp(path, "onyx:platform:", 14)) {
+        if (strlen(path + 14) >= sizeof(platform)) return NULL;
+        strcpy(platform, path + 14);
+        char *darwin = strchr(platform, '|');
+        if (!darwin) return NULL;
+        *darwin++ = 0;
+        char *windows = strchr(darwin, '|');
+        if (!windows) return NULL;
+        *windows++ = 0;
+#ifdef _BH_WINDOWS
+        path = windows;
+#elif defined(_BH_DARWIN)
+        path = darwin;
+#else
+        path = platform;
+#endif
+        if (!*path) return NULL;
+    }
+    if (strchr(path, '/') || strchr(path, '\\')) return open_ffi_path(path);
+    char decorated[4096];
+    const char *names[] = {path, NULL};
+    if (!strchr(path, '.')) {
+#ifdef _BH_WINDOWS
+        const char *prefix = "";
+#else
+        const char *prefix = "lib";
+#endif
+        int n = snprintf(decorated, sizeof(decorated), "%s%s" LIB_SUFFIX, prefix, path);
+        if (n > 0 && n < (int)sizeof(decorated)) {
+            names[0] = decorated;
+            names[1] = path;
+        }
+    }
+    bh_arr_each(char *, dir, paths) {
+        for (int i = 0; i < 2 && names[i]; i++) {
             char full[4096];
-            int n = snprintf(full, sizeof(full), "%s/%s", *dir, path);
+            int n = snprintf(full, sizeof(full), "%s/%s", *dir, names[i]);
             if (n <= 0 || n >= (int) sizeof(full)) continue;
             void *handle = open_ffi_path(full);
             if (handle) return handle;
         }
     }
-    return open_ffi_path(path);
+    for (int i = 0; i < 2 && names[i]; i++) {
+#ifdef _BH_WINDOWS
+        void *handle = LoadLibraryA(names[i]);
+#else
+        void *handle = open_ffi_path(names[i]);
+#endif
+        if (handle) return handle;
+    }
+    return NULL;
 }
 
 void *open_legacy_ffi_library(char *path, const char *name) {

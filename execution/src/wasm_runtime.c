@@ -10,11 +10,6 @@
 #include "wasm_runtime.h"
 #include "native_library.h"
 
-#ifdef USE_DYNCALL
-    #include "dyncall.h"
-    #include "dyncall_callback.h"
-#endif
-
 #ifdef ONYX_USE_OVM
     #include "ovm_wasm_extensions.h"
 #else
@@ -226,9 +221,9 @@ static void lookup_and_load_custom_libraries(LinkLibraryContext *ctx, bh_arr(Nat
 }
 
 
-#ifdef USE_DYNCALL
+#ifdef USE_FFI
 #include "ffi.h"
-#endif // USE_DYNCALL
+#endif // USE_FFI
 
 static char *lookup_func_name_in_name_section(bh_buffer bytes, u32 funcidx, i32 name_section, i32 *out_len) {
     if (name_section == 0) return NULL;
@@ -309,7 +304,7 @@ void print_embedded_trap(wasm_trap_t *trap) { print_trap(trap, (bh_buffer){0}); 
 #endif
 
 static void cleanup_wasm_objects() {
-#ifdef USE_DYNCALL
+#ifdef USE_FFI
     ffi_cleanup();
 #endif
     if (wasm_instance) wasm_runtime.wasm_instance_delete(wasm_instance);
@@ -410,7 +405,7 @@ static b32 link_wasm_imports(
             }
         }
 
-#ifdef USE_DYNCALL
+#ifdef USE_FFI
         if (wasm_name_equals_string(module_name, "onyx:ffi")) {
             wasm_functype_t *ft = wasm_externtype_as_functype((wasm_externtype_t *) wasm_importtype_type(module_imports.data[i]));
             if (!wasm_name_equals_string(import_name, "dispatch") || !ffi_matches(ft, "iliii)l")) {
@@ -428,7 +423,7 @@ static b32 link_wasm_imports(
 
             wasm_name_t function_name = *import_name;
 
-            wasm_func_t *wasm_func = link_and_prepare_dyncall_function(
+            wasm_func_t *wasm_func = link_and_prepare_native_function(
                     (wasm_externtype_t *) wasm_importtype_type(module_imports.data[i]),
                     lib_ctx,
                     library_name,
@@ -446,7 +441,7 @@ static b32 link_wasm_imports(
         }
 #else
         if (wasm_name_equals_string(module_name, "onyx:ffi") || wasm_name_starts_with(module_name, "dyncall:")) {
-            fprintf(stderr, "Native FFI requires an Onyx runtime built with dyncall.\n");
+            fprintf(stderr, "Native FFI requires an Onyx runtime built with libffi.\n");
             wasm_importtype_vec_delete(&module_imports);
             return 0;
         }
@@ -502,7 +497,7 @@ void init_native_runtime(OnyxRuntime *rt, void (*print_trap)(wasm_trap_t *)) {
     rt->wasm_store_new = &wasm_store_new;
     rt->wasm_store_delete = &wasm_store_delete;
     rt->onyx_print_trap = print_trap;
-#ifdef USE_DYNCALL
+#ifdef USE_FFI
     rt->wasm_func_from_idx = wasm_func_from_idx;
 #endif
 }
@@ -564,7 +559,7 @@ void onyx_run_initialize(b32 debug_enabled, const char *debug_socket, b32 jit_en
     }
 
     init_native_runtime(&wasm_runtime, onyx_print_trap);
-#ifdef USE_DYNCALL
+#ifdef USE_FFI
     ffi_owner = 1;
 #endif
 }

@@ -2,16 +2,19 @@
 // the storage and decides which declarations to visit and how to emit them.
 #include <clang-c/Index.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <math.h>
 #include <string.h>
 
 _Static_assert(sizeof(void *) == 8 && sizeof(CXCursor) == 32 &&
                sizeof(CXType) == 24 && sizeof(CXString) == 16,
                "Update clang.onyx for this libclang ABI");
 
-CXTranslationUnit bg_parse(CXIndex index, const char *source, const char **args, int count) {
+CXTranslationUnit bg_parse(CXIndex index, const char *source, const char **args, int count, int macros) {
     struct CXUnsavedFile file = {"onyx_bindgen_input.c", source, strlen(source)};
     return clang_parseTranslationUnit(index, file.Filename, args, count, &file, 1,
-                                      CXTranslationUnit_SkipFunctionBodies);
+                                      CXTranslationUnit_SkipFunctionBodies |
+                                      (macros ? CXTranslationUnit_DetailedPreprocessingRecord : 0));
 }
 
 void bg_root(CXTranslationUnit tu, CXCursor *out) { *out = clang_getTranslationUnitCursor(tu); }
@@ -73,4 +76,57 @@ const char *bg_resources(void) {
 #else
     return NULL;
 #endif
+}
+
+// Ignore builtins, function-like macros and empty include guards.
+int bg_object_macro(CXCursor *c) {
+    if (clang_Cursor_isMacroBuiltin(*c) || clang_Cursor_isMacroFunctionLike(*c)) return 0;
+    CXSourceRange range = clang_getCursorExtent(*c);
+    unsigned start, end;
+    clang_getSpellingLocation(clang_getRangeStart(range), NULL, NULL, NULL, &start);
+    clang_getSpellingLocation(clang_getRangeEnd(range), NULL, NULL, NULL, &end);
+    CXString name = clang_getCursorSpelling(*c);
+    int nonempty = end > start + strlen(clang_getCString(name));
+    clang_disposeString(name);
+    return nonempty;
+}
+
+unsigned bg_probe_line(CXDiagnostic d) {
+    CXString file;
+    unsigned line;
+    clang_getPresumedLocation(clang_getDiagnosticLocation(d), &file, &line, NULL);
+    const char *name = clang_getCString(file);
+    int probe = name && !strcmp(name, "onyx_bindgen_constants.c");
+    clang_disposeString(file);
+    return probe ? line : 0;
+}
+GET(is_const, CXType, int, clang_isConstQualifiedType)
+
+// Preserve the rounded C value. Onyx accepts e12 and e-12 but not e+12.
+int bg_float(CXCursor *c, char out[32]) {
+    CXEvalResult v = clang_Cursor_Evaluate(*c);
+    if (!v) return 0;
+    int ok = clang_EvalResult_getKind(v) == CXEval_Float;
+    if (ok) {
+        double n = clang_EvalResult_getAsDouble(v);
+        ok = isfinite(n);
+        if (ok) {
+            snprintf(out, 32, "%.17e", n);
+            char *plus = strchr(out, '+');
+            if (plus) memmove(plus, plus+1, strlen(plus));
+        }
+    }
+    clang_EvalResult_dispose(v);
+    return ok;
+}
+
+int bg_string(CXCursor *c, char *out, unsigned size) {
+    CXEvalResult v = clang_Cursor_Evaluate(*c);
+    if (!v) return 0;
+    const char *text = clang_EvalResult_getKind(v) == CXEval_StrLiteral
+        ? clang_EvalResult_getAsStr(v) : NULL;
+    int ok = text && strlen(text) + 1 == size;
+    if (ok) memcpy(out, text, size);
+    clang_EvalResult_dispose(v);
+    return ok;
 }

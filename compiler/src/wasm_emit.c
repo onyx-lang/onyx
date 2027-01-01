@@ -4845,12 +4845,12 @@ static void emit_function(OnyxWasmModule* mod, AstFunction* fd) {
     debug_end_function(mod);
 }
 
-// dyncall v2 uses the dyncallback alphabet plus g (guest pointer) and
+// Keep the existing Wasm import encoding, including g (guest pointer) and
 // z (guest slice). A native pointer is carried in a single Wasm i64.
-static char dyncall_type(Context *context, Type *t) {
+static char native_ffi_type(Context *context, Type *t) {
     switch (t->kind) {
-        case Type_Kind_Distinct: return dyncall_type(context, t->Distinct.base_type);
-        case Type_Kind_Enum: return dyncall_type(context, t->Enum.backing);
+        case Type_Kind_Distinct: return native_ffi_type(context, t->Distinct.base_type);
+        case Type_Kind_Enum: return native_ffi_type(context, t->Enum.backing);
         case Type_Kind_Slice: return 'z';
         case Type_Kind_Pointer:
         case Type_Kind_MultiPointer: return 'g';
@@ -4889,7 +4889,7 @@ static char dyncall_type(Context *context, Type *t) {
 // have the wrong size and require an implicit deep copy.
 static b32 encode_native_type(Context *ctx, bh_buffer *sig, Type *t, int depth) {
     if (depth > 16 || sig->length >= 4000) return 0;
-    char c = dyncall_type(ctx, t);
+    char c = native_ffi_type(ctx, t);
     if (c) {
         if (depth && (c == 'g' || c == 'z' || c == 'v')) return 0;
         bh_buffer_write_byte(sig, c);
@@ -5022,13 +5022,14 @@ static void emit_foreign_function(OnyxWasmModule* mod, AstFunction* fd) {
     OnyxToken *foreign_module = fd->foreign.module_name->token;
     OnyxToken *foreign_import = fd->foreign.import_name->token;
 
-    if (fd->is_foreign_dyncall) {
+    if (fd->is_foreign_ffi) {
+        // Keep the established module prefix for Wasm compatibility.
         module = bh_aprintf(mod->context->gp_alloc, "dyncall:%b", foreign_module->text, foreign_module->length);
 
         i32 count = bh_arr_length(fd->params);
         i32 indirect = token_text_equals(foreign_module, "onyx:ffi") && token_text_equals(foreign_import, "call");
         if (count > 64 + indirect) {
-            ONYX_ERROR(fd->token->pos, Error_Critical, "#dyncall supports at most 64 parameters.");
+            ONYX_ERROR(fd->token->pos, Error_Critical, "#ffi supports at most 64 parameters.");
             return;
         }
         bh_buffer signature;
@@ -5036,15 +5037,15 @@ static void emit_foreign_function(OnyxWasmModule* mod, AstFunction* fd) {
         fori (i, 0, count) {
             AstLocal *local = fd->params[i].local;
             if (!encode_native_type(mod->context, &signature, local->type, 0) || signature.data[signature.length - 1] == 'v') {
-                ONYX_ERROR(local->token->pos, Error_Critical, "Unsupported #dyncall parameter '%s'.", type_get_name(mod->context, local->type));
+                ONYX_ERROR(local->token->pos, Error_Critical, "Unsupported #ffi parameter '%s'.", type_get_name(mod->context, local->type));
                 return;
             }
         }
         bh_buffer_write_byte(&signature, ')');
         Type *result = fd->type->Function.return_type;
-        char ret = dyncall_type(mod->context, result);
+        char ret = native_ffi_type(mod->context, result);
         if (ret == 'g' || ret == 'z' || !encode_native_type(mod->context, &signature, result, 0)) {
-            ONYX_ERROR(fd->token->pos, Error_Critical, "Unsupported #dyncall result '%s'. Use cptr(T) for native pointers.",
+            ONYX_ERROR(fd->token->pos, Error_Critical, "Unsupported #ffi result '%s'. Use cptr(T) for native pointers.",
                 type_get_name(mod->context, result));
             return;
         }

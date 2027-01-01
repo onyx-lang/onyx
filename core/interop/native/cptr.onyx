@@ -100,8 +100,9 @@ cptr.to_rawptr :: (this: cptr($T)) -> &T {
     // to the memory address 0, not the base address for the WASM
     // memory.
     mem_base_ptr := __cptr_make(cast(rawptr) 1);
-    assert(mem_base_ptr <= this.data + 1 && (this.data + 1) >> 16 <= mem_base_ptr + ~~(wasm.memory_size()), "Invalid conversion from cptr to rawptr: pointer value out of Onyx memory range.");
-    return ~~(this.data - mem_base_ptr + 1);
+    offset := this.data - mem_base_ptr + 1;
+    assert(this.data >= mem_base_ptr && (offset >> 16) < cast(u64) wasm.memory_size(), "Invalid conversion from cptr to rawptr: pointer value out of Onyx memory range.");
+    return ~~offset;
 }
 
 /// Reinterprets the same native address as another element type without validation.

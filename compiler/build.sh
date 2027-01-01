@@ -26,7 +26,7 @@ invoke_cc() {
 
 C_FILES="library_main astnodes builtins checker clone doc entities errors lex parser types utils wasm_emit wasm_obj wasm_obj_write extensions pb compilation_data "
 LIBS="-lpthread -ldl -lm"
-INCLUDES="-I./include -I../shared/include -I../shared/include/dyncall"
+INCLUDES="-I./include -I../shared/include"
 
 WARNINGS='-Wimplicit -Wmisleading-indentation -Wparentheses -Wsequence-point -Wreturn-type -Wshift-negative-value -Wunused-but-set-parameter -Wunused-but-set-variable -Wunused-function -Wunused-label -Wsign-compare -Wstrict-overflow -Wtrigraphs -Waddress'
 
@@ -79,7 +79,7 @@ fi
 EXE_LINK_ARGS=""
 case "$ONYX_ARCH" in
     *darwin*)
-        LIBS="$LIBS -lffi -framework CoreFoundation -framework SystemConfiguration -framework Security"
+        LIBS="$LIBS -framework CoreFoundation -framework SystemConfiguration -framework Security"
         LIBRARY_BUILD_ARGS="-install_name @rpath/libonyx.dylib"
         AUTOCOMPILER_BUILD_ARGS="-rpath @loader_path/"
         ;;
@@ -95,13 +95,10 @@ case "$ONYX_ARCH" in
         ;;
 esac
 
-if [ "$ONYX_USE_DYNCALL" = "1" ] && [ "$ONYX_RUNTIME_LIBRARY" = "ovmwasm" ]; then
-    LIBS="$LIBS ../shared/lib/$ONYX_ARCH/lib/libdyncall_s.a ../shared/lib/$ONYX_ARCH/lib/libdyncallback_s.a"
-    FLAGS="$FLAGS -DUSE_DYNCALL"
-    if [ "$ONYX_USE_LIBFFI" = 1 ]; then
-        FLAGS="$FLAGS -DONYX_USE_LIBFFI"
-        LIBS="$LIBS -lffi"
-    fi
+if [ "${ONYX_USE_FFI:-${ONYX_USE_DYNCALL:-1}}" = "1" ] && [ "$ONYX_RUNTIME_LIBRARY" = "ovmwasm" ]; then
+    FLAGS="$FLAGS -DUSE_FFI"
+    INCLUDES="$INCLUDES -I../shared/lib/$ONYX_ARCH/include"
+    LIBS="$LIBS ../shared/lib/$ONYX_ARCH/lib/libffi.a"
 fi
 
 case "$(uname)" in
@@ -119,7 +116,7 @@ for unit in $C_FILES; do
 done
 
 for unit in embedding wasm_runtime native_library; do
-    invoke_cc "$FLAGS" -I../shared/include -I../shared/include/dyncall -I../interpreter/include \
+    invoke_cc "$FLAGS" "$INCLUDES" -I../interpreter/include \
         -fPIC -o "$unit.c.o" -c "../execution/src/$unit.c"
     OBJECTS="$OBJECTS $unit.c.o"
 done

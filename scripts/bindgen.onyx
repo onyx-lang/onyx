@@ -12,9 +12,23 @@ use runtime
 Rule :: struct {
     function, param, kind: str
     both, retained, used: bool
+    userdata: str
 }
 Alias :: struct { spelling, name: str; used: bool }
-Selection :: struct { name: str; cursor: clang.Cursor }
+Selection :: struct { name: str; cursor: clang.Cursor; error: str }
+constant_prefixes: [..] str
+constant_headers: [..] str
+optionals: [..] str
+auto_strings := false
+permissive := false
+skipped := 0
+problem: str
+
+unsupported :: (message: str) -> str {
+    if !permissive || location == "" do fail(message)
+    if problem == "" do problem = message
+    return ""
+}
 
 module_name: str
 library: str
@@ -54,7 +68,7 @@ configure :: (root: &kdl.Node, base: str) {
     target := ""
     for node in root.children {
         key := node.node
-        if node.children.count != 0 || (key != "callback" && node.props.entries.count != 0) {
+        if (node.children.count != 0 && key != "library" && key != "callback") || (key != "callback" && key != "strings" && node.props.entries.count != 0) {
             fail(tprintf("unexpected children or properties in {}", key))
         }
         values: [..] str
@@ -69,7 +83,7 @@ configure :: (root: &kdl.Node, base: str) {
         expected := 1
         if key == "parameter" do expected = 3
         if key == "alias" || key == "callback" do expected = 2
-        if values.count == 0 || (key != "include" && key != "constants" && key != "exclude" && values.count != expected) {
+        if values.count == 0 || (key != "include" && key != "constants" && key != "exclude" && key != "optional" && values.count != expected) {
             fail(tprintf("invalid arguments for {}", key))
         }
         first := values[0]
@@ -77,6 +91,31 @@ configure :: (root: &kdl.Node, base: str) {
             case "library" {
                 if library != "" do fail("duplicate library")
                 library = first
+                if node.children.count > 0 {
+                    names := str.[first, first, first]
+                    seen: [3] bool
+                    for child in node.children {
+                        slot := -1
+                        switch child.node {
+                            case "linux" do slot = 0
+                            case "darwin" do slot = 1
+                            case "windows" do slot = 2
+                        }
+                        if slot < 0 || seen[slot] || child.values.count != 1 || child.children.count != 0 || child.props.entries.count != 0 do fail("invalid library override")
+                        seen[slot] = true
+                        names[slot] = child.values[0]->as_str() ?? ""
+                    }
+                    for path in names do if path == "" || str.contains(path, '|') || str.contains(path, '\0') do fail("invalid library path")
+                    library = str.concat("onyx:platform:", str.join(names, "|"))
+                }
+                if library.count >= 4096 do fail("library path too long")
+            }
+            case "strings" {
+                if auto_strings || first != "const-char" || node.props.entries.count != 1 do fail("expected strings const-char with call lifetime")
+                for prop in node.props->as_iter() {
+                    if prop.key != "lifetime" || (prop.value->as_str() ?? "") != "call" do fail("strings requires call lifetime")
+                }
+                auto_strings = true
             }
             case "output" {
                 if output != "" do fail("duplicate output")
@@ -102,11 +141,14 @@ configure :: (root: &kdl.Node, base: str) {
                 if first != "snake_case" do fail("expected snake_case")
                 snake_case = true
             }
+            case "constants-prefix" do constant_prefixes << first
+            case "constants-header" do constant_headers << first
             case "constants" {
                 for name in values do macros << Selection.{name=identifier(name)}
             }
-            case "include" {
+            case "include", "optional" {
                 for name in values {
+                    if key == "optional" do optionals << name
                     for entry in selected do if entry.name == name do continue continue
                     selected << Selection.{name=identifier(name)}
                 }
@@ -120,7 +162,7 @@ configure :: (root: &kdl.Node, base: str) {
                 rule := Rule.{function=first, param=values[1], kind=key}
                 if key == "parameter" {
                     rule.kind = values[2]
-                    if rule.kind != "guest" && rule.kind != "cstr" do fail("expected guest or cstr")
+                    if rule.kind != "guest" && rule.kind != "cstr" && rule.kind != "native" do fail("expected guest, native or cstr")
                 } else {
                     lifetime := ""
                     for prop in node.props->as_iter() {
@@ -137,6 +179,11 @@ configure :: (root: &kdl.Node, base: str) {
                             case _ do fail(tprintf("unknown callback property {}", prop.key))
                         }
                     }
+                    for child in node.children {
+                        if child.node != "userdata" || child.values.count != 1 || child.children.count != 0 || child.props.entries.count != 0 || rule.userdata != "" do fail("expected one userdata parameter")
+                        rule.userdata = identifier(child.values[0]->as_str() ?? "")
+                        rule.both = true
+                    }
                     if rule.both && lifetime == "" do fail("both requires a lifetime")
                     rule.retained = lifetime != "call"
                 }
@@ -145,12 +192,8 @@ configure :: (root: &kdl.Node, base: str) {
             case _ do fail(tprintf("unknown binding option {}", key))
         }
     }
-    if module_name == "" || library == "" || !str.ends_with(output, ".onyx") || headers.count == 0 || (selected.count == 0 && prefixes.count == 0 && include_headers.count == 0 && macros.count == 0) {
+    if module_name == "" || library == "" || !str.ends_with(output, ".onyx") || headers.count == 0 || (selected.count == 0 && prefixes.count == 0 && include_headers.count == 0 && macros.count == 0 && constant_prefixes.count == 0 && constant_headers.count == 0) {
         fail("expected a package, library, .onyx output, header and include")
-    }
-    // Let Clang expand macros in context, including casts and C literals.
-    for m in macros {
-        conv.format(&headers, "static const __typeof__({}) onyx_bg_{} = {};\n", m.name, m.name, m.name)
     }
     #if runtime.compiler_os == .MacOS {
         flags << "-I/opt/homebrew/include"
@@ -195,16 +238,45 @@ visit :: (p: cptr(clang.Cursor)) {
     }
 }
 
+discover :: (p: cptr(clang.Cursor)) {
+    c := p->read()
+    if c.kind == clang.EnumDecl {
+        for &member in children(&c) {
+            if member.kind == clang.EnumConstantDecl do select_constant(member)
+        }
+    }
+    if c.kind == clang.MacroDefinition && clang.bg_object_macro(&c) != 0 do select_constant(&c)
+}
+
+select_constant :: (c: &clang.Cursor) {
+    name := c->name()
+    matched := false
+    for prefix in constant_prefixes do if str.starts_with(name, prefix) do matched = true
+    if !matched && constant_headers.count > 0 {
+        file: clang.String
+        line: u32
+        clang.bg_location(c, &file, &line)
+        base := os.Path.basename(file->take())
+        for header in constant_headers do if base == header do matched = true
+    }
+    if !matched do return
+    for skip in excluded do if name == skip do return
+    for m in macros do if name == m.name do return
+    macros << Selection.{name=name}
+}
+
 main :: () {
     args := os.args()
-    if args.count != 2 do fail("usage: onyx bindgen bindings.kdl")
-    use contents := os.get_contents(args[1])
-    if !contents do fail(tprintf("cannot read {}", args[1]))
+    permissive = args.count == 3 && (args[1] == "--allow-unsupported" || args[2] == "--allow-unsupported")
+    if args.count != 2 && !permissive do fail("usage: onyx bindgen bindings.kdl [--allow-unsupported]")
+    spec := args[2] if permissive && args[1] == "--allow-unsupported" else args[1]
+    use contents := os.get_contents(spec)
+    if !contents do fail(tprintf("cannot read {}", spec))
     parsed := kdl.parse(contents)
-    if parsed.Err do fail(tprintf("invalid KDL in {}", args[1]))
+    if parsed.Err do fail(tprintf("invalid KDL in {}", spec))
     use doc := parsed->unwrap()
     if doc.nodes.count != 1 || doc.nodes[0].node != "bindings" do fail("expected one bindings node")
-    configure(doc.nodes[0], os.Path.directory(args[1]))
+    configure(doc.nodes[0], os.Path.directory(spec))
 
     index := clang.clang_createIndex(0, 0)
     if index.data == 0 do fail("cannot create clang index")
@@ -216,8 +288,21 @@ main :: () {
         bytes[flag.count] = 0
         argv << cptr.make(&bytes[0])
     }
+    if constant_prefixes.count + constant_headers.count > 0 {
+        headers << 0
+        scan := clang.bg_parse(index, headers.data, argv.data, argv.count, 1)
+        if scan.data == 0 do fail("cannot scan preprocessing record")
+        defer clang.clang_disposeTranslationUnit(scan)
+        root: clang.Cursor
+        clang.bg_root(scan, &root)
+        clang.bg_children(&root, ffi.cached(discover)->unwrap())
+        headers.count -= 1
+    }
+    // Each expression gets its own presumed source line for diagnostics.
+    dyn_str.append(&headers, "#line 1 \"onyx_bindgen_constants.c\"\n")
+    for m in macros do conv.format(&headers, "static const __typeof__({}) onyx_bg_{} = {};\n", m.name, m.name, m.name)
     headers << 0
-    unit := clang.bg_parse(index, headers.data, argv.data, argv.count)
+    unit := clang.bg_parse(index, headers.data, argv.data, argv.count, 0)
     if unit.data == 0 do fail("cannot parse headers with libclang")
     defer clang.clang_disposeTranslationUnit(unit)
     for i in 0 .. cast(i32) clang.clang_getNumDiagnostics(unit) {
@@ -227,22 +312,30 @@ main :: () {
         if severity == .CXDiagnostic_Error || severity == .CXDiagnostic_Fatal {
             s: clang.String
             clang.bg_diagnostic(d, &s)
-            fail(s->take())
+            line := clang.bg_probe_line(d)
+            if !permissive || line <= 0 || line > macros.count do fail(s->take())
+            macros[line-1].error = s->take()
         }
     }
     root: clang.Cursor
     clang.bg_root(unit, &root)
     clang.bg_children(&root, ffi.cached(visit)->unwrap())
     if selected.count == 0 && macros.count == 0 do fail("no matching declarations")
-    for &m in macros do emit_constant(m.name, &m.cursor)
+    constants := 0
+    functions := 0
+    for &m in macros {
+        location = tprintf("{}: ", m.name)
+        if try_emit(m, true) do constants += 1
+    }
     for &entry in selected {
         if entry.cursor.kind != clang.FunctionDecl do fail(tprintf("no function declaration for {}", entry.name))
         file: clang.String
         line: u32
         clang.bg_location(&entry.cursor, &file, &line)
         location = tprintf("{}:{}: {}: ", file->take(), line, entry.name)
-        emit_function(entry.name, &entry.cursor)
+        if try_emit(entry, false) do functions += 1
     }
     location = ""
     write_output()
+    if permissive do printf("bindgen: {} functions, {} constants, {} skipped\n", functions, constants, skipped)
 }

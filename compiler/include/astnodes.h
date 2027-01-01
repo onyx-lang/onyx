@@ -1628,7 +1628,7 @@ struct AstFunction {
 
     b32 is_exported        : 1;
     b32 is_foreign         : 1;
-    b32 is_foreign_dyncall : 1;
+    b32 is_foreign_ffi : 1;
     b32 is_object_link     : 1;
     b32 is_intrinsic       : 1;
 
@@ -1819,7 +1819,7 @@ struct AstForeignBlock {
 
     u32 foreign_block_number;
 
-    b32 uses_dyncall : 1;
+    b32 uses_ffi : 1;
 };
 
 // An undefined symbol in one object file, satisfied by an Onyx procedure.

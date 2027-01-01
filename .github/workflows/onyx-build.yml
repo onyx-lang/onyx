@@ -36,7 +36,7 @@ jobs:
     name: Building on ${{ matrix.build }}-${{ matrix.runtime_library }}
     runs-on: ${{ matrix.os }}
     env:
-      ONYX_USE_DYNCALL: ${{ matrix.runtime_library == 'ovmwasm' && '1' || '0' }}
+      ONYX_USE_FFI: ${{ matrix.runtime_library == 'ovmwasm' && '1' || '0' }}
     needs: [ setup ]
     strategy:
       fail-fast: false

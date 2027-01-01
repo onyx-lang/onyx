@@ -4383,8 +4383,8 @@ static AstForeignBlock* parse_foreign_block(OnyxParser* parser, OnyxToken *token
     AstForeignBlock *fb = make_node(AstForeignBlock, Ast_Kind_Foreign_Block);
     fb->token = token;
 
-    if (parse_possible_directive(parser, "dyncall")) {
-        fb->uses_dyncall = 1;
+    if (parse_possible_directive(parser, "ffi") || parse_possible_directive(parser, "dyncall")) {
+        fb->uses_ffi = 1;
     }
 
     fb->module_name = parse_expression(parser, 0);

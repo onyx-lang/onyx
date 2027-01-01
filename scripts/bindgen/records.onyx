@@ -16,7 +16,7 @@ record_type :: (t: &clang.Type, decl: &clang.Cursor, indirect: bool) -> str {
         if d.name == name && (indirect || d.body != "struct {}") do return name
     }
     if indirect do return declare(name, "struct {}")
-    if decl.kind != clang.StructDecl do fail(tprintf("unsupported union {}", name))
+    if decl.kind != clang.StructDecl do return unsupported(tprintf("unsupported union {}", name))
 
     // C natural layout must also be representable with Onyx field types.
     // Check each offset, including internal padding, and the tail padding.
@@ -27,7 +27,7 @@ record_type :: (t: &clang.Type, decl: &clang.Cursor, indirect: bool) -> str {
     dyn_str.append(&body, "struct {\n")
     for &field in children(decl) {
         if field.kind != clang.FieldDecl do continue
-        if clang.bg_bitfield(field) != 0 do fail(tprintf("unsupported bitfield in {}", name))
+        if clang.bg_bitfield(field) != 0 do return unsupported(tprintf("unsupported bitfield in {}", name))
         member := field->name()
         if reserved(member) do member = tprintf("{}_", member)
         ft := field->type()
@@ -35,9 +35,9 @@ record_type :: (t: &clang.Type, decl: &clang.Cursor, indirect: bool) -> str {
         width := clang.bg_size(&ft)
         a := clang.bg_align(&ft)
         if width <= 0 || a <= 0 || a > 8 || (canon.kind != .Record && canon.kind != .ConstantArray && a != width) ||
-           (canon.kind == .Pointer && width != 8) do fail(tprintf("unsupported layout of {}.{}", name, member))
+           (canon.kind == .Pointer && width != 8) do return unsupported(tprintf("unsupported layout of {}.{}", name, member))
         size = ((size + a - 1) / a) * a
-        if clang.bg_offset(field) != size * 8 do fail(tprintf("incompatible field offset in {}.{}", name, member))
+        if clang.bg_offset(field) != size * 8 do return unsupported(tprintf("incompatible field offset in {}.{}", name, member))
         size += width
         if a > alignment do alignment = a
         str.concat(&body, "    ", identifier(member), ": ", convert(ft), ";\n")
@@ -45,7 +45,7 @@ record_type :: (t: &clang.Type, decl: &clang.Cursor, indirect: bool) -> str {
     }
     size = ((size + alignment - 1) / alignment) * alignment
     if count == 0 || size != clang.bg_size(t) || alignment != clang.bg_align(t) {
-        fail(tprintf("incomplete or incompatible layout for {}", name))
+        return unsupported(tprintf("incomplete or incompatible layout for {}", name))
     }
     body << '}'
     str.concat(&body, "\n#if sizeof ", name, " != ", tprintf("{}", size),
@@ -68,25 +68,50 @@ record_type :: (t: &clang.Type, decl: &clang.Cursor, indirect: bool) -> str {
             case clang.UnexposedExpr, clang.CompoundLiteralExpr, clang.ParenExpr do return initializer(c)
         }
     }
-    fail("expected a constant record initializer")
+    unsupported("expected a constant record initializer")
     return .[]
 }
 
 emit_constant :: (name: str, cursor: &clang.Cursor) {
-    location = tprintf("{}: ", name)
-    if cursor.kind != clang.VarDecl do fail("missing constant")
+    if cursor.kind != clang.VarDecl {
+        unsupported("missing constant")
+        return
+    }
     value: i64
     if clang.bg_integer(cursor, &value) != 0 {
         declare(name, tprintf("{}", value))
         return
     }
     t := cursor->type()
+    canon := t->canonical()
+    if canon.kind == .Float || canon.kind == .Double {
+        literal: [32] u8
+        if clang.bg_float(cursor, &literal[0]) != 0 {
+            declare(name, str.as_str(cast(cstr) literal)->copy())
+            return
+        }
+    }
+    if canon.kind == .ConstantArray {
+        n := clang.bg_length(&canon)
+        if n > 0 && n <= 65536 {
+            buf := make([] u8, cast(i32)n, context.temp_allocator)
+            if clang.bg_string(cursor, buf.data, buf.count) != 0 {
+                declare(name, quoted(buf[0 .. buf.count - 1]))
+                return
+            }
+        }
+    }
+    if canon.kind != .Record {
+        unsupported(tprintf("unsupported constant of type {}", t->spelling()))
+        return
+    }
     ty := convert(t)
+    if problem != "" do return
     values: [..] str
     for &item in initializer(cursor) {
-        if clang.bg_integer(item, &value) == 0 do fail("expected integer fields")
+        if clang.bg_integer(item, &value) == 0 do unsupported("expected integer fields")
         values << tprintf("{}", value)
     }
+    if problem != "" do return
     declare(name, str.concat(context.temp_allocator, ty, ".{", str.join(values, ", "), "}"))
-    location = ""
 }

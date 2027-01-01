@@ -17,7 +17,9 @@ Kind :: enum {
     Float :: 21; Double :: 22; Pointer :: 101; Record :: 105; Enum :: 106;
     FunctionNoProto :: 110; FunctionProto :: 111; ConstantArray :: 112;
 }
+MacroDefinition :: 501
 StructDecl :: 2
+EnumDecl :: 5
 FieldDecl :: 6
 VarDecl :: 9
 InitListExpr :: 119
@@ -28,9 +30,12 @@ EnumConstantDecl :: 7
 FunctionDecl :: 8
 ExternalLinkage :: 4
 
-#foreign #dyncall "onyx_bindgen" {
+#foreign #ffi "onyx_bindgen" {
 
-    bg_parse :: (index: Handle, source: cstr, args: [&]cptr(u8), count: i32) -> cptr(CXTranslationUnitImpl) ---
+    bg_parse :: (index: Handle, source: cstr, args: [&]cptr(u8), count, macros: i32) -> cptr(CXTranslationUnitImpl) ---
+    bg_object_macro :: (cursor: &Cursor) -> i32 ---
+    bg_probe_line :: (d: Handle) -> i32 ---
+    bg_is_const :: (t: &Type) -> i32 ---
     bg_root :: (unit: cptr(CXTranslationUnitImpl), out: &Cursor) -> void ---
     bg_children :: (cursor: &Cursor, fn: Visitor) -> void ---
     bg_name :: (cursor: &Cursor, out: &String) -> void ---
@@ -51,6 +56,8 @@ ExternalLinkage :: 4
     bg_align :: (t: &Type) -> i64 ---
     bg_offset :: (c: &Cursor) -> i64 ---
     bg_bitfield :: (c: &Cursor) -> i32 ---
+    bg_float :: (c: &Cursor, out: &u8) -> i32 ---
+    bg_string :: (c: &Cursor, out: [&]u8, size: i32) -> i32 ---
     bg_integer :: (c: &Cursor, out: &i64) -> i32 ---
     bg_size :: (t: &Type) -> i64 ---
     bg_convention :: (t: &Type) -> i32 ---

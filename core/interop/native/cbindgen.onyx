@@ -312,15 +312,15 @@ compile_c_file :: (
 
                 func_info := it_info->as_function();
                 for p in func_info.parameter_types {
-                    map_to_dyncall(p, &call_signature);
+                    encode_callback_type(p, &call_signature);
                 }
 
                 dyn_str.append(&call_signature, ")");
-                map_to_dyncall(func_info.return_type, &call_signature);
+                encode_callback_type(func_info.return_type, &call_signature);
 
                 io.Writer.write_format(&callw, "(void *) runtime->wasm_func_from_idx(runtime->wasm_func_table, P({}, i32), \"{}\")", param_num, cast(str) call_signature);
 
-                map_to_dyncall :: (t: type_expr, call_signature: &dyn_str) {
+                encode_callback_type :: (t: type_expr, call_signature: &dyn_str) {
                     p := t;
                     switch i := t->info(); i.kind {
                         case .Distinct {

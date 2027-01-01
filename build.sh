@@ -3,6 +3,8 @@
 # set -e
 
 DIST_DIR="./dist"
+# Older build configurations used ONYX_USE_DYNCALL for the same feature.
+export ONYX_USE_FFI="${ONYX_USE_FFI:-${ONYX_USE_DYNCALL:-1}}"
 
 compile_all() {
     if [ "$ONYX_RUNTIME_LIBRARY" = "ovmwasm" ]; then
@@ -28,9 +30,6 @@ build_native_archive() {
 
     echo "Compiling libonyx_native.a"
 
-    OVMWASM="shared/lib/$ONYX_ARCH/lib/libovmwasm.a"
-    (cd "$TMP" && ar x "../$OVMWASM")
-
     # Positional parameters are local to this function. Build the compiler
     # argv here so each flag stays one word.
     set -- -O2 -fPIC -w
@@ -43,30 +42,32 @@ build_native_archive() {
         -o "$TMP/native_main.o"
 
     set -- "$@" -DONYX_RUNTIME_LIBRARY=ovmwasm -DONYX_USE_OVM -DENABLE_DEBUG_INFO
-    if [ "$ONYX_USE_DYNCALL" = "1" ]; then
-        set -- "$@" -DUSE_DYNCALL
-        if [ "$ONYX_USE_LIBFFI" = 1 ]; then set -- "$@" -DONYX_USE_LIBFFI; fi
+    if [ "$ONYX_USE_FFI" = "1" ]; then
+        set -- "$@" -DUSE_FFI "-Ishared/lib/$ONYX_ARCH/include"
     fi
 
     for unit in wasm_runtime native_library; do
         "$ONYX_CC" "$@" -c "execution/src/$unit.c" \
-            -Iinterpreter/include -Ishared/include -Ishared/include/dyncall \
+            -Iinterpreter/include -Ishared/include \
             -o "$TMP/$unit.o"
     done
 
-    if [ -f runtime/libonyx_runtime.a ]; then
-        (cd "$TMP" && ar x "../runtime/libonyx_runtime.a")
-    fi
-
-    if [ "$ONYX_USE_DYNCALL" = "1" ]; then
-        DYN="shared/lib/$ONYX_ARCH/lib/libdyncall_s.a"
-        DYNB="shared/lib/$ONYX_ARCH/lib/libdyncallback_s.a"
-        [ -f "$DYN" ] && (cd "$TMP" && ar x "../$DYN")
-        [ -f "$DYNB" ] && (cd "$TMP" && ar x "../$DYNB")
+    libs="shared/lib/$ONYX_ARCH/lib"
+    set -- "$libs/libovmwasm.a" runtime/libonyx_runtime.a
+    if [ "$ONYX_USE_FFI" = "1" ]; then
+        set -- "$@" "$libs/libffi.a"
     fi
 
     rm -f "$DEST"
-    ar crs "$DEST" "$TMP"/*.o
+    if [ "$(uname)" = Darwin ]; then
+        # Merge the archives without extracting Mach-O symbol tables.
+        xcrun libtool -static -o "$DEST" "$TMP"/*.o "$@" || exit 1
+    else
+        for lib in "$@"; do
+            (cd "$TMP" && ar x "../$lib") || exit 1
+        done
+        ar crs "$DEST" "$TMP"/*.o || exit 1
+    fi
     rm -rf "$TMP"
 }
 
@@ -158,7 +159,6 @@ sign_tree() {
 
 # Keep libclang optional for users who only consume generated bindings.
 package_bindgen() {
-    [ "$ONYX_USE_DYNCALL" = 1 ] || return 0
     llvm="${ONYX_LLVM_PREFIX:-}"
     if [ -z "$llvm" ] && ! compiler_needs_emulator; then
         for prefix in "$(llvm-config --prefix 2>/dev/null)" /opt/homebrew/opt/llvm /usr/local/opt/llvm /usr/lib/llvm-* /usr/local /usr; do
@@ -197,7 +197,7 @@ package_all() {
     rm -rf "$DIST_DIR"
     mkdir -p "$DIST_DIR"
     mkdir -p "$DIST_DIR/lib"
-    mkdir -p "$DIST_DIR/include"
+    mkdir -p "$DIST_DIR/include" "$DIST_DIR/misc"
 
     echo "Installing on '$(uname -a)'"
     echo "Installing core libs"
@@ -226,7 +226,10 @@ package_all() {
         ONYX_PATH="$(pwd)" invoke_built_onyx build -r onyx -o "$DIST_DIR/tools/debug.wasm" scripts/debug_cli/debug_cli.onyx || exit 1
     fi
 
-    package_bindgen
+    if [ "$ONYX_RUNTIME_LIBRARY" = ovmwasm ] && [ "$ONYX_USE_FFI" = 1 ]; then
+        copy_required shared/lib/libffi-LICENSE "$DIST_DIR/misc/"
+        package_bindgen
+    fi
 
     echo "Compiling wit-bindgen"
     ONYX_PATH="$(pwd)" invoke_built_onyx build -r onyx -o "$DIST_DIR/tools/wit-bindgen.wasm" scripts/wit-bindgen.onyx
@@ -261,7 +264,6 @@ package_all() {
 
     cp -r "examples" "$DIST_DIR/"
 
-    mkdir -p "$DIST_DIR/misc"
     cp misc/onyx-linux.sublime-build "$DIST_DIR/misc"
     cp misc/onyx-windows.sublime-build "$DIST_DIR/misc"
     cp misc/onyx-mode.el "$DIST_DIR/misc"

@@ -18,8 +18,8 @@ reserved :: (s: str) -> bool {
 }
 
 identifier :: (s: str) -> str {
-    if s == "" || reserved(s) || s[0]->is_num() do fail(tprintf("invalid Onyx identifier '{}'", s))
-    for c in s do if c != '_' && !c->is_alphanum() do fail(tprintf("invalid Onyx identifier '{}'", s))
+    if s == "" || reserved(s) || s[0]->is_num() do return unsupported(tprintf("invalid Onyx identifier '{}'", s))
+    for c in s do if c != '_' && !c->is_alphanum() do return unsupported(tprintf("invalid Onyx identifier '{}'", s))
     return s
 }
 
@@ -40,15 +40,20 @@ declare :: (name, body: str) -> str {
 }
 
 check_function :: (t: &clang.Type) {
-    if t.kind != .FunctionProto || clang.bg_variadic(t) != 0 do fail("expected a fixed C prototype")
-    if clang.bg_count(t) > 64 do fail("more than 64 arguments")
-    if clang.bg_convention(t) > 1 do fail("unsupported calling convention")
+    if t.kind != .FunctionProto {
+        unsupported("expected a fixed C prototype")
+        return
+    }
+    if clang.bg_variadic(t) != 0 do unsupported("variadic function")
+    if clang.bg_count(t) > 64 do unsupported("more than 64 arguments")
+    if clang.bg_convention(t) > 1 do unsupported("unsupported calling convention")
 }
 
 enum_type :: (decl: &clang.Cursor) -> str {
     backing: clang.Type
     clang.bg_backing(decl, &backing)
     base := convert(backing)
+    if base == "" do return ""
     buf: dyn_str
     str.concat(&buf, "enum (", base, ") {\n")
     for &c in children(decl) {
@@ -62,7 +67,7 @@ enum_type :: (decl: &clang.Cursor) -> str {
 
 callback_type :: (name: str, t: &clang.Type) -> str {
     check_function(t)
-    identifier(name)
+    if problem != "" || identifier(name) == "" do return ""
     params: [..] str
     for i in 0 .. clang.bg_count(t) {
         arg: clang.Type
@@ -74,7 +79,8 @@ callback_type :: (name: str, t: &clang.Type) -> str {
     return declare(name, tprintf("#type ffi.Fn({})", proc))
 }
 
-convert :: (input: clang.Type, rule := "", indirect := false) -> str {
+convert :: (input: clang.Type, rule := "", indirect := false, callback_name := "") -> str {
+    if problem != "" do return ""
     source := input
     t := source->canonical()
     if rule != "" && t.kind != .Pointer do fail(tprintf("{} requires a pointer", rule))
@@ -83,7 +89,9 @@ convert :: (input: clang.Type, rule := "", indirect := false) -> str {
             child := t->pointee()
             if child.kind == .FunctionProto || child.kind == .FunctionNoProto {
                 if rule != "" && rule != "callback" do fail("use a callback directive for a function pointer")
-                return callback_type(source->spelling(), &child)
+                label := source->spelling()
+                if callback_name != "" && str.contains(label, '(') do label = callback_name
+                return callback_type(label, &child)
             }
             if rule == "callback" do fail("callback requires a function pointer")
             if rule == "cstr" {
@@ -128,8 +136,7 @@ convert :: (input: clang.Type, rule := "", indirect := false) -> str {
             }
         }
     }
-    fail(tprintf("unsupported C type {}", source->spelling()))
-    return ""
+    return unsupported(tprintf("unsupported C type {}", source->spelling()))
 }
 
 public_names: [..] str
@@ -150,12 +157,67 @@ public_name :: (name: str) -> str {
     return s
 }
 
+// Keep a failed declaration out of the output, including any opaque
+// records that were expanded while traversing its signature.
+try_emit :: (entry: &Selection, constant: bool) -> bool {
+    problem = entry.error
+    before := public_names.count
+    snapshot: [..] Declaration
+    if permissive do snapshot = Array.make(declarations)
+    defer delete(&snapshot)
+    if problem == "" {
+        if constant do emit_constant(entry.name, &entry.cursor)
+        else do emit_function(entry.name, &entry.cursor)
+    }
+    if problem == "" do return true
+    declarations.count = snapshot.count
+    for d, i in snapshot do declarations[i] = d
+    public_names.count = before
+    printf("bindgen: {}skipped {}\n", location, problem)
+    skipped += 1
+    return false
+}
+
+// A compile-time handler needs no closure allocation. C returns the borrowed
+// pointer unchanged. The cached bridge may serve any number of instances.
+context_bridge :: (input: clang.Type, param: str) -> (str, str) {
+    source := input
+    t := source->canonical()
+    fn := t->pointee()
+    types, params, args: [..] str
+    slot := -1
+    for i in 0 .. clang.bg_count(&fn) {
+        ty: clang.Type
+        clang.bg_arg(&fn, i, &ty)
+        native := convert(ty)
+        name := tprintf("a{}", i)
+        params << tprintf("{}: {}", name, native)
+        if native == "cptr(void)" {
+            if slot >= 0 do fail("ambiguous callback userdata")
+            slot = i
+            types << "&$T"
+            args << tprintf("{}->as_unsafe(T)->to_rawptr()", name)
+        } else {
+            types << native
+            args << name
+        }
+    }
+    if slot < 0 do fail("expected one void * in callback signature")
+    result := convert(fn->result())
+    signature := tprintf("${}: ({}) -> {}", param, str.join(types, ", "), result)
+    body := str.concat(context.temp_allocator, "        __bridge :: (", str.join(params, ", "), ") -> ", result,
+        " {\n            return ", param, "(", str.join(args, ", "), ")\n        }\n")
+    return signature, body
+}
+
 emit_function :: (name: str, cursor: &clang.Cursor) {
     public := public_name(name)
     ty := cursor->type()
     check_function(&ty)
+    if problem != "" do return
     if clang.bg_linkage(cursor) != clang.ExternalLinkage || clang.bg_inlined(cursor) != 0 {
-        fail("expected an external function with a linkable symbol")
+        unsupported("expected an external function with a linkable symbol")
+        return
     }
     result := convert(ty->result())
     params: [..] str
@@ -163,6 +225,11 @@ emit_function :: (name: str, cursor: &clang.Cursor) {
     notes: [..] str
     auto := -1
     proc := ""
+    userdata := ""
+    bridge := ""
+    data_slot := -1
+    types: [..] str
+    strings: [..] i32
     for i in 0 .. clang.bg_count(&ty) {
         c: clang.Cursor
         clang.bg_param(cursor, i, &c)
@@ -178,38 +245,95 @@ emit_function :: (name: str, cursor: &clang.Cursor) {
         if reserved(arg) || arg == "ffi" || arg == "raw" || arg == "_" do arg = tprintf("{}_", arg)
         for prev in args do if prev == arg do fail(tprintf("duplicate parameter {}", arg))
         args << identifier(arg)
-        native := convert(c->type(), rule.kind)
+        ty_arg := c->type()
+        canon := ty_arg->canonical()
+        if auto_strings && rule.kind == "" && canon.kind == .Pointer {
+            child := canon->pointee()
+            if (child.kind == .Char_S || child.kind == .Char_U) && clang.bg_is_const(&child) != 0 {
+                rule.kind = "cstr"
+                strings << i
+            }
+        }
+        label := tprintf("{}_{}_Callback", name, arg) if rule.kind == "callback" else ""
+        native := convert(ty_arg, rule.kind, callback_name=label)
+        if problem != "" do return
+        types << native
         params << tprintf("{}: {}", arg, native)
         if rule.retained do notes << tprintf("/// Unregister {} before releasing its owner.\n", arg)
         if rule.both {
             if auto >= 0 do fail("only one automatic callback per function")
             auto = i
             proc = tprintf("{}_Proc", native)
+            if rule.userdata != "" {
+                userdata = rule.userdata
+                proc, bridge = context_bridge(ty_arg, arg)
+            }
         }
     }
+    if problem != "" do return
+    if userdata != "" {
+        for i in 0 .. args.count {
+            c: clang.Cursor
+            clang.bg_param(cursor, i, &c)
+            if c->name() == userdata do data_slot = i
+        }
+        if data_slot < 0 || types[data_slot] != "cptr(void)" do fail("userdata requires a void * parameter")
+    }
+    for symbol in optionals {
+        if symbol != name do continue
+        if auto >= 0 do fail("optional symbols require explicit callback pointers")
+        sig := tprintf("#type ({}) -> {}", str.join(types, ", "), result)
+        str.concat(&overloads, public, " :: () => ffi.optional(", quoted(library), ", ", quoted(name), ", ", sig, ")\n\n")
+        return
+    }
     signature := str.join(params, ", ")
-    if auto < 0 && name == public {
+    wrap := auto >= 0 || strings.count > 0
+    if !wrap && name == public {
         for note in notes do str.concat(&public_imports, "    ", note)
         str.concat(&public_imports, "    ", name, " :: (", signature, ") -> ", result, " ---\n")
         return
     }
     str.concat(&raw_imports, "    ", name, " :: (", signature, ") -> ", result, " ---\n")
     for note in notes do dyn_str.append(&overloads, note)
-    if auto < 0 {
+    if !wrap {
         str.concat(&overloads, public, " :: raw.", name, "\n\n")
         return
     }
-    params[auto] = tprintf("{}: {}", args[auto], proc)
-    args[auto] = tprintf("ffi.cached({})->unwrap()", args[auto])
+    for i in strings {
+        params[i] = tprintf("{}: str", args[i])
+        args[i] = tprintf("str.to_cstr_on_stack({})", args[i])
+    }
+    if auto >= 0 {
+        if data_slot >= 0 {
+            params[auto] = proc
+            userdata = args[data_slot]
+            params[data_slot] = tprintf("{}: &T", userdata)
+            args[auto] = "ffi.cached(__bridge)->unwrap()"
+            args[data_slot] = tprintf("cptr.make({})->as_unsafe(void)", userdata)
+        } else {
+            params[auto] = tprintf("{}: {}", args[auto], proc)
+            args[auto] = tprintf("ffi.cached({})->unwrap()", args[auto])
+        }
+    }
+    if data_slot >= 0 {
+        // Baked procedure parameters cannot participate in #match.
+        str.concat(&overloads, public, " :: (", str.join(params, ", "), ") -> ", result, " {\n",
+            bridge, "        return raw.", name, "(", str.join(args, ", "), ")\n}\n\n",
+            public, "_raw :: raw.", name, "\n\n")
+        return
+    }
     str.concat(&overloads, public, " :: #match {\n    raw.", name, ",\n    (", str.join(params, ", "),
-        ") -> ", result, " {\n        return raw.", name, "(", str.join(args, ", "), ")\n    }\n}\n\n")
+        ") -> ", result, " {\n", bridge, "        return raw.", name, "(", str.join(args, ", "), ")\n    }\n}\n\n")
 }
 
 quoted :: (s: str) -> str {
     buf: dyn_str
     buf << '"'
     for c in s {
-        if c < 32 do fail("invalid control character in path")
+        if c == '\n' { dyn_str.append(&buf, "\\n"); continue }
+        if c == '\r' { dyn_str.append(&buf, "\\r"); continue }
+        if c == '\t' { dyn_str.append(&buf, "\\t"); continue }
+        if c < 32 do return unsupported("unsupported control character")
         if c == '"' || c == '\\' do buf << '\\'
         buf << c
     }
@@ -223,7 +347,7 @@ write_output :: () {
     raw_path := str.concat(output[0 .. output.count - 5], ".raw.onyx")
     header := "// Generated by onyx bindgen. Edit the KDL and regenerate.\npackage "
     imports := "\n\nuse core { cptr, ffi }\n"
-    foreign := str.concat(context.temp_allocator, "#foreign #dyncall ", quoted(library), " {\n")
+    foreign := str.concat(context.temp_allocator, "#foreign #ffi ", quoted(library), " {\n")
     buf: dyn_str
     str.concat(&buf, header, module_name, imports)
     if raw_imports.count > 0 {
