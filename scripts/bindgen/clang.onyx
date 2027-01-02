@@ -1,0 +1,194 @@
+package clang
+#load "./direct"
+use core {*}
+use runtime
+
+// 64-bit libclang ABI. The data words are opaque to Onyx.
+Cursor :: struct { kind: i32; extra: i32; data: [3] u64 }
+Type :: struct { kind: Kind; data: [2] u64 }
+String :: struct { data: cptr(u8); flags: u32 }
+Handle :: #type cptr(void)
+Visitor :: #type ffi.Fn(#type (Cursor, Cursor, Handle) -> u32)
+
+// Stable CXTypeKind values from clang-c/Index.h.
+Kind :: enum {
+    Invalid :: 0; Void :: 2; Bool :: 3; Char_U :: 4; UChar :: 5;
+    UShort :: 8; UInt :: 9; ULong :: 10; ULongLong :: 11;
+    Char_S :: 13; SChar :: 14; Short :: 16; Int :: 17; Long :: 18; LongLong :: 19;
+    Float :: 21; Double :: 22; Pointer :: 101; Record :: 105; Enum :: 106;
+    FunctionNoProto :: 110; FunctionProto :: 111; ConstantArray :: 112;
+}
+MacroDefinition :: 501
+StructDecl :: 2
+EnumDecl :: 5
+FieldDecl :: 6
+VarDecl :: 9
+InitListExpr :: 119
+CompoundLiteralExpr :: 118
+UnexposedExpr :: 100
+ParenExpr :: 111
+EnumConstantDecl :: 7
+FunctionDecl :: 8
+ExternalLinkage :: 4
+
+File :: struct { filename, contents: cptr(u8); length: u64 }
+Location :: struct { data: [2]u64; index: u32 }
+SourceRange :: struct { data: [2]u64; start, end: u32 }
+
+#if sizeof Cursor != 32 || sizeof Type != 24 || sizeof String != 16 ||
+    sizeof File != 24 || sizeof Location != 24 || sizeof SourceRange != 24 {
+    #error "Unexpected libclang ABI layout"
+}
+
+#foreign #ffi "onyx:platform:clang|clang|libclang.dll" {
+    clang_parseTranslationUnit :: (index: Handle, filename: cstr, args: [&]cptr(u8), count: i32, files: &File, n, flags: i32) -> cptr(CXTranslationUnitImpl) ---
+    clang_getTranslationUnitCursor :: (unit: cptr(CXTranslationUnitImpl)) -> Cursor ---
+    clang_visitChildren :: (cursor: Cursor, visitor: Visitor, data: Handle) -> u32 ---
+    clang_getCursorSpelling :: (x: Cursor) -> String ---
+    clang_getCursorType :: (x: Cursor) -> Type ---
+    clang_getEnumDeclIntegerType :: (x: Cursor) -> Type ---
+    clang_getTypeSpelling :: (x: Type) -> String ---
+    clang_getCanonicalType :: (x: Type) -> Type ---
+    clang_getPointeeType :: (x: Type) -> Type ---
+    clang_getResultType :: (x: Type) -> Type ---
+    clang_getTypeDeclaration :: (x: Type) -> Cursor ---
+    clang_getCursorLinkage :: (x: Cursor) -> i32 ---
+    clang_Cursor_isFunctionInlined :: (x: Cursor) -> i32 ---
+    clang_getEnumConstantDeclValue :: (x: Cursor) -> i64 ---
+    clang_getEnumConstantDeclUnsignedValue :: (x: Cursor) -> u64 ---
+    clang_Type_getSizeOf :: (x: Type) -> i64 ---
+    clang_getFunctionTypeCallingConv :: (x: Type) -> i32 ---
+    clang_isFunctionTypeVariadic :: (x: Type) -> i32 ---
+    clang_getNumArgTypes :: (x: Type) -> i32 ---
+    clang_getCString :: (x: String) -> cptr(u8) ---
+    clang_Type_getAlignOf :: (x: Type) -> i64 ---
+    clang_Cursor_getOffsetOfField :: (x: Cursor) -> i64 ---
+    clang_Cursor_isBitField :: (x: Cursor) -> i32 ---
+    clang_getArrayElementType :: (x: Type) -> Type ---
+    clang_getArraySize :: (x: Type) -> i64 ---
+    clang_isConstQualifiedType :: (x: Type) -> i32 ---
+    clang_getArgType :: (t: Type, n: i32) -> Type ---
+    clang_Cursor_getArgument :: (c: Cursor, n: i32) -> Cursor ---
+    clang_disposeString :: (s: String) -> void ---
+    clang_getCursorLocation :: (c: Cursor) -> Location ---
+    clang_getSpellingLocation :: (loc: Location, file: &Handle, line, column, offset: &u32) -> void ---
+    clang_getFileName :: (file: Handle) -> String ---
+    clang_defaultDiagnosticDisplayOptions :: () -> u32 ---
+    clang_formatDiagnostic :: (d: Handle, flags: u32) -> String ---
+    clang_Cursor_Evaluate :: (c: Cursor) -> Handle ---
+    clang_EvalResult_getKind :: (v: Handle) -> i32 ---
+    clang_EvalResult_getAsLongLong :: (v: Handle) -> i64 ---
+    clang_EvalResult_getAsDouble :: (v: Handle) -> f64 ---
+    clang_EvalResult_getAsStr :: (v: Handle) -> cptr(u8) ---
+    clang_EvalResult_dispose :: (v: Handle) -> void ---
+    clang_Cursor_isMacroBuiltin :: (c: Cursor) -> i32 ---
+    clang_Cursor_isMacroFunctionLike :: (c: Cursor) -> i32 ---
+    clang_getCursorExtent :: (c: Cursor) -> SourceRange ---
+    clang_getRangeStart :: (r: SourceRange) -> Location ---
+    clang_getRangeEnd :: (r: SourceRange) -> Location ---
+    clang_getPresumedLocation :: (loc: Location, file: &String, line, column: &u32) -> void ---
+    clang_getDiagnosticLocation :: (d: Handle) -> Location ---
+}
+
+#if runtime.compiler_os == .Windows {
+    #foreign #ffi "msvcrt.dll" {
+        _snprintf :: (dest: [&]u8, size: u64, fmt: cstr, args: ..any) -> i32 ---
+    }
+    snprintf :: _snprintf
+} else {
+    #foreign #ffi "onyx:platform:libc.so.6|libSystem.B.dylib|ucrtbase.dll" {
+        snprintf :: (dest: [&]u8, size: u64, fmt: cstr, args: ..any) -> i32 ---
+    }
+}
+
+String.take :: (s: String) -> str {
+    defer clang_disposeString(s)
+    p := clang_getCString(s)
+    if p.data == 0 do return ""
+    return p->copy_str(context.temp_allocator)
+}
+Cursor.name :: (c: &Cursor) => clang_getCursorSpelling(*c)->take()
+Cursor.type :: (x: &Cursor) => clang_getCursorType(*x)
+Type.spelling :: (t: &Type) => clang_getTypeSpelling(*t)->take()
+Type.canonical :: (x: &Type) -> Type {
+    // Built-in scalar types are already canonical.
+    if cast(i32)x.kind >= 2 && cast(i32)x.kind <= 22 do return *x
+    return clang_getCanonicalType(*x)
+}
+Type.pointee :: (x: &Type) => clang_getPointeeType(*x)
+Type.result :: (x: &Type) => clang_getResultType(*x)
+
+bg_parse :: (index: Handle, source: cstr, args: [&]cptr(u8), count, macros: i32) -> cptr(CXTranslationUnitImpl) {
+    name := #cstr "onyx_bindgen_input.c"
+    file := File.{cptr.make(&name[0]), cptr.make(&source[0]), ~~str.as_str(source).count}
+    // SkipFunctionBodies and optionally DetailedPreprocessingRecord.
+    return clang_parseTranslationUnit(index, name, args, count, &file, 1, 64 | macros)
+}
+
+bg_children :: (cursor: &Cursor, $fn: (Cursor) -> void) {
+    bridge :: (child, parent: Cursor, data: Handle) -> u32 {
+        fn(child)
+        return 1 // CXChildVisit_Continue
+    }
+    clang_visitChildren(*cursor, ffi.cached(bridge)->unwrap(), .{})
+}
+
+bg_location :: (c: &Cursor, file: &String, line: &u32) {
+    f: Handle
+    clang_getSpellingLocation(clang_getCursorLocation(*c), &f, line, null, null)
+    *file = clang_getFileName(f)
+}
+
+bg_object_macro :: (c: &Cursor) -> i32 {
+    if clang_Cursor_isMacroBuiltin(*c) != 0 || clang_Cursor_isMacroFunctionLike(*c) != 0 do return 0
+    r := clang_getCursorExtent(*c)
+    start, end: u32
+    clang_getSpellingLocation(clang_getRangeStart(r), null, null, null, &start)
+    clang_getSpellingLocation(clang_getRangeEnd(r), null, null, null, &end)
+    return 1 if end > start + cast(u32) c->name().count else 0
+}
+
+bg_probe_line :: (d: Handle) -> i32 {
+    file: String
+    line: u32
+    clang_getPresumedLocation(clang_getDiagnosticLocation(d), &file, &line, null)
+    return cast(i32) line if file->take() == "onyx_bindgen_constants.c" else 0
+}
+
+bg_integer :: (c: &Cursor, out: &i64) -> i32 {
+    v := clang_Cursor_Evaluate(*c)
+    if v.data == 0 do return 0
+    defer clang_EvalResult_dispose(v)
+    if clang_EvalResult_getKind(v) != 1 do return 0
+    *out = clang_EvalResult_getAsLongLong(v)
+    return 1
+}
+
+bg_float :: (c: &Cursor, out: [&]u8) -> i32 {
+    v := clang_Cursor_Evaluate(*c)
+    if v.data == 0 do return 0
+    defer clang_EvalResult_dispose(v)
+    if clang_EvalResult_getKind(v) != 2 do return 0
+    n := snprintf(out, 32, #cstr "%.17e", clang_EvalResult_getAsDouble(v))
+    if n <= 0 || n >= 32 do return 0
+    // Onyx accepts e12 and e-12 but not e+12. Reject infinity and NaN.
+    for i in 0 .. n {
+        if out[i] != 'e' do continue
+        if out[i+1] == '+' {
+            for j in i+1 .. n do out[j] = out[j+1]
+        }
+        return 1
+    }
+    return 0
+}
+
+bg_string :: (c: &Cursor, out: [&]u8, size: i32) -> i32 {
+    v := clang_Cursor_Evaluate(*c)
+    if v.data == 0 do return 0
+    defer clang_EvalResult_dispose(v)
+    if clang_EvalResult_getKind(v) != 4 do return 0
+    text := clang_EvalResult_getAsStr(v)
+    if text.data == 0 || text->extract_str(out[0 .. size]) + 1 != cast(u32) size do return 0
+    out[size - 1] = 0
+    return 1
+}

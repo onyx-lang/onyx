@@ -2,6 +2,7 @@
 
 #include "ovm_wasm.h"
 #include "vm.h"
+#include "ovm_jit.h"
 #if defined(_MSC_VER)
 #include <malloc.h>
 #define alloca _alloca
@@ -105,6 +106,15 @@ struct ovm_wasm_binding {
             assert(0 && "invalid ovm value type for conversion"); \
     } }
 
+wasm_trap_t *ovm_guest_call(ovm_guest_target *binding, ovm_value_t *args, unsigned count, ovm_value_t *out) {
+    *out = ovm_func_call(binding->engine, binding->state, binding->program, binding->func_idx, count, args);
+    if (out->type != OVM_TYPE_ERR) return NULL;
+    const char *reason = binding->state->trap_message;
+    if (!reason) reason = "Hit error";
+    wasm_message_t msg = {strlen(reason), (char *)reason};
+    return ovm_instance_trap(binding->instance->store, binding->instance, &msg);
+}
+
 static wasm_trap_t *wasm_to_ovm_func_call_binding(void *vbinding, const wasm_val_vec_t *args, wasm_val_vec_t *res) {
     wasm_ovm_binding *binding = (wasm_ovm_binding *) vbinding;
 
@@ -113,16 +123,9 @@ static wasm_trap_t *wasm_to_ovm_func_call_binding(void *vbinding, const wasm_val
         WASM_TO_OVM(args->data[i], vals[i]);
     }
 
-    ovm_value_t ovm_res = ovm_func_call(binding->engine, binding->state, binding->program, binding->func_idx, args->size, vals);
-
-    // Check for error (trap).
-    if (ovm_res.type == OVM_TYPE_ERR) {
-        wasm_byte_vec_t msg;
-        const char *reason = binding->state->trap_message;
-        if (!reason) reason = "Hit error";
-        msg = (wasm_message_t){strlen(reason), (char *)reason};
-        return ovm_instance_trap(binding->instance->store, binding->instance, &msg);
-    }
+    ovm_value_t ovm_res;
+    wasm_trap_t *trap = ovm_guest_call(binding, vals, args->size, &ovm_res);
+    if (trap) return trap;
 
     if (!res || res->size == 0) return NULL;
 
@@ -141,7 +144,81 @@ static wasm_trap_t *wasm_to_ovm_func_call_binding(void *vbinding, const wasm_val
     return NULL;
 }
 
-static void ovm_to_wasm_func_call_binding(void *env, ovm_value_t* params, ovm_value_t *res) {
+ovm_guest_target *ovm_guest_resolve(wasm_func_t *func) {
+    return func->inner.func.func_ptr == (void (*)()) wasm_to_ovm_func_call_binding ? func->inner.func.env : NULL;
+}
+
+typedef struct {
+    ovm_raw_fn invoke;
+    void *data;
+    int width;
+} raw_binding;
+
+// Only needed when the host itself calls a raw import through wasm_func_call.
+static wasm_trap_t *raw_adapter(void *env, const wasm_val_vec_t *args, wasm_val_vec_t *results) {
+    raw_binding *binding = env;
+    ovm_value_t *params = alloca(sizeof(*params) * args->size);
+    for (size_t i = 0; i < args->size; i++) {
+        WASM_TO_OVM(args->data[i], params[i]);
+    }
+    ovm_value_t result = {0};
+    wasm_trap_t *trap = binding->invoke(binding->data, params, &result);
+    if (!trap && results && results->size) {
+        OVM_TO_WASM(result, results->data[0]);
+    }
+    return trap;
+}
+
+wasm_func_t *ovm_raw_func_new(wasm_store_t *store, const wasm_functype_t *type, ovm_raw_fn invoke, void *data) {
+    raw_binding *binding = bh_alloc(store->object_allocator, sizeof(*binding));
+    *binding = (raw_binding) {invoke, data, 0};
+    return wasm_func_new_with_env(store, type, raw_adapter, binding, NULL);
+}
+
+// Trap messages are NUL-terminated and live in the engine arena.
+static void propagate_host_trap(ovm_state_t *state, wasm_trap_t *trap, ovm_value_t *out) {
+    state->trap_message = trap->msg.data;
+    out->type = OVM_TYPE_ERR;
+    wasm_trap_delete(trap);
+}
+
+static void raw_call(ovm_state_t *state, void *env, ovm_value_t *args, ovm_value_t *out) {
+    raw_binding *binding = env;
+    wasm_trap_t *trap = binding->invoke(binding->data, args, out);
+    if (trap) propagate_host_trap(state, trap, out);
+}
+
+wasm_func_t *ovm_memory_func_new(wasm_store_t *store, const wasm_functype_t *type, ovm_raw_fn invoke, int width) {
+    wasm_func_t *func = ovm_raw_func_new(store, type, invoke, NULL);
+    ((raw_binding *)func->inner.func.env)->width = width;
+    return func;
+}
+
+// Only the process runner requests late compilation. A Wasm name alone
+// cannot enable native memory access in an embedded module.
+void ovm_compile_process(wasm_instance_t *instance, bool specialize, ovm_native_request *adapters) {
+    ovm_state_t *state = instance->state;
+    ovm_program_t *program = state->program;
+    if (!state->engine->jit_enabled || state->engine->debug || ovm_jit_get_aot_image()) return;
+    if (!specialize || instance->store->engine->config->embedded) {
+        ovm_jit_compile_program(state->engine, program);
+        return;
+    }
+    i32 count = bh_arr_length(program->funcs);
+    i8 *widths = calloc(count, sizeof(i8));
+    for (i32 i = 0; widths && i < count; i++) {
+        ovm_func_t *func = &program->funcs[i];
+        if (func->kind != OVM_FUNC_EXTERNAL || func->external_func_idx < 0 ||
+            func->external_func_idx >= bh_arr_length(state->external_funcs)) continue;
+        ovm_external_func_t ext = state->external_funcs[func->external_func_idx];
+        if (ext.native_func == raw_call) widths[i] = ((raw_binding *)ext.userdata)->width;
+    }
+    ovm_jit_bindings_t bindings = {state, widths, adapters};
+    ovm_jit_compile_bound(state->engine, program, &bindings);
+    free(widths);
+}
+
+static void ovm_to_wasm_func_call_binding(ovm_state_t *state, void *env, ovm_value_t* params, ovm_value_t *res) {
     ovm_wasm_binding *binding = (ovm_wasm_binding *) env;
 
     const wasm_valtype_vec_t *param_types = wasm_functype_params(wasm_func_type(binding->func));
@@ -162,8 +239,7 @@ static void ovm_to_wasm_func_call_binding(void *env, ovm_value_t* params, ovm_va
 
     wasm_trap_t *trap = wasm_func_call(binding->func, &binding->param_buffer, &wasm_results);
     if (trap) {
-        wasm_trap_delete(trap);
-        if (res) res->type = OVM_TYPE_ERR;
+        propagate_host_trap(state, trap, res);
         return;
     }
 
@@ -188,7 +264,7 @@ static void install_host_binding(ovm_state_t *state, bh_allocator alloc, ovm_hos
     ovm_state_register_external_func(state, hb->external_func_idx, ovm_to_wasm_func_call_binding, binding);
 }
 
-static void wasm_memory_init(void *env, ovm_value_t* params, ovm_value_t *res) {
+static void wasm_memory_init(ovm_state_t *state, void *env, ovm_value_t* params, ovm_value_t *res) {
     wasm_instance_t *instr = (wasm_instance_t *) env;
     (void)res;
 
@@ -226,6 +302,11 @@ static const char *prepare_instance(wasm_instance_t *instance, const wasm_extern
 
                 wasm_func_t *func = wasm_extern_as_func(imports->data[i]);
                 bh_arr_push(instance->funcs, func);
+
+                if (func->inner.func.func_ptr == (void (*)()) raw_adapter) {
+                    ovm_state_register_external_func(ovm_state, importtype->external_func_idx, raw_call, func->inner.func.env);
+                    break;
+                }
 
                 ovm_wasm_binding *binding = bh_alloc(alloc, sizeof(*binding));
                 binding->param_count  = functype->params.size;

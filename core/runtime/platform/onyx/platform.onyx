@@ -21,6 +21,7 @@ use runtime {
 #load "./net"
 
 #load "core:interop/native/cptr"
+#load "core:interop/native/ffi"
 #load "core:interop/native/cbindgen"
 // #load "core:onyx/fault_handling"
 

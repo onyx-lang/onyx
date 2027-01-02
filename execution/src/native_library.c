@@ -73,11 +73,11 @@ static HMODULE open_dll(const char *path) {
 
 // The CLI and native executables also contain statically linked libraries.
 // Resolve both entry points against the same handle, opening a DSO only once.
-static void *open_process_library(char *path, const char *symbol, const char *fallback) {
+static void *open_process_library(char *path, const char *symbol, const char *fallback, char **resolved) {
 #ifdef _BH_WINDOWS
     HMODULE self = GetModuleHandleA(NULL);
     if (GetProcAddress(self, symbol) || (fallback && GetProcAddress(self, fallback))) return self;
-    return open_dll(path);
+    void *handle = open_dll(path);
 #else
     void *self = dlopen(NULL, RTLD_LAZY);
     if (self) {
@@ -86,11 +86,12 @@ static void *open_process_library(char *path, const char *symbol, const char *fa
     }
     void *handle = dlopen(path, RTLD_LAZY);
     if (!handle) printf("dlopen(): %s\n", dlerror());
-    return handle;
 #endif
+    if (handle && resolved) *resolved = path;
+    return handle;
 }
 
-static void *library_symbol(void *handle, const char *name) {
+void *library_symbol(void *handle, const char *name) {
     if (!handle) return NULL;
 #ifdef _BH_WINDOWS
     return GetProcAddress(handle, name);
@@ -99,15 +100,141 @@ static void *library_symbol(void *handle, const char *name) {
 #endif
 }
 
-#ifdef USE_DYNCALL
-void *load_native_symbol(char *path, const char *name) {
-    return library_symbol(open_process_library(path, name, NULL), name);
+#ifdef USE_FFI
+// FFI imports resolve only against the requested library. Do not
+// silently bind a same-named symbol from the executable or another DSO.
+static void *open_ffi_path(const char *path) {
+#ifdef _BH_WINDOWS
+    return open_dll(path);
+#else
+    return dlopen(path, RTLD_NOW | RTLD_LOCAL);
+#endif
+}
+
+int ffi_tracing(void) {
+    const char *flag = getenv("ONYX_TRACE_FFI");
+    return flag && !strcmp(flag, "1");
+}
+
+void *open_ffi_library(const char *path, char **paths, int required, char **resolved) {
+    if (!path || !*path) return NULL;
+    // Bindgen encodes overrides in Linux, Darwin, Windows order. Select
+    // here so one Wasm module can be moved between compatible hosts.
+    char platform[4096];
+    if (!strncmp(path, "onyx:platform:", 14)) {
+        if (strlen(path + 14) >= sizeof(platform)) return NULL;
+        strcpy(platform, path + 14);
+        char *darwin = strchr(platform, '|');
+        if (!darwin) return NULL;
+        *darwin++ = 0;
+        char *windows = strchr(darwin, '|');
+        if (!windows) return NULL;
+        *windows++ = 0;
+#ifdef _BH_WINDOWS
+        path = windows;
+#elif defined(_BH_DARWIN)
+        path = darwin;
+#else
+        path = platform;
+#endif
+        if (!*path) return NULL;
+    }
+    int explicit_path = strchr(path, '/') || strchr(path, '\\');
+    int trace = ffi_tracing();
+#if defined(_BH_WINDOWS)
+    const char *os = "windows";
+#elif defined(_BH_DARWIN)
+    const char *os = "darwin";
+#else
+    const char *os = "linux";
+#endif
+#if defined(__aarch64__) || defined(_M_ARM64)
+    const char *arch = "arm64";
+#else
+    const char *arch = "x86_64";
+#endif
+    char decorated[4096];
+    const char *names[] = {path, NULL};
+    if (!explicit_path && !strchr(path, '.')) {
+#ifdef _BH_WINDOWS
+        const char *prefix = "";
+#else
+        const char *prefix = "lib";
+#endif
+        int n = snprintf(decorated, sizeof(decorated), "%s%s" LIB_SUFFIX, prefix, path);
+        if (n > 0 && n < (int)sizeof(decorated)) {
+            names[0] = decorated;
+            names[1] = path;
+        }
+    }
+    // Keep OS loader errors for required imports. Optional probes are
+    // silent unless tracing was explicitly requested.
+    bh_buffer attempts;
+    if (required) bh_buffer_init(&attempts, bh_heap_allocator(), 256);
+    int dirs = explicit_path ? 0 : bh_arr_length(paths);
+    for (int dir = 0; dir <= dirs; dir++) {
+        for (int i = 0; i < 2 && names[i]; i++) {
+            char full[4096];
+            const char *candidate = names[i];
+            if (dir < dirs) {
+                int n = snprintf(full, sizeof(full), "%s/%s", paths[dir], candidate);
+                if (n <= 0 || n >= (int) sizeof(full)) continue;
+                candidate = full;
+            }
+#ifdef _BH_WINDOWS
+            void *handle = dir == dirs && !explicit_path ? LoadLibraryA(candidate) : open_ffi_path(candidate);
+            DWORD code = handle ? 0 : GetLastError();
+#else
+            void *handle = open_ffi_path(candidate);
+#endif
+            if (handle) {
+                *resolved = bh_strdup(bh_heap_allocator(), candidate);
+                if (trace) fprintf(stderr, "[ffi] loaded %s\n", candidate);
+                if (required) bh_buffer_free(&attempts);
+                return handle;
+            }
+            if (!trace && !required) continue;
+#ifdef _BH_WINDOWS
+            char message[512];
+            if (!FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                    NULL, code, 0, message, sizeof(message), NULL))
+                snprintf(message, sizeof(message), "Windows loader error %lu", code);
+            const char *error = message;
+#else
+            const char *error = dlerror();
+            if (!error) error = "unknown loader error";
+#endif
+            if (trace) {
+                fprintf(stderr, "[ffi] tried %s\n", candidate);
+                if (dir == dirs && (i == 1 || !names[1])) fprintf(stderr, "[ffi] %s\n", error);
+            }
+            else {
+                bh_buffer_append(&attempts, "  ", 2);
+                bh_buffer_append(&attempts, candidate, strlen(candidate));
+                if (dir == dirs && (i == 1 || !names[1])) {
+                    bh_buffer_append(&attempts, "\nLoader error: ", 15);
+                    bh_buffer_append(&attempts, error, strlen(error));
+                }
+                bh_buffer_write_byte(&attempts, '\n');
+            }
+        }
+    }
+    if (required) {
+        fprintf(stderr, "Unable to load native library '%s' on %s_%s\n", path, os, arch);
+        if (attempts.length) fwrite(attempts.data, 1, attempts.length, stderr);
+        bh_buffer_free(&attempts);
+    }
+    return NULL;
+}
+
+void *open_legacy_ffi_library(char *path, const char *name) {
+    return open_process_library(path, name, NULL, NULL);
 }
 #endif
 
 void close_native_library(void *handle) {
 #ifdef _BH_WINDOWS
-    FreeLibrary(handle);
+    if (handle != GetModuleHandleA(NULL)) FreeLibrary(handle);
 #else
     dlclose(handle);
 #endif
@@ -177,8 +304,8 @@ const char *load_native_library(NativeLibrary *lib, char *name, char **paths, co
         snprintf(legacy, sizeof(legacy), "onyx_library_%s", base);
         bh_allocator alloc = bh_heap_allocator();
         char *path = bh_lookup_file(name, ".", LIB_SUFFIX, (const char **)paths, NULL, alloc);
-        lib->handle = open_process_library(path, symbol, legacy);
-        bh_free(alloc, path);
+        lib->handle = open_process_library(path, symbol, legacy, &lib->path);
+        if (!lib->path) bh_free(alloc, path);
     }
 
     // Never fall back to a legacy initializer after finding an invalid descriptor.

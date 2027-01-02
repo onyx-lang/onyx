@@ -75,6 +75,7 @@ static const char *build_docstring = DOCSTRING_HEADER
     C_LBLUE "    --param " C_GREY "pack.param=value    " C_NORM "Provide a package parameter\n"
     "\n"
     C_LBLUE "    --debug                     " C_NORM "Output a debugable build\n"
+    C_LBLUE "    --trace-ffi                 " C_NORM "Trace native library and symbol resolution\n"
     C_LBLUE "    --jit                       " C_NORM "Use the OVM native backend when running\n"
     C_LBLUE "    --feature " C_GREY "feature           " C_NORM "Enable an experimental language feature\n"
     C_LBLUE "    --multi-threaded            " C_NORM "Enables multi-threading for this compilation\n"
@@ -540,6 +541,13 @@ static int32_t cli_parse_compilation_options(CLIArgs *cli_args, onyx_context_t *
             }
             cli_args->events_file = argv[++i];
         }
+        else if (!strcmp(argv[i], "--trace-ffi")) {
+#ifdef _WIN32
+            _putenv_s("ONYX_TRACE_FFI", "1");
+#else
+            setenv("ONYX_TRACE_FFI", "1", 1);
+#endif
+        }
         else if (!strcmp(argv[i], "--jit")) {
             cli_args->enable_jit = 1;
             onyx_set_option_int(ctx, ONYX_OPTION_JIT, 1);
@@ -867,11 +875,12 @@ static int32_t link_native_executable(CLIArgs *cli_args, onyx_context_t *ctx) {
        two-level namespace, so Darwin only needs the undefined reference. */
 #if defined(_BH_DARWIN)
     snprintf(cmd, sizeof cmd,
-        "cc -o \"%s\" \"%s\" \"%s\" -lpthread -ldl -lm -lffi -framework Security -framework CoreFoundation -framework SystemConfiguration -Wl,-u,_onyx_library_get_onyx_runtime",
+        "cc -o \"%s\" \"%s\" \"%s\" -lpthread -ldl -lm -framework Security -framework CoreFoundation -framework SystemConfiguration -Wl,-u,_onyx_library_get_onyx_runtime",
         cli_args->target_file, obj_path, lib);
 #else
     snprintf(cmd, sizeof cmd,
-        "cc -o \"%s\" \"%s\" \"%s\" -lpthread -ldl -lm -Wl,-u,onyx_library_get_onyx_runtime -Wl,--export-dynamic-symbol='onyx_library_*'",
+        "cc -o \"%s\" \"%s\" \"%s\" -lpthread -ldl -lm "
+        "-Wl,-u,onyx_library_get_onyx_runtime -Wl,--export-dynamic-symbol='onyx_library_*'",
         cli_args->target_file, obj_path, lib);
 #endif
 

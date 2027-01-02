@@ -232,6 +232,7 @@ struct wasm_table_t { wasm_extern_t inner; };
 struct wasm_memory_t { wasm_extern_t inner; };
 
 struct wasm_instance_t {
+    u32 callback_sp_index_plus_one;
     bh_arena worker_arena;
     const wasm_module_t *module;
     wasm_store_t  *store;

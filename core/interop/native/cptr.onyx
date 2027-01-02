@@ -31,16 +31,34 @@ cptr.make :: macro (ptr: &$T) -> cptr(T) {
 
 //
 // Extract the data out of a C pointer into a buffer in the Onyx memory.
+#local read_native_bytes :: (this: cptr($T)) -> T {
+    buf: [sizeof T] u8;
+    __cptr_read(this.data, ~~buf, sizeof T);
+    return *cast(&T) buf;
+}
+
 /// Copies a value of the pointed-to type from readable native storage.
 cptr.read :: #match {
     //
     // Special, error-inducing case for cptr(void)
     (this: cptr(void)) -> void { },
 
-    (this: cptr($T)) -> T {
-        buf: [sizeof T] u8;
-        __cptr_read(this.data, ~~buf, sizeof T);
-        return *cast(&T) buf;
+    macro (this: cptr($T)) -> T {
+        __cptr_read_u8 :: __cptr_read_u8;
+        __cptr_read_u16 :: __cptr_read_u16;
+        __cptr_read_u32 :: __cptr_read_u32;
+        __cptr_read_u64 :: __cptr_read_u64;
+        read_native_bytes :: read_native_bytes;
+        use core.intrinsics.wasm;
+        #if T == i8 do return cast(T) ((cast(i32) __cptr_read_u8(this.data) << 24) >>> 24);
+        #if T == u8 do return __cptr_read_u8(this.data);
+        #if T == i16 do return cast(T) ((cast(i32) __cptr_read_u16(this.data) << 16) >>> 16);
+        #if T == u16 do return __cptr_read_u16(this.data);
+        #if T == i32 || T == u32 do return cast(T) __cptr_read_u32(this.data);
+        #if T == i64 || T == u64 do return cast(T) __cptr_read_u64(this.data);
+        #if T == f32 do return wasm.reinterpret_i32(~~__cptr_read_u32(this.data));
+        #if T == f64 do return wasm.reinterpret_i64(~~__cptr_read_u64(this.data));
+        return read_native_bytes(this);
     },
 
     (this: cptr($T), buffer: [] u8) {
@@ -100,8 +118,9 @@ cptr.to_rawptr :: (this: cptr($T)) -> &T {
     // to the memory address 0, not the base address for the WASM
     // memory.
     mem_base_ptr := __cptr_make(cast(rawptr) 1);
-    assert(mem_base_ptr <= this.data + 1 && (this.data + 1) >> 16 <= mem_base_ptr + ~~(wasm.memory_size()), "Invalid conversion from cptr to rawptr: pointer value out of Onyx memory range.");
-    return ~~(this.data - mem_base_ptr + 1);
+    offset := this.data - mem_base_ptr + 1;
+    assert(this.data >= mem_base_ptr && (offset >> 16) < cast(u64) wasm.memory_size(), "Invalid conversion from cptr to rawptr: pointer value out of Onyx memory range.");
+    return ~~offset;
 }
 
 /// Reinterprets the same native address as another element type without validation.
@@ -110,7 +129,7 @@ cptr.as_unsafe :: (this: cptr($T), $new_type: type_expr) -> cptr(new_type) {
 }
 
 /// Reads the element at the given signed offset. No bounds check is performed.
-cptr.at :: (this: cptr($T), index: i32) -> T {
+cptr.at :: macro (this: cptr($T), index: i32) -> T {
     elem := this + index;
     return elem->read();
 }
@@ -139,10 +158,13 @@ cptr.format :: (output: &conv.Format_Output, format: &conv.Format, p: &cptr($T))
         __cptr_extract_str :: (x: u64, dest: [] u8) -> u32 ---
 
         //
-        // The equivalent write instructions are pusposefully left out.
-        // Until a VERY CONVINCING REASON as to why they must be included
-        // arises, including them is more of a security vulnerability than
-        // I am willing to have.
-        //
+        // Writes require the trusted native FFI dispatcher.
     }
+}
+
+cptr.read_at :: cptr.at
+cptr.write :: ffi.write
+cptr.write_at :: macro (this: cptr($T), index: i32, value: T) {
+    use core { ffi };
+    ffi.write(this + index, value);
 }

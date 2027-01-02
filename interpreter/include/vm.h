@@ -5,6 +5,16 @@
 #include "ovm_debug.h"
 #include <stdbool.h>
 #include <setjmp.h>
+
+// VM traps are synchronous and never jump out of a signal handler.
+// Darwin's regular setjmp saves the signal mask on every guest entry.
+#ifdef __APPLE__
+#define ovm_trap_save _setjmp
+#define ovm_trap_restore _longjmp
+#else
+#define ovm_trap_save setjmp
+#define ovm_trap_restore longjmp
+#endif
 #if !defined(_WIN32)
 #include <pthread.h>
 #define ovm_mutex_lock(m)   pthread_mutex_lock(m)
@@ -14,7 +24,7 @@
 #define ovm_mutex_unlock(m) LeaveCriticalSection(m)
 #endif
 
-typedef u8  ovm_valtype_t;
+#include "ovm_values.h"
 typedef i32 ovm_valnum_t;
 typedef u32 ovm_instr_kind_t;
 
@@ -27,7 +37,6 @@ typedef enum   ovm_func_kind_t ovm_func_kind_t;
 typedef struct ovm_func_t ovm_func_t;
 typedef struct ovm_external_func_t ovm_external_func_t;
 typedef struct ovm_linkable_func_t ovm_linkable_func_t;
-typedef struct ovm_value_t ovm_value_t;
 typedef struct ovm_instr_t ovm_instr_t;
 typedef struct ovm_static_data_t ovm_static_data_t;
 typedef struct ovm_static_integer_array_t ovm_static_integer_array_t;
@@ -56,51 +65,6 @@ struct ovm_static_integer_array_t {
     i32 len;
 };
 
-#define OVM_TYPE_NONE   0x00
-#define OVM_TYPE_I8     0x01
-#define OVM_TYPE_I16    0x02
-#define OVM_TYPE_I32    0x03
-#define OVM_TYPE_I64    0x04
-#define OVM_TYPE_F32    0x05
-#define OVM_TYPE_F64    0x06
-#define OVM_TYPE_V128   0x07
-#define OVM_TYPE_ERR    0xff
-
-// Untagged 8-byte payload used by the interpreter value stack.
-typedef union ovm_slot_t {
-    i8  i8;
-    i16 i16;
-    i32 i32;
-    i64 i64;
-    u8  u8;
-    u16 u16;
-    u32 u32;
-    u64 u64;
-    f32 f32;
-    f64 f64;
-} ovm_slot_t;
-
-// Tagged value for the WASM C-API boundary (registers, host calls, traps).
-struct ovm_value_t {
-    union {
-        ovm_slot_t slot;
-        i8  i8;
-        i16 i16;
-        i32 i32;
-        i64 i64;
-        u8  u8;
-        u16 u16;
-        u32 u32;
-        u64 u64;
-        f32 f32;
-        f64 f64;
-    };
-    ovm_valtype_t type;
-};
-
-_Static_assert(sizeof(ovm_slot_t) == 8, "ovm_slot_t must be 8 bytes");
-
-
 typedef struct ovm_jit_span_t {
     void *mem;
     i64 size;
@@ -123,8 +87,7 @@ struct ovm_program_t {
     i32 register_count;
     ovm_store_t *store;
 
-    void *jit_exec;
-    i64   jit_exec_size;
+    ovm_jit_span_t jit;
 
     // Indirect-call table. Slot 0 stays empty. dlopen appends new slots.
     bh_arr(i32) func_table;
@@ -285,7 +248,8 @@ struct ovm_state_t {
 ovm_state_t *ovm_state_new(ovm_engine_t *engine, ovm_program_t *program, bh_allocator alloc);
 void         ovm_state_delete(ovm_state_t *state);
 void ovm_state_link_external_funcs(ovm_program_t *program, ovm_state_t *state, ovm_linkable_func_t *funcs);
-void ovm_state_register_external_func(ovm_state_t *state, i32 idx, void (*func)(void *, ovm_value_t *, ovm_value_t *), void *data);
+typedef void (*ovm_native_func_t)(ovm_state_t *state, void *userdata, ovm_value_t *params, ovm_value_t *result);
+void ovm_state_register_external_func(ovm_state_t *state, i32 idx, ovm_native_func_t func, void *data);
 ovm_value_t ovm_state_register_get(ovm_state_t *state, i32 idx);
 void ovm_state_register_set(ovm_state_t *state, i32 idx, ovm_value_t val);
 
@@ -332,7 +296,7 @@ struct ovm_func_t {
 };
 
 struct ovm_external_func_t {
-    void (*native_func)(void *userdata, ovm_value_t* params, ovm_value_t* result);
+    ovm_native_func_t native_func;
     void *userdata;
 };
 

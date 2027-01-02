@@ -54,7 +54,7 @@ void types_init(Context *context) {
     *context->types.basic[Basic_Kind_U64]           = ((Type) { Type_Kind_Basic, 0, 0, (AstType *) &context->basic_types.type_u64,       { Basic_Kind_U64,    Basic_Flag_Integer | Basic_Flag_Unsigned, 8,  8, "u64"    } });
     *context->types.basic[Basic_Kind_Float_Unsized] = ((Type) { Type_Kind_Basic, 0, 0, NULL,                                             { Basic_Kind_Float_Unsized, Basic_Flag_Float,                  0,  0, "unsized float" } });
     *context->types.basic[Basic_Kind_F32]           = ((Type) { Type_Kind_Basic, 0, 0, (AstType *) &context->basic_types.type_f32,       { Basic_Kind_F32,    Basic_Flag_Float,                         4,  4, "f32"    } });
-    *context->types.basic[Basic_Kind_F64]           = ((Type) { Type_Kind_Basic, 0, 0, (AstType *) &context->basic_types.type_f64,       { Basic_Kind_F64,    Basic_Flag_Float,                         8,  4, "f64"    } });
+    *context->types.basic[Basic_Kind_F64]           = ((Type) { Type_Kind_Basic, 0, 0, (AstType *) &context->basic_types.type_f64,       { Basic_Kind_F64,    Basic_Flag_Float,                         8,  8, "f64"    } });
     *context->types.basic[Basic_Kind_Rawptr]        = ((Type) { Type_Kind_Basic, 0, 0, (AstType *) &context->basic_types.type_rawptr,    { Basic_Kind_Rawptr, Basic_Flag_Pointer,                       POINTER_SIZE,  POINTER_SIZE, "rawptr" } });
     *context->types.basic[Basic_Kind_I8X16]         = ((Type) { Type_Kind_Basic, 0, 0, (AstType *) &context->basic_types.type_i8x16,     { Basic_Kind_I8X16,  Basic_Flag_SIMD,                          16, 16, "i8x16" } });
     *context->types.basic[Basic_Kind_I16X8]         = ((Type) { Type_Kind_Basic, 0, 0, (AstType *) &context->basic_types.type_i16x8,     { Basic_Kind_I16X8,  Basic_Flag_SIMD,                          16, 16, "i16x8" } });
@@ -2054,4 +2054,110 @@ UnionVariant* type_lookup_union_variant_by_tag(Type* type, u32 tag) {
     i32 idx = type_lookup_union_variant_idx_by_tag(type, tag);
     if (idx < 0) return NULL;
     return type->Union.variants_ordered[idx];
+}
+
+// Keep the existing Wasm import encoding, including g (guest pointer) and
+// z (guest slice). A native pointer is carried in a single Wasm i64.
+static char native_ffi_type(Context *context, Type *t) {
+    switch (t->kind) {
+        case Type_Kind_Distinct: return native_ffi_type(context, t->Distinct.base_type);
+        case Type_Kind_Enum: return native_ffi_type(context, t->Enum.backing);
+        case Type_Kind_Slice: return 'z';
+        case Type_Kind_Pointer:
+        case Type_Kind_MultiPointer: return 'g';
+        case Type_Kind_Struct: {
+            Package *core = package_lookup(context, "core");
+            Package *ffi = package_lookup(context, "core.ffi");
+            AstType *from = t->Struct.constructed_from;
+            if (from && ((core && (AstNode *) from == symbol_raw_resolve_no_ascend(context, core->scope, "cptr"))
+                      || (ffi && (AstNode *) from == symbol_raw_resolve_no_ascend(context, ffi->scope, "Fn"))))
+                return 'p';
+            return 0;
+        }
+        case Type_Kind_Basic:
+            switch (t->Basic.kind) {
+                case Basic_Kind_Void: return 'v';
+                case Basic_Kind_Bool: return 'B';
+                case Basic_Kind_I8: return 'c';
+                case Basic_Kind_U8: return 'C';
+                case Basic_Kind_I16: return 's';
+                case Basic_Kind_U16: return 'S';
+                case Basic_Kind_I32: return 'i';
+                case Basic_Kind_U32: return 'I';
+                case Basic_Kind_I64: return 'l';
+                case Basic_Kind_U64: return 'L';
+                case Basic_Kind_F32: return 'f';
+                case Basic_Kind_F64: return 'd';
+                case Basic_Kind_Rawptr: return 'g';
+                default: return 0;
+            }
+        default: return 0;
+    }
+}
+
+// Encode natural C records recursively, e.g. {ff}f{CCCC})v.
+// Only native addresses are valid inside a record. A Wasm offset would
+// have the wrong size and require an implicit deep copy.
+static b32 encode_native_type(Context *ctx, bh_buffer *sig, Type *t, int depth) {
+    if (depth > 16 || sig->length >= 4000) return 0;
+    char c = native_ffi_type(ctx, t);
+    if (c) {
+        if (depth && (c == 'g' || c == 'z' || c == 'v')) return 0;
+        bh_buffer_write_byte(sig, c);
+        return 1;
+    }
+    if (depth && t->kind == Type_Kind_Array) {
+        fori (i, 0, t->Array.count)
+            if (!encode_native_type(ctx, sig, t->Array.elem, depth + 1)) return 0;
+        return t->Array.count > 0;
+    }
+    if (t->kind != Type_Kind_Struct || !t->Struct.mem_count ||
+        (!depth && type_struct_is_just_one_basic_value(t))) return 0;
+
+    u32 size = 0, alignment = 1;
+    bh_buffer_write_byte(sig, '{');
+    fori (i, 0, t->Struct.mem_count) {
+        StructMember *m = t->Struct.memarr[i];
+        u32 a = type_alignment_of(m->type);
+        if (!a || !encode_native_type(ctx, sig, m->type, depth + 1)) return 0;
+        bh_align(size, a);
+        if (m->offset != size) return 0;
+        size += type_size_of(m->type);
+        if (a > alignment) alignment = a;
+    }
+    bh_align(size, alignment);
+    bh_buffer_write_byte(sig, '}');
+    return size == type_size_of(t) && alignment == type_alignment_of(t);
+}
+
+// A declaration ends in ..any. A specialized call instead supplies the
+// concrete tail types and the length of its fixed prefix.
+const char *encode_ffi_signature(struct Context *ctx, Type *fn, i32 fixed, b32 indirect, b32 callback, bh_buffer *sig) {
+    if (fn->kind != Type_Kind_Function) return "Expected a native function type.";
+    i32 n = fn->Function.param_count;
+    if (fn->Function.vararg_arg_pos >= 0) return "Use ..any for C variadics.";
+    if (n && fn->Function.params[n-1]->kind == Type_Kind_VarArgs) {
+        if (callback || n == 1 || fn->Function.params[n-1]->VarArgs.elem != type_build_from_ast(ctx, ctx->builtins.any_type))
+            return "Only outbound C calls with a fixed prefix can use ..any.";
+        fixed = --n;
+    }
+    if (n > (indirect ? 65 : 64)) return "#ffi supports at most 64 parameters.";
+    bh_buffer_init(sig, ctx->scratch_alloc, 80);
+    fori (i, 0, n) {
+        Type *t = fn->Function.params[i];
+        char code = native_ffi_type(ctx, t);
+        if (callback && (code == 'g' || code == 'z'))
+            return "Native callbacks cannot receive guest pointers or slices. Use cptr(T).";
+        if (code == 'v' || !encode_native_type(ctx, sig, t, 0))
+            return bh_aprintf(ctx->scratch_alloc, "Unsupported #ffi parameter '%s'.", type_get_name(ctx, t));
+        if (fixed == i + 1) bh_buffer_write_byte(sig, '|');
+    }
+    bh_buffer_write_byte(sig, ')');
+    Type *result = fn->Function.return_type;
+    char ret = native_ffi_type(ctx, result);
+    if (ret == 'g' || ret == 'z' || !encode_native_type(ctx, sig, result, 0))
+        return bh_aprintf(ctx->scratch_alloc, "Unsupported #ffi result '%s'. Use cptr(T) for native pointers.", type_get_name(ctx, result));
+    if (memchr(sig->data, '{', sig->length) && memchr(sig->data, 'z', sig->length))
+        return "Use separate pointer and length arguments with native records.";
+    return NULL;
 }

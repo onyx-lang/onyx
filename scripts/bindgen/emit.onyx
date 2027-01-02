@@ -1,0 +1,414 @@
+use core {*}
+use clang
+
+Declaration :: struct { name, body: str }
+declarations: [..] Declaration
+declaration_index: Map(str, i32)
+expanded_records: [..] str
+find_declaration :: (name: str) -> &Declaration {
+    if i := declaration_index->get_ptr(name); i != null do return &declarations[*i]
+    return null
+}
+public_imports: dyn_str
+raw_imports: dyn_str
+overloads: dyn_str
+
+reserved :: (s: str) -> bool {
+    switch s {
+        case "as", "alignof", "break", "case", "cast", "continue", "defer", "do", "else",
+             "elseif", "enum", "false", "fallthrough", "for", "if", "in", "interface",
+             "macro", "package", "return", "sizeof", "struct", "switch", "true", "typeof",
+             "union", "use", "where", "while" do return true
+    }
+    return false
+}
+
+identifier :: (s: str) -> str {
+    if s == "" || reserved(s) || s[0]->is_num() do return unsupported(tprintf("invalid Onyx identifier '{}'", s))
+    for c in s do if c != '_' && !c->is_alphanum() do return unsupported(tprintf("invalid Onyx identifier '{}'", s))
+    return s
+}
+
+compact :: (s: str) -> str {
+    buf: dyn_str
+    for c in s do if !c->is_whitespace() do buf << c
+    return buf
+}
+
+declare :: (name, body: str) -> str {
+    if d := find_declaration(name); d != null {
+        if d.body != body do fail(tprintf("conflicting declarations for {}", name))
+        return name
+    }
+    declaration_index[name] = declarations.count
+    declarations << Declaration.{identifier(name), body}
+    return name
+}
+
+check_function :: (t: &clang.Type, direct := false) {
+    if t.kind != .FunctionProto {
+        unsupported("expected a C prototype")
+        return
+    }
+    if clang.clang_isFunctionTypeVariadic(*t) != 0 && (!direct || clang.clang_getNumArgTypes(*t) == 0) do unsupported("variadic callback or missing fixed argument")
+    if clang.clang_getNumArgTypes(*t) > 64 do unsupported("more than 64 arguments")
+    if clang.clang_getFunctionTypeCallingConv(*t) > 1 do unsupported("unsupported calling convention")
+}
+
+enum_type :: (decl: &clang.Cursor) -> str {
+    backing := clang.clang_getEnumDeclIntegerType(*decl)
+    base := convert(backing)
+    if base == "" do return ""
+    buf: dyn_str
+    str.concat(&buf, "enum (", base, ") {\n")
+    for &c in children(decl) {
+        if c.kind != clang.EnumConstantDecl do continue
+        value := tprintf("{}", clang.clang_getEnumConstantDeclUnsignedValue(*c)) if base[0] == 'u' else tprintf("{}", clang.clang_getEnumConstantDeclValue(*c))
+        str.concat(&buf, "    ", identifier(c->name()), " :: ", value, ";\n")
+    }
+    buf << '}'
+    return declare(decl->name(), buf)
+}
+
+callback_type :: (name: str, t: &clang.Type) -> str {
+    check_function(t)
+    if problem != "" || identifier(name) == "" do return ""
+    params: [..] str
+    for i in 0 .. clang.clang_getNumArgTypes(*t) {
+        arg := clang.clang_getArgType(*t, i)
+        params << convert(arg)
+    }
+    result := convert(t->result())
+    proc := declare(tprintf("{}_Proc", name), tprintf("#type ({}) -> {}", str.join(params, ", "), result))
+    return declare(name, tprintf("#type ffi.Fn({})", proc))
+}
+
+// The generator handles one target ABI per invocation.
+#local integer_names: [32] str
+convert :: (input: clang.Type, rule := "", indirect := false, callback_name := "", canonical := clang.Type.{}) -> str {
+    if problem != "" do return ""
+    source := input
+    t := source->canonical() if canonical.kind == .Invalid else canonical
+    if rule != "" && t.kind != .Pointer do fail(tprintf("{} requires a pointer", rule))
+    switch t.kind {
+        case .Pointer {
+            child := t->pointee()
+            if child.kind == .FunctionProto || child.kind == .FunctionNoProto {
+                if rule != "" && rule != "callback" do fail("use a callback directive for a function pointer")
+                label := source->spelling()
+                if callback_name != "" && str.contains(label, '(') do label = callback_name
+                return callback_type(label, &child)
+            }
+            if rule == "callback" do fail("callback requires a function pointer")
+            if rule == "cstr" {
+                if child.kind != .Char_S && child.kind != .Char_U do fail("cstr requires char *")
+                return "cstr"
+            }
+            // Only the outer address is translated for a guest output slot.
+            elem := source->pointee()
+            if elem.kind == .Invalid do elem = child
+            inner := convert(elem, indirect=rule != "guest")
+            if rule == "guest" do return "rawptr" if inner == "void" else tprintf("&{}", inner)
+            native := str.concat(context.temp_allocator, "cptr(", inner, ")")
+            if aliases.count == 0 do return native
+            key := compact(source->spelling())
+            for &a in aliases {
+                if a.spelling != key do continue
+                a.used = true
+                return declare(a.name, tprintf("#type {}", native))
+            }
+            return native
+        }
+        case .Enum, .Record {
+            decl := clang.clang_getTypeDeclaration(t)
+            if t.kind == .Enum do return enum_type(&decl)
+            return record_type(&t, &decl, indirect)
+        }
+        case .ConstantArray {
+            elem := clang.clang_getArrayElementType(t)
+            return tprintf("[{}] {}", clang.clang_getArraySize(t), convert(elem))
+        }
+        case .Void do return "void"
+        case .Bool do return "bool"
+        case .Float do return "f32"
+        case .Double do return "f64"
+        case .Char_S do return "u8" if indirect else "i8"
+        case .Char_U do return "u8"
+        case .SChar, .Short, .Int, .Long, .LongLong, .UChar, .UShort, .UInt, .ULong, .ULongLong {
+            kind := cast(i32)t.kind
+            if integer_names[kind] != "" do return integer_names[kind]
+            size := clang.clang_Type_getSizeOf(t)
+            if size == 1 || size == 2 || size == 4 || size == 8 {
+                integer_names[kind] = tprintf("{}{}", "i" if kind >= cast(i32)clang.Kind.SChar else "u", size * 8)
+                return integer_names[kind]
+            }
+        }
+    }
+    return unsupported(tprintf("unsupported C type {}", source->spelling()))
+}
+
+public_names: Map(str, bool)
+pending_name: str
+public_name :: (name: str) -> str {
+    s := name
+    if strip_prefix != "" && str.starts_with(s, strip_prefix) do s = s[strip_prefix.count .. s.count]
+    if snake_case {
+        buf: dyn_str
+        for c, i in s {
+            if c->is_upper() && i > 0 && s[i-1] != '_' &&
+                (s[i-1]->is_lower() || s[i-1]->is_num() || (i+1 < s.count && s[i+1]->is_lower())) do buf << '_'
+            buf << c->to_lower()
+        }
+        s = buf
+    }
+    if public_names->has(s) do fail(tprintf("duplicate public name {}", s))
+    pending_name = identifier(s)
+    return s
+}
+
+// Keep a failed declaration out of the output, including any opaque
+// records that were expanded while traversing its signature.
+try_emit :: (entry: &Selection, constant: bool) -> bool {
+    problem = entry.error
+    pending_name = ""
+    start := declarations.count
+    expanded_records.count = 0
+    if problem == "" {
+        if constant do emit_constant(entry.name, &entry.cursor)
+        else {
+            f := Binding_Function.{}
+            read_function(&f, entry.name, &entry.cursor)
+            if problem == "" do emit_function(&f)
+        }
+    }
+    if problem == "" {
+        if pending_name != "" do public_names[pending_name] = true
+        return true
+    }
+    for name in expanded_records do find_declaration(name).body = "struct {}"
+    for i in start .. declarations.count do declaration_index->remove(declarations[i].name)
+    declarations.count = start
+    printf("bindgen: {}skipped {}\n", location, problem)
+    skipped += 1
+    return false
+}
+
+// A compile-time handler needs no closure allocation. C returns the borrowed
+// pointer unchanged. The cached bridge may serve any number of instances.
+context_bridge :: (input: clang.Type, param: str) -> (str, str) {
+    source := input
+    t := source->canonical()
+    fn := t->pointee()
+    types, params, args: [..] str
+    slot := -1
+    for i in 0 .. clang.clang_getNumArgTypes(fn) {
+        ty := clang.clang_getArgType(fn, i)
+        native := convert(ty)
+        name := tprintf("a{}", i)
+        params << tprintf("{}: {}", name, native)
+        if native == "cptr(void)" {
+            if slot >= 0 do fail("ambiguous callback userdata")
+            slot = i
+            types << "&$T"
+            args << tprintf("{}->as_unsafe(T)->to_rawptr()", name)
+        } else {
+            types << native
+            args << name
+        }
+    }
+    if slot < 0 do fail("expected one void * in callback signature")
+    result := convert(fn->result())
+    signature := tprintf("${}: ({}) -> {}", param, str.join(types, ", "), result)
+    body := str.concat(context.temp_allocator, "        __bridge :: (", str.join(params, ", "), ") -> ", result,
+        " {\n            return ", param, "(", str.join(args, ", "), ")\n        }\n")
+    return signature, body
+}
+
+// Both backends consume the same resolved signature and public adapters.
+Binding_Function :: struct {
+    name, public, result: str
+    params, args, types, notes: [..] str
+    strings: [..] i32
+    variadic, optional: bool
+    auto := -1
+    data_slot := -1
+    proc, userdata, bridge: str
+    c_result: clang.Type
+    c_params: [..] clang.Type
+}
+
+read_function :: (use f: &Binding_Function, symbol: str, cursor: &clang.Cursor) {
+    name = symbol
+    public = public_name(name)
+    ty := cursor->type()
+    check_function(&ty, true)
+    variadic = clang.clang_isFunctionTypeVariadic(ty) != 0
+    if problem != "" do return
+    if clang.clang_getCursorLinkage(*cursor) != clang.ExternalLinkage || clang.clang_Cursor_isFunctionInlined(*cursor) != 0 {
+        unsupported("expected an external function with a linkable symbol")
+        return
+    }
+    c_result = ty->result()
+    result = convert(c_result)
+    for sym in optionals do if sym == name do optional = true
+    for i in 0 .. clang.clang_getNumArgTypes(ty) {
+        c := clang.clang_Cursor_getArgument(*cursor, i)
+        arg := c->name()
+        rule := Rule.{}
+        for &r in rules {
+            if r.function != name || (r.param != arg && r.param != tprintf("{}", i)) do continue
+            if rule.kind != "" do fail(tprintf("duplicate override for parameter {}", i))
+            r.used = true
+            rule = *r
+        }
+        if arg == "" do arg = tprintf("arg{}", i)
+        if reserved(arg) || arg == "ffi" || arg == "raw" || arg == "_" do arg = tprintf("{}_", arg)
+        for prev in args do if prev == arg do fail(tprintf("duplicate parameter {}", arg))
+        args << identifier(arg)
+        ty_arg := c->type()
+        canon := ty_arg->canonical()
+        if !variadic && auto_strings && rule.kind == "" && canon.kind == .Pointer {
+            child := canon->pointee()
+            if (child.kind == .Char_S || child.kind == .Char_U) && clang.clang_isConstQualifiedType(child) != 0 {
+                rule.kind = "cstr"
+                strings << i
+            }
+        }
+        label := tprintf("{}_{}_Callback", name, arg) if rule.kind == "callback" else ""
+        native := convert(ty_arg, rule.kind, callback_name=label, canonical=canon)
+        if problem != "" do return
+        if native_backend do c_params << ty_arg
+        types << native
+        params << str.concat(context.temp_allocator, arg, ": ", native)
+        if rule.retained do notes << tprintf("/// Unregister {} before releasing its owner.\n", arg)
+        if rule.both {
+            if auto >= 0 do fail("only one automatic callback per function")
+            auto = i
+            proc = tprintf("{}_Proc", native)
+            if rule.userdata != "" {
+                userdata = rule.userdata
+                proc, bridge = context_bridge(ty_arg, arg)
+            }
+        }
+    }
+    if problem != "" do return
+    if variadic {
+        if auto >= 0 do fail("variadic functions require explicit callback pointers")
+        tail := "args"
+        while true {
+            for arg in args {
+                if arg == tail {
+                    tail = tprintf("{}_", tail)
+                    continue continue
+                }
+            }
+            break
+        }
+        params << tprintf("{}: ..any", tail)
+    }
+    if userdata != "" {
+        for i in 0 .. args.count {
+            c := clang.clang_Cursor_getArgument(*cursor, i)
+            if c->name() == userdata do data_slot = i
+        }
+        if data_slot < 0 || types[data_slot] != "cptr(void)" do fail("userdata requires a void * parameter")
+    }
+}
+
+emit_function :: (use f: &Binding_Function) {
+    signature := str.join(params, ", ")
+    wrap := auto >= 0 || strings.count > 0
+    if native_backend {
+        emit_native(f, signature)
+        if problem != "" do return
+    } elseif optional {
+        if variadic do types << "..any"
+        if auto >= 0 do fail("optional symbols require explicit callback pointers")
+        sig := tprintf("#type ({}) -> {}", str.join(types, ", "), result)
+        str.concat(&overloads, public, " :: () => ffi.optional(", quoted(library), ", ", quoted(name), ", ", sig, ")\n\n")
+        return
+    } elseif !wrap && name == public {
+        for note in notes do str.concat(&public_imports, "    ", note)
+        str.concat(&public_imports, "    ", name, " :: (", signature, ") -> ", result, " ---\n")
+        return
+    } else {
+        str.concat(&raw_imports, "    ", name, " :: (", signature, ") -> ", result, " ---\n")
+    }
+    for note in notes do dyn_str.append(&overloads, note)
+    if !wrap {
+        str.concat(&overloads, public, " :: raw.", name, "\n\n")
+        return
+    }
+    for i in strings {
+        params[i] = tprintf("{}: str", args[i])
+        args[i] = tprintf("str.to_cstr_on_stack({})", args[i])
+    }
+    if auto >= 0 {
+        if data_slot >= 0 {
+            params[auto] = proc
+            userdata = args[data_slot]
+            params[data_slot] = tprintf("{}: &T", userdata)
+            args[auto] = "ffi.cached(__bridge)->unwrap()"
+            args[data_slot] = tprintf("cptr.make({})->as_unsafe(void)", userdata)
+        } else {
+            params[auto] = tprintf("{}: {}", args[auto], proc)
+            args[auto] = tprintf("ffi.cached({})->unwrap()", args[auto])
+        }
+    }
+    if data_slot >= 0 {
+        // Baked procedure parameters cannot participate in #match.
+        str.concat(&overloads, public, " :: (", str.join(params, ", "), ") -> ", result, " {\n",
+            bridge, "        return raw.", name, "(", str.join(args, ", "), ")\n}\n\n",
+            public, "_raw :: raw.", name, "\n\n")
+        return
+    }
+    str.concat(&overloads, public, " :: #match {\n    raw.", name, ",\n    (", str.join(params, ", "),
+        ") -> ", result, " {\n", bridge, "        return raw.", name, "(", str.join(args, ", "), ")\n    }\n}\n\n")
+}
+
+quoted :: (s: str) -> str {
+    buf: dyn_str
+    buf << '"'
+    for c in s {
+        if c == '\n' { dyn_str.append(&buf, "\\n"); continue }
+        if c == '\r' { dyn_str.append(&buf, "\\r"); continue }
+        if c == '\t' { dyn_str.append(&buf, "\\t"); continue }
+        if c < 32 do return unsupported("unsupported control character")
+        if c == '"' || c == '\\' do buf << '\\'
+        buf << c
+    }
+    buf << '"'
+    return buf
+}
+
+write_output :: () {
+    for a in aliases do if !a.used do fail(tprintf("unused alias {}", a.spelling))
+    for r in rules do if !r.used do fail(tprintf("unused override {} {}", r.function, r.param))
+    raw_path := str.concat(output[0 .. output.count - 5], ".raw.onyx")
+    header := "// Generated by onyx bindgen. Edit the KDL and regenerate.\npackage "
+    imports := "\n\nuse core { cptr, ffi }\n"
+    foreign := str.concat(context.temp_allocator, "#foreign #ffi ", quoted(library), " {\n")
+    buf: dyn_str
+    str.concat(&buf, header, module_name, imports)
+    if raw_imports.count > 0 {
+        stem := os.Path.basename(raw_path)
+        str.concat(&buf, "#load ", quoted(str.concat("./", stem[0 .. stem.count - 5])), "\n")
+    }
+    buf << '\n'
+    for d in declarations do str.concat(&buf, d.name, " :: ", d.body, "\n")
+    buf << '\n'
+    if public_imports.count > 0 do str.concat(&buf, foreign, public_imports, "}\n")
+    if overloads.count > 0 {
+        if public_imports.count > 0 do buf << '\n'
+        dyn_str.append(&buf, overloads[0 .. overloads.count - 1])
+    }
+    if !os.Directory.create_all(os.Path.directory(output)) do fail(tprintf("cannot create directory for {}", output))
+    if raw_imports.count > 0 {
+        raw: dyn_str
+        str.concat(&raw, header, module_name, ".raw", imports, "use ", module_name, " { * }\n\n")
+        if native_backend do write_native(&raw)
+        else do str.concat(&raw, foreign, raw_imports, "}\n")
+        if !os.File.write_contents(raw_path, raw) do fail(tprintf("cannot write {}", raw_path))
+    }
+    if !os.File.write_contents(output, buf) do fail(tprintf("cannot write {}", output))
+}

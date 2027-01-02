@@ -1,0 +1,377 @@
+#wasm_section "onyx-command-description" "Generate native Onyx bindings from C headers and KDL"
+#load "bindgen/clang"
+#load "bindgen/emit"
+#load "bindgen/records"
+#load "bindgen/native"
+
+use core {*}
+use core.encoding.kdl
+use clang
+use runtime
+
+// One invocation processes one binding file and one translation unit.
+Rule :: struct {
+    function, param, kind: str
+    both, retained, used: bool
+    userdata: str
+}
+Alias :: struct { spelling, name: str; used: bool }
+Selection :: struct { name: str; cursor: clang.Cursor; error: str }
+constant_prefixes: [..] str
+constant_headers: [..] str
+optionals: [..] str
+auto_strings := false
+permissive := false
+skipped := 0
+problem: str
+
+unsupported :: (message: str) -> str {
+    if !permissive || location == "" do fail(message)
+    if problem == "" do problem = message
+    return ""
+}
+
+module_name: str
+library: str
+native_backend := false
+link_args: [..] str
+header_text: str
+output: str
+location: str
+headers: dyn_str
+flags: [..] str
+selected: [..] Selection
+selection_index: Map(str, i32)
+select_function :: (entry: Selection) {
+    selection_index[entry.name] = selected.count
+    selected << entry
+}
+prefixes: [..] str
+include_headers: [..] str
+excluded: [..] str
+strip_prefix: str
+snake_case := false
+macros: [..] Selection
+aliases: [..] Alias
+rules: [..] Rule
+
+fail :: (message: str) {
+    printf("bindgen: {}{}\n", location, message)
+    os.exit(1)
+}
+
+// KDL files and libclang can use forward slashes on Windows.
+native_path :: (input: str) -> str {
+    #if runtime.compiler_os == .Windows {
+        if str.contains(input, '/') {
+            result := str.copy(input, context.temp_allocator)
+            str.replace(result, '/', os.Path.SEP)
+            return result
+        }
+    }
+    return input
+}
+
+relative :: (base, input: str) -> str {
+    path := native_path(input)
+    if os.Path.is_absolute(path) do return path
+    return os.Path.join(base, path)
+}
+
+configure :: (root: &kdl.Node, base: str) {
+    if root.values.count != 1 || root.props.entries.count != 0 do fail("expected a package name")
+    module_name = root.values[0]->as_str() ?? ""
+    for part in str.split(module_name, '.') do identifier(part)
+    flags << "-x"
+    flags << "c"
+    flags << tprintf("-I{}", base)
+    #if #defined(clang.resources) {
+        if clang.resources != "" do flags << tprintf("-resource-dir={}", clang.resources)
+    }
+    target := ""
+    backend := ""
+    host_library := ""
+    for node in root.children {
+        key := node.node
+        if (node.children.count != 0 && key != "library" && key != "callback") || (key != "callback" && key != "strings" && node.props.entries.count != 0) {
+            fail(tprintf("unexpected children or properties in {}", key))
+        }
+        values: [..] str
+        for value, i in node.values {
+            s := value->as_str() ?? ""
+            if i == 1 && (key == "parameter" || key == "callback") {
+                if value->as_int() as n do s = tprintf("{}", n)
+            }
+            if s == "" || str.contains(s, '\0') do fail(tprintf("invalid argument in {}", key))
+            values << s
+        }
+        expected := 1
+        if key == "parameter" do expected = 3
+        if key == "alias" || key == "callback" do expected = 2
+        if values.count == 0 || (key != "include" && key != "constants" && key != "exclude" && key != "optional" && values.count != expected) {
+            fail(tprintf("invalid arguments for {}", key))
+        }
+        first := values[0]
+        switch key {
+            case "backend" {
+                if backend != "" do fail("duplicate backend")
+                if first != "native" && first != "ffi" do fail("expected backend ffi or native")
+                backend = first
+                native_backend = first == "native"
+            }
+            case "link-arg" do link_args << first
+            case "library" {
+                if library != "" do fail("duplicate library")
+                library = first
+                host_library = first
+                if node.children.count > 0 {
+                    names := str.[first, first, first]
+                    seen: [3] bool
+                    for child in node.children {
+                        slot := -1
+                        switch child.node {
+                            case "linux" do slot = 0
+                            case "darwin" do slot = 1
+                            case "windows" do slot = 2
+                        }
+                        if slot < 0 || seen[slot] || child.values.count != 1 || child.children.count != 0 || child.props.entries.count != 0 do fail("invalid library override")
+                        seen[slot] = true
+                        names[slot] = child.values[0]->as_str() ?? ""
+                    }
+                    for path in names do if path == "" || str.contains(path, '|') || str.contains(path, '\0') do fail("invalid library path")
+                    #if runtime.compiler_os == .Linux do host_library = names[0]
+                    #if runtime.compiler_os == .MacOS do host_library = names[1]
+                    #if runtime.compiler_os == .Windows do host_library = names[2]
+                    library = str.concat("onyx:platform:", str.join(names, "|"))
+                }
+                if library.count >= 4096 do fail("library path too long")
+            }
+            case "strings" {
+                if auto_strings || first != "const-char" || node.props.entries.count != 1 do fail("expected strings const-char with call lifetime")
+                for prop in node.props->as_iter() {
+                    if prop.key != "lifetime" || (prop.value->as_str() ?? "") != "call" do fail("strings requires call lifetime")
+                }
+                auto_strings = true
+            }
+            case "output" {
+                if output != "" do fail("duplicate output")
+                output = relative(base, first)
+            }
+            case "target" {
+                if target != "" do fail("duplicate target")
+                target = first
+                flags << "-target"
+                flags << target
+            }
+            case "define" do flags << tprintf("-D{}", first)
+            case "include-dir" do flags << tprintf("-I{}", relative(base, first))
+            case "header" {
+                if str.contains(first, '"') || str.contains(first, '\n') || str.contains(first, '\r') do fail("invalid header")
+                conv.format(&headers, "#include \"{}\"\n", first)
+            }
+            case "include-header" do include_headers << first
+            case "include-prefix" do prefixes << first
+            case "exclude" do for name in values do excluded << name
+            case "strip-prefix" do strip_prefix = first
+            case "naming" {
+                if first != "snake_case" do fail("expected snake_case")
+                snake_case = true
+            }
+            case "constants-prefix" do constant_prefixes << first
+            case "constants-header" do constant_headers << first
+            case "constants" {
+                for name in values do macros << Selection.{name=identifier(name)}
+            }
+            case "include", "optional" {
+                for name in values {
+                    if key == "optional" do optionals << name
+                    if selection_index->has(name) do continue
+                    select_function(.{name=identifier(name)})
+                }
+            }
+            case "alias" {
+                spelling := compact(first)
+                for a in aliases do if a.spelling == spelling do fail(tprintf("duplicate alias {}", first))
+                aliases << Alias.{spelling, identifier(values[1])}
+            }
+            case "parameter", "callback" {
+                rule := Rule.{function=first, param=values[1], kind=key}
+                if key == "parameter" {
+                    rule.kind = values[2]
+                    if rule.kind != "guest" && rule.kind != "cstr" && rule.kind != "native" do fail("expected guest, native or cstr")
+                } else {
+                    lifetime := ""
+                    for prop in node.props->as_iter() {
+                        v := prop.value->as_str() ?? ""
+                        switch prop.key {
+                            case "mode" {
+                                if v != "both" && v != "explicit" do fail("invalid callback mode")
+                                rule.both = v == "both"
+                            }
+                            case "lifetime" {
+                                if v != "call" && v != "retained" do fail("invalid callback lifetime")
+                                lifetime = v
+                            }
+                            case _ do fail(tprintf("unknown callback property {}", prop.key))
+                        }
+                    }
+                    for child in node.children {
+                        if child.node != "userdata" || child.values.count != 1 || child.children.count != 0 || child.props.entries.count != 0 || rule.userdata != "" do fail("expected one userdata parameter")
+                        rule.userdata = identifier(child.values[0]->as_str() ?? "")
+                        rule.both = true
+                    }
+                    if rule.both && lifetime == "" do fail("both requires a lifetime")
+                    rule.retained = lifetime != "call"
+                }
+                rules << rule
+            }
+            case _ do fail(tprintf("unknown binding option {}", key))
+        }
+    }
+    if module_name == "" || library == "" || !str.ends_with(output, ".onyx") || headers.count == 0 || (selected.count == 0 && prefixes.count == 0 && include_headers.count == 0 && macros.count == 0 && constant_prefixes.count == 0 && constant_headers.count == 0) {
+        fail("expected a package, library, .onyx output, header and include")
+    }
+    if native_backend {
+        if target != "" do fail("native builds use the host target")
+        library = native_link_input(base, host_library)
+        header_text = str.copy(headers)
+    } elseif link_args.count > 0 do fail("link-arg requires backend native")
+    #if runtime.compiler_os == .MacOS {
+        flags << "-I/opt/homebrew/include"
+        flags << "-I/usr/local/include"
+    }
+}
+
+// Cursors arrive by value. Their AST remains valid until TU disposal.
+visit :: (input: clang.Cursor) {
+    c := input
+    if c.kind == clang.VarDecl && macros.count > 0 {
+        name := c->name()
+        for &m in macros do if name == tprintf("onyx_bg_{}", m.name) do m.cursor = c
+    }
+    if c.kind != clang.FunctionDecl do return
+    name := c->name()
+    if idx := selection_index->get_ptr(name); idx != null {
+        selected[*idx].cursor = c
+        return
+    }
+    for skip in excluded do if skip == name do return
+    if include_headers.count > 0 {
+        file: clang.String
+        line: u32
+        clang.bg_location(&c, &file, &line)
+        base := os.Path.basename(native_path(file->take()))
+        for header in include_headers {
+            if header == base {
+                select_function(.{name, c})
+                return
+            }
+        }
+    }
+    for prefix in prefixes {
+        if str.starts_with(name, prefix) {
+            select_function(.{name, c})
+            return
+        }
+    }
+}
+
+discover :: (input: clang.Cursor) {
+    c := input
+    if c.kind == clang.EnumDecl {
+        for &member in children(&c) {
+            if member.kind == clang.EnumConstantDecl do select_constant(member)
+        }
+    }
+    if c.kind == clang.MacroDefinition && clang.bg_object_macro(&c) != 0 do select_constant(&c)
+}
+
+select_constant :: (c: &clang.Cursor) {
+    name := c->name()
+    matched := false
+    for prefix in constant_prefixes do if str.starts_with(name, prefix) do matched = true
+    if !matched && constant_headers.count > 0 {
+        file: clang.String
+        line: u32
+        clang.bg_location(c, &file, &line)
+        base := os.Path.basename(native_path(file->take()))
+        for header in constant_headers do if base == header do matched = true
+    }
+    if !matched do return
+    for skip in excluded do if name == skip do return
+    for m in macros do if name == m.name do return
+    macros << Selection.{name=name}
+}
+
+main :: () {
+    args := os.args()
+    permissive = args.count == 3 && (args[1] == "--allow-unsupported" || args[2] == "--allow-unsupported")
+    if args.count != 2 && !permissive do fail("usage: onyx bindgen bindings.kdl [--allow-unsupported]")
+    spec := args[2] if permissive && args[1] == "--allow-unsupported" else args[1]
+    use contents := os.get_contents(spec)
+    if !contents do fail(tprintf("cannot read {}", spec))
+    parsed := kdl.parse(contents)
+    if parsed.Err do fail(tprintf("invalid KDL in {}", spec))
+    use doc := parsed->unwrap()
+    if doc.nodes.count != 1 || doc.nodes[0].node != "bindings" do fail("expected one bindings node")
+    configure(doc.nodes[0], os.Path.directory(native_path(spec)))
+
+    index := clang.clang_createIndex(0, 0)
+    if index.data == 0 do fail("cannot create clang index")
+    defer clang.clang_disposeIndex(index)
+    argv: [..] cptr(u8)
+    for flag in flags {
+        bytes := make([] u8, flag.count + 1)
+        memory.copy(bytes.data, flag.data, flag.count)
+        bytes[flag.count] = 0
+        argv << cptr.make(&bytes[0])
+    }
+    if constant_prefixes.count + constant_headers.count > 0 {
+        headers << 0
+        scan := clang.bg_parse(index, headers.data, argv.data, argv.count, 1)
+        if scan.data == 0 do fail("cannot scan preprocessing record")
+        defer clang.clang_disposeTranslationUnit(scan)
+        root := clang.clang_getTranslationUnitCursor(scan)
+        clang.bg_children(&root, discover)
+        headers.count -= 1
+    }
+    // Each expression gets its own presumed source line for diagnostics.
+    dyn_str.append(&headers, "#line 1 \"onyx_bindgen_constants.c\"\n")
+    for m in macros do conv.format(&headers, "static const __typeof__({}) onyx_bg_{} = {};\n", m.name, m.name, m.name)
+    headers << 0
+    unit := clang.bg_parse(index, headers.data, argv.data, argv.count, 0)
+    if unit.data == 0 do fail("cannot parse headers with libclang")
+    defer clang.clang_disposeTranslationUnit(unit)
+    for i in 0 .. cast(i32) clang.clang_getNumDiagnostics(unit) {
+        d := clang.clang_getDiagnostic(unit, ~~i)
+        defer clang.clang_disposeDiagnostic(d)
+        severity := clang.clang_getDiagnosticSeverity(d)
+        if severity == .CXDiagnostic_Error || severity == .CXDiagnostic_Fatal {
+            s: clang.String
+            s = clang.clang_formatDiagnostic(d, clang.clang_defaultDiagnosticDisplayOptions())
+            line := clang.bg_probe_line(d)
+            if !permissive || line <= 0 || line > macros.count do fail(s->take())
+            macros[line-1].error = s->take()
+        }
+    }
+    root := clang.clang_getTranslationUnitCursor(unit)
+    clang.bg_children(&root, visit)
+    if selected.count == 0 && macros.count == 0 do fail("no matching declarations")
+    constants := 0
+    functions := 0
+    for &m in macros {
+        location = tprintf("{}: ", m.name)
+        if try_emit(m, true) do constants += 1
+    }
+    for &entry in selected {
+        if entry.cursor.kind != clang.FunctionDecl do fail(tprintf("no function declaration for {}", entry.name))
+        file: clang.String
+        line: u32
+        clang.bg_location(&entry.cursor, &file, &line)
+        location = tprintf("{}:{}: {}: ", file->take(), line, entry.name)
+        if try_emit(entry, false) do functions += 1
+    }
+    location = ""
+    write_output()
+    if permissive do printf("bindgen: {} functions, {} constants, {} skipped\n", functions, constants, skipped)
+}

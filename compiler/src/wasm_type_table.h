@@ -952,9 +952,9 @@ static u64 build_foreign_blocks(OnyxWasmModule* module) {
             if (func->tags) {
                 u32 tag_count = bh_arr_length(func->tags);
 
+                bh_buffer_align(&foreign_buffer, POINTER_SIZE);
                 bh_buffer_grow(&foreign_buffer, foreign_buffer.length + POINTER_SIZE * 2 * tag_count);
                 u32 tag_array_offset = foreign_buffer.length;
-                u32 *tag_array = (u32 *) (foreign_buffer.data + tag_array_offset);
                 foreign_buffer.length += POINTER_SIZE * 2 * tag_count;
 
                 int i = 0;
@@ -965,14 +965,17 @@ static u64 build_foreign_blocks(OnyxWasmModule* module) {
 
                     u32 size = type_size_of(tag->type);
                     bh_buffer_align(&foreign_buffer, type_alignment_of(tag->type));
+                    bh_buffer_grow(&foreign_buffer, foreign_buffer.length + size);
+
+                    // Aligning or reserving a tag value can relocate the entire buffer.
+                    u32 *tag_array = (u32 *) (foreign_buffer.data + tag_array_offset);
                     tag_array[i * 2 + 0] = foreign_buffer.length;
                     tag_array[i * 2 + 1] = type_expr_is_pointer(module) ? 0 : tag->type->id;
                     patch_type_expr_at(module, foreign_info_data_id, tag_array_offset + (i * 2 + 1) * 4, tag->type);
                     PATCH_AT(tag_array_offset + i * POINTER_SIZE * 2);
                     
-                    bh_buffer_grow(&foreign_buffer, foreign_buffer.length + size);
                     constexpr_ctx.data = foreign_buffer.data;
-                    assert(emit_constexpr_(&constexpr_ctx, tag, foreign_buffer.length));
+                    emit_constexpr(&constexpr_ctx, tag, foreign_buffer.length);
                     foreign_buffer.length += size;
 
                     i++;
@@ -1064,6 +1067,7 @@ static u64 build_foreign_blocks(OnyxWasmModule* module) {
 
 #undef WRITE_SLICE
 #undef WRITE_PTR
+#undef PATCH_AT
 #undef PATCH
 }
 

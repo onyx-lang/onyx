@@ -64,6 +64,9 @@ REM parentheses, which cmd treats as the end of an if block.
 if /I "%RUNTIME%"=="wasmer" goto runtime_wasmer
 
 echo Building with OVM
+set FFI_LIBS="shared\lib\windows_x86_64\lib\ffi.lib"
+set LINK_OPTIONS=%FFI_LIBS% %LINK_OPTIONS%
+set FLAGS=%FLAGS% /DUSE_FFI /Ishared\lib\windows_x86_64\include
 set FLAGS=%FLAGS% "/I%PWD%\interpreter\include" /DONYX_RUNTIME_LIBRARY=ovmwasm /DONYX_USE_OVM /DENABLE_DEBUG_INFO
 set WASM_EXPORT=/DWASM_API_EXTERN=__declspec(dllexport)
 goto runtime_done
@@ -117,7 +120,7 @@ if %ERRORLEVEL% neq 0 (
 if /I "%RUNTIME%"=="wasmer" goto native_done
 cl %FLAGS% /std:c17 /TC /c execution/src/native_main.c || exit /b 1
 (for %%f in (%OVM_FILES%) do @echo %%~nf.obj) > onyx_native.rsp
-lib.exe /nologo /OUT:onyx_native.lib native_main.obj wasm_runtime.obj native_library.obj onyx_runtime.obj @onyx_native.rsp || exit /b 1
+lib.exe /nologo /OUT:onyx_native.lib native_main.obj wasm_runtime.obj native_library.obj onyx_runtime.obj %FFI_LIBS% @onyx_native.rsp || exit /b 1
 del onyx_native.rsp
 :native_done
 del *.obj > NUL 2> NUL
@@ -130,6 +133,7 @@ if "%DO_DIST%"=="1" (
     xcopy examples dist\examples /s /e /h /I
 
     mkdir dist\misc
+    if /I "%RUNTIME%"=="ovm" copy shared\lib\libffi-LICENSE dist\misc\libffi-LICENSE
     copy misc\onyx-windows.sublime-build dist\misc\onyx-windows.sublime-build
     copy misc\onyx-mode.el dist\misc\onyx-mode.el
     copy misc\onyx.sublime-syntax dist\misc\onyx.sublime-syntax
@@ -150,6 +154,12 @@ if "%DO_DIST%"=="1" (
     copy onyx.exe dist\onyx.exe
 
     mkdir dist\tools
+    if /I "%RUNTIME%"=="ovm" (
+        setlocal
+        set "ONYX_PATH=%CD%\dist"
+        dist\onyx.exe build -r onyx -o dist\tools\bindgen.wasm scripts\bindgen.onyx || exit /b 1
+        endlocal
+    )
     copy scripts\onyx-pkg.onyx dist\tools\onyx-pkg.onyx
     mkdir dist\tools\pkg_templates
     copy scripts\default.json  dist\tools\pkg_templates\default.json

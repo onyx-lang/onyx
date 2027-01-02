@@ -4528,7 +4528,12 @@ EMIT_FUNC(zero_value_for_type, Type* type, OnyxToken* where, AstTyped *alloc_nod
 static i32 generate_type_idx(OnyxWasmModule* mod, Type* ft) {
     if (ft->kind != Type_Kind_Function) return -1;
 
-    char type_repr_buf[128];
+    // A slice or function can occupy two Wasm arguments. Account for a
+    // hidden return slot, the separator, result and trailing zero, too.
+    char local_repr[128];
+    u32 capacity = 2 * ft->Function.param_count + 4;
+    char *type_repr_buf = capacity <= sizeof(local_repr) ? local_repr :
+        bh_alloc(mod->context->scratch_alloc, capacity);
     char* t = type_repr_buf;
 
     Type** param_type = ft->Function.params;
@@ -4847,39 +4852,6 @@ static void emit_function(OnyxWasmModule* mod, AstFunction* fd) {
     debug_end_function(mod);
 }
 
-static void encode_type_as_dyncall_symbol(char *out, Type *t) {
-    if (type_struct_is_just_one_basic_value(t)) {
-        Type *inner = type_struct_is_just_one_basic_value(t);
-        encode_type_as_dyncall_symbol(out, inner);
-    }
-
-    else if (t->kind == Type_Kind_Slice) strncat(out, "s", 64);
-    else if (t->kind == Type_Kind_Pointer) strncat(out, "p", 64);
-    else if (t->kind == Type_Kind_MultiPointer) strncat(out, "p", 64);
-    else if (t->kind == Type_Kind_Enum) encode_type_as_dyncall_symbol(out, t->Enum.backing);
-    else if (t->kind == Type_Kind_Basic) {
-        TypeBasic* basic = &t->Basic;
-        if (basic->flags & Basic_Flag_Boolean) strncat(out, "i", 64);
-        else if (basic->flags & Basic_Flag_Integer) {
-            if (basic->size <= 4) strncat(out, "i", 64);
-            if (basic->size == 8) strncat(out, "l", 64);
-        }
-        else if (basic->flags & Basic_Flag_Pointer) strncat(out, "p", 64);
-        else if (basic->flags & Basic_Flag_Float) {
-            if (basic->size <= 4) strncat(out, "f", 64);
-            if (basic->size == 8) strncat(out, "d", 64);
-        }
-        else if (basic->flags & Basic_Flag_SIMD) strncat(out, "v", 64);
-        else if (basic->flags & Basic_Flag_Type_Index) strncat(out, "i", 64);
-        else strncat(out, "v", 64);
-    }
-    else if (t->kind == Type_Kind_Distinct) {
-        encode_type_as_dyncall_symbol(out, t->Distinct.base_type);
-    }
-
-    else strncat(out, "v", 64);
-}
-
 static void dynsym_put_name(bh_buffer *, const char *);
 static void dynsym_put_u32(bh_buffer *, u32);
 
@@ -4983,17 +4955,19 @@ static void emit_foreign_function(OnyxWasmModule* mod, AstFunction* fd) {
     OnyxToken *foreign_module = fd->foreign.module_name->token;
     OnyxToken *foreign_import = fd->foreign.import_name->token;
 
-    if (fd->is_foreign_dyncall) {
+    if (fd->is_foreign_ffi) {
+        // Keep the established module prefix for Wasm compatibility.
         module = bh_aprintf(mod->context->gp_alloc, "dyncall:%b", foreign_module->text, foreign_module->length);
 
-        char type_encoding[65] = {0};
-        encode_type_as_dyncall_symbol(type_encoding, fd->type->Function.return_type);
-
-        bh_arr_each(AstParam, param, fd->params) {
-            encode_type_as_dyncall_symbol(type_encoding, param->local->type);
+        b32 indirect = token_text_equals(foreign_module, "onyx:ffi") && token_text_equals(foreign_import, "call");
+        bh_buffer signature;
+        const char *error = encode_ffi_signature(mod->context, fd->type, fd->ffi_fixed_count, indirect, 0, &signature);
+        if (error) {
+            ONYX_ERROR(fd->token->pos, Error_Critical, "%s", error);
+            return;
         }
-
-        name = bh_aprintf(mod->context->gp_alloc, "%b:%s", foreign_import->text, foreign_import->length, type_encoding);
+        name = bh_aprintf(mod->context->gp_alloc, "%b:%b", foreign_import->text, foreign_import->length,
+                          signature.data, signature.length);
 
     } else {
         module = bh_aprintf(mod->context->gp_alloc, "%b", foreign_module->text, foreign_module->length);
@@ -5005,6 +4979,7 @@ static void emit_foreign_function(OnyxWasmModule* mod, AstFunction* fd) {
         .idx  = type_idx,
         .mod  = module,
         .name = name,
+        .ffi_source = fd->is_foreign_ffi ? fd->token : NULL,
     };
 
     embed_signature(mod, module, name, fd->type);

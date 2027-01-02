@@ -63,18 +63,20 @@ use core {package, *}
 use simd {*}
 
 #if #defined (runtime.vars.CC) {
-    #local Compiler :: runtime.vars.CC    
+    #local Compiler :: runtime.vars.CC
 } else {
-    #if runtime.compiler_os == .Linux {
-        #local Compiler :: "/usr/bin/gcc"
-        #local Library_Suffix :: "so"
-    }
-    #if runtime.compiler_os == .MacOS {
-        #local Compiler :: "clang"
-        #local Library_Suffix :: "dylib"
-    }
+    #local Compiler :: "/usr/bin/gcc" if runtime.compiler_os == .Linux else "clang"
 }
 
+#if runtime.compiler_os == .Linux {
+    #local Library_Suffix :: "so"
+}
+#if runtime.compiler_os == .MacOS {
+    #local Library_Suffix :: "dylib"
+}
+#if runtime.compiler_os == .Windows {
+    #local Library_Suffix :: "dll"
+}
 
 /// Associates an Onyx representation with a C cast.
 Cast_Mapping :: struct {
@@ -146,11 +148,6 @@ module_path :: (file_path: str) -> str {
     return out;
 }
 
-//
-// This is not as platform independent as I would like.
-// I don't know the best, most compatible way to compile DLLs on Windows.
-// Maybe those DLL can be shipped with the library, as most Windows is x86_64.
-//
 /// Invokes the configured host compiler to build a shared library from the generated source and any additional inputs.
 compile_c_file :: (
     path: str, dest: str,
@@ -159,10 +156,10 @@ compile_c_file :: (
     flags := "",
     other_sources: [] str = .[]
 ) -> bool {
-    #if runtime.compiler_os == .Linux || runtime.compiler_os == .MacOS {
+    #if runtime.compiler_os == .Linux || runtime.compiler_os == .MacOS || runtime.compiler_os == .Windows {
         args: [..] str;
         args << "-shared";
-        args << "-fPIC";
+        #if runtime.compiler_os != .Windows do args << "-fPIC";
         args << path;
 
         onyx_path := os.env("ONYX_PATH");
@@ -199,10 +196,6 @@ compile_c_file :: (
         }
 
         return exit == .Success;
-    }
-
-    #if runtime.compiler_os == .Windows {
-        return true;
     }
 
     return false;
@@ -297,6 +290,7 @@ compile_c_file :: (
 
         param_num := 0;
         for params {
+            if !#first do io.Writer.write(&callw, ", ");
             it_info := it->info();
 
             if it_info.kind == .Slice {
@@ -312,15 +306,15 @@ compile_c_file :: (
 
                 func_info := it_info->as_function();
                 for p in func_info.parameter_types {
-                    map_to_dyncall(p, &call_signature);
+                    encode_callback_type(p, &call_signature);
                 }
 
                 dyn_str.append(&call_signature, ")");
-                map_to_dyncall(func_info.return_type, &call_signature);
+                encode_callback_type(func_info.return_type, &call_signature);
 
                 io.Writer.write_format(&callw, "(void *) runtime->wasm_func_from_idx(runtime->wasm_func_table, P({}, i32), \"{}\")", param_num, cast(str) call_signature);
 
-                map_to_dyncall :: (t: type_expr, call_signature: &dyn_str) {
+                encode_callback_type :: (t: type_expr, call_signature: &dyn_str) {
                     p := t;
                     switch i := t->info(); i.kind {
                         case .Distinct {
@@ -357,7 +351,16 @@ compile_c_file :: (
                     ->transform(cast_name)
                     ->expect(tprintf("Structures used as parameter arguments MUST have a definition in the 'cast_map' in '{}'.", method_name));
 
-                io.Writer.write_format(&callw, "*({} *) ONYX_PTR(P({}, i32))", name, param_num); // This is dependent on the pointer size
+                // The compiler scalarizes a struct with one basic field.
+                members := it_info->as_struct().members;
+                if members.count == 1 && members[0].type->info().kind == .Basic {
+                    io.Writer.write_format(&callw, "({})", name);
+                    io.Writer.write(&callw, "{");
+                    io.Writer.write_format(&callw, "P({}, {})", param_num, type_to_wasm_type(it));
+                    io.Writer.write(&callw, "}");
+                } else {
+                    io.Writer.write_format(&callw, "*({} *) ONYX_PTR(P({}, i32))", name, param_num);
+                }
 
             } else {
                 matched := false;
@@ -374,12 +377,10 @@ compile_c_file :: (
                 }
             }
 
-            io.Writer.write_format(&callw, ", ");
             param_num += 1;
         }
 
         call_str := io.BufferStream.to_str(call);
-        call_str  = call_str[0 .. call_str.count - 2];
         if last_arg_is_return_value {
             return_type := Slice.get(method_info.parameter_types, -1);
             if return_type->info().kind != .Pointer {
@@ -505,7 +506,7 @@ compile_c_file :: (
 
             case .Struct {
                 s_info := cast(&Type_Info_Struct) param_info;
-                if s_info.members.count == 1 {
+                if s_info.members.count == 1 && s_info.members[0].type->info().kind == .Basic {
                     return type_encoding(s_info.members[0].type);
                 }
 

@@ -103,8 +103,7 @@ ovm_program_t *ovm_program_new(ovm_store_t *store) {
     program->code  = NULL;
     program->static_integers = NULL;
     program->static_data  = NULL;
-    program->jit_exec = NULL;
-    program->jit_exec_size = 0;
+    program->jit = (ovm_jit_span_t){0};
     program->func_table = NULL;
     program->dynsyms = NULL;
     program->dylibs = NULL;
@@ -127,6 +126,16 @@ ovm_program_t *ovm_program_new(ovm_store_t *store) {
     return program;
 }
 
+static void release_jit_span(ovm_jit_span_t *span) {
+    if (!span->mem) return;
+#if defined(_BH_WINDOWS)
+    VirtualFree(span->mem, 0, MEM_RELEASE);
+#else
+    munmap(span->mem, (size_t)span->size);
+#endif
+    *span = (ovm_jit_span_t){0};
+}
+
 void ovm_dylib_destroy(ovm_program_t *program, ovm_dylib_t *dy) {
     if (dy->debug_info) {
         debug_lock(dy->debug);
@@ -138,13 +147,7 @@ void ovm_dylib_destroy(ovm_program_t *program, ovm_dylib_t *dy) {
         debug_info_free(dy->debug_info);
         free(dy->debug_info);
     }
-    if (dy->jit.mem) {
-#if defined(_BH_WINDOWS)
-        VirtualFree(dy->jit.mem, 0, MEM_RELEASE);
-#else
-        munmap(dy->jit.mem, (size_t) dy->jit.size);
-#endif
-    }
+    release_jit_span(&dy->jit);
     for (i32 i = 0; i < dy->funcs.count; i++) {
         ovm_func_t *fn = &program->funcs[dy->funcs.start + i];
         bh_free(bh_heap_allocator(), fn->name);
@@ -157,14 +160,7 @@ void ovm_dylib_destroy(ovm_program_t *program, ovm_dylib_t *dy) {
 }
 
 void ovm_program_delete(ovm_program_t *program) {
-    if (program->jit_exec && program->jit_exec_size > 0) {
-#if defined(_BH_WINDOWS)
-        VirtualFree(program->jit_exec, 0, MEM_RELEASE);
-#else
-        munmap(program->jit_exec, (size_t) program->jit_exec_size);
-#endif
-        program->jit_exec = NULL;
-    }
+    release_jit_span(&program->jit);
 
     for (i32 i = 0; i < bh_arr_length(program->dylibs); i++) {
         ovm_dylib_destroy(program, &program->dylibs[i]);
@@ -351,13 +347,13 @@ bool ovm_check_division(ovm_state_t *state, ovm_instr_t *instr) {
         if (op == OVMI_REM_S) return true;
         state->trap_message = "integer overflow";
     } else return false;
-    longjmp(*state->trap_target, 1);
+    ovm_trap_restore(*state->trap_target, 1);
 }
 
 void ovm_check_interrupt(ovm_state_t *state) {
     ovm_engine_t *engine = state->engine;
     if (engine->interrupt && state->trap_target && engine->interrupt(engine->interrupt_data)) {
-        longjmp(*state->trap_target, 1);
+        ovm_trap_restore(*state->trap_target, 1);
     }
 }
 
@@ -510,7 +506,7 @@ void ovm_state_delete(ovm_state_t *state) {
     bh_arr_free(state->external_funcs);
 }
 
-void ovm_state_register_external_func(ovm_state_t *state, i32 idx, void (*func)(void *, ovm_value_t *, ovm_value_t *), void *data) {
+void ovm_state_register_external_func(ovm_state_t *state, i32 idx, ovm_native_func_t func, void *data) {
     ovm_external_func_t external_func;
     external_func.native_func = func;
     external_func.userdata = data;
@@ -592,7 +588,7 @@ i32 ovm_table_lookup(ovm_state_t *state, u32 index) {
     } else {
         state->trap_message = "Function table index out of bounds";
     }
-    longjmp(*state->trap_target, 1);
+    ovm_trap_restore(*state->trap_target, 1);
 }
 
 static ovm_value_t call_impl(ovm_engine_t *engine, ovm_state_t *state, ovm_program_t *program, i32 func_idx, i32 param_count, ovm_value_t *params) {
@@ -625,7 +621,7 @@ static ovm_value_t call_impl(ovm_engine_t *engine, ovm_state_t *state, ovm_progr
 
             ovm_value_t result = {0};
             ovm_external_func_t external_func = state->external_funcs[func->external_func_idx];
-            external_func.native_func(external_func.userdata, params, &result);
+            external_func.native_func(state, external_func.userdata, params, &result);
 
             ovm__func_teardown_stack_frame(state);
 
@@ -648,7 +644,7 @@ ovm_value_t ovm_func_call(ovm_engine_t *engine, ovm_state_t *state, ovm_program_
     state->trap_message = NULL;
     state->call_depth++;
     ovm_value_t result;
-    if (setjmp(target) == 0) {
+    if (ovm_trap_save(target) == 0) {
 #if defined(_MSC_VER) && defined(_M_X64)
         // Generated frames have no Windows unwind tables. Restore the saved
         // C context directly when a trap or cancellation crosses JIT code.

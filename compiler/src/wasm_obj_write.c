@@ -436,9 +436,9 @@ static void ensure_table_function(ObjImage *img, AstFunction *fn, OnyxFilePos po
             get_function_name(img->module->context, fn));
         return;
     }
-    if (fn->is_foreign_dyncall) {
+    if (fn->is_foreign_ffi) {
         werr(img, fn_pos(fn),
-            "Function '%s' is a dyncall import. Wasm object output emits C symbols.",
+            "Function '%s' is a native FFI import. Wasm object output emits C symbols.",
             get_function_name(img->module->context, fn));
         return;
     }
@@ -504,9 +504,9 @@ static void scan_function(ObjImage *img, i32 func_idx, i32 *queue, i32 *qt) {
                 fname, get_function_name(module->context, callee));
             return;
         }
-        if (callee->is_foreign_dyncall) {
+        if (callee->is_foreign_ffi) {
             werr(img, fn_pos(callee),
-                "Function '%s' calls dyncall import '%s'. Wasm object output emits C symbols.",
+                "Function '%s' calls native FFI import '%s'. Wasm object output emits C symbols.",
                 fname, get_function_name(module->context, callee));
             return;
         }

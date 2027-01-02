@@ -35,6 +35,8 @@ jobs:
   build:
     name: Building on ${{ matrix.build }}-${{ matrix.runtime_library }}
     runs-on: ${{ matrix.os }}
+    env:
+      ONYX_USE_FFI: ${{ matrix.runtime_library == 'ovmwasm' && '1' || '0' }}
     needs: [ setup ]
     strategy:
       fail-fast: false
@@ -153,7 +155,6 @@ jobs:
           ONYX_CC: gcc
           ONYX_ARCH: linux_x86_64
           ONYX_RUNTIME_LIBRARY: ${{ matrix.runtime_library }} 
-          ONYX_USE_DYNCALL: '1'
           WASMER_LIB_PATH: ../wasmer/lib
           
       - name: Build Onyx for ${{ matrix.build }}-${{ matrix.runtime_library }}
@@ -174,7 +175,6 @@ jobs:
           ONYX_ARCH: linux_aarch64
           ONYX_RUNTIME_LIBRARY: ${{ matrix.runtime_library }} 
           WASMER_LIB_PATH: ../wasmer/lib
-          ONYX_USE_DYNCALL: '0'
           
       - name: Build Onyx for ${{ matrix.build }}-${{ matrix.runtime_library }}
         if: (matrix.build == 'linux-aarch64') && (matrix.runtime_library == 'none')
@@ -191,7 +191,7 @@ jobs:
           ./build.sh compile compress
         env:
           ONYX_CC: gcc
-          ONYX_ARCH: darwin_amd64
+          ONYX_ARCH: darwin_x86_64
           ONYX_RUNTIME_LIBRARY: ${{ matrix.runtime_library }}
           WASMER_LIB_PATH: ../wasmer/lib
 
@@ -201,7 +201,7 @@ jobs:
           ./build.sh compile compress
         env:
           ONYX_CC: gcc
-          ONYX_ARCH: darwin_amd64
+          ONYX_ARCH: darwin_x86_64
 
       - name: Build Onyx for ${{ matrix.build }}-${{ matrix.runtime_library }}
         if: (matrix.build == 'darwin-arm64') && (matrix.runtime_library == 'wasmer')

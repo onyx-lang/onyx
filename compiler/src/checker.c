@@ -1332,6 +1332,118 @@ TypeMatch resolve_deferred_call(Context *context, AstTyped **pnode, Type *expect
     return TYPE_MATCH_SUCCESS;
 }
 
+static b32 lookup_ffi_specialization(AstFunction **callee, char *key) {
+    AstFunction *decl = *callee;
+    if (!decl->concrete_funcs) sh_new_arena(decl->concrete_funcs);
+    i32 idx = shgeti(decl->concrete_funcs, key);
+    if (idx < 0) return 0;
+    *callee = decl->concrete_funcs[idx].value.func;
+    return 1;
+}
+
+static void register_ffi_specialization(Context *context, AstFunction **callee, char *key, AstFunction *target, Package *package) {
+    target->type = type_build_function_type(context, target);
+    target->entity = entity_heap_register(&context->entities, (Entity) {
+        .type = Entity_Type_Foreign_Function_Header, .state = Entity_State_Finalized,
+        .function = target, .package = package,
+    });
+    AstSolidifiedFunction entry = {target, target->entity};
+    shput((*callee)->concrete_funcs, key, entry);
+    *callee = target;
+}
+
+// Specialize ffi.call into an ordinary foreign declaration whose first
+// argument is the native address. Normal call checking handles all the
+// remaining arguments (including literals) and resolves the return type.
+CHECK_FUNC(ffi_call, AstCall *call, AstFunction **callee) {
+    if (!bh_arr_length(call->args.values) || bh_arr_length(call->args.named_values))
+        ERROR(call->token->pos, "Expected ffi.call(fn, ...) with positional arguments.");
+
+    Type *fn = resolve_expression_type(context, call->args.values[0]);
+    if (!fn) YIELD(call->token->pos, "Waiting for native function pointer type.");
+    Package *ffi = package_lookup(context, "core.ffi");
+    if (!ffi || fn->kind != Type_Kind_Struct || !fn->Struct.constructed_from ||
+        (AstNode *) fn->Struct.constructed_from != symbol_raw_resolve_no_ascend(context, ffi->scope, "Fn"))
+        ERROR(call->token->pos, "Expected an ffi.Fn as the first argument to ffi.call.");
+
+    Type *sig = fn->Struct.poly_sln[0].type;
+    if (!sig || sig->kind != Type_Kind_Function || sig->Function.param_count > 65)
+        ERROR(call->token->pos, "Expected a native function signature with at most 64 parameters.");
+    i32 n = sig->Function.param_count;
+    b32 variadic = n > 0 && sig->Function.params[n - 1]->kind == Type_Kind_VarArgs;
+    if (n > (variadic ? 65 : 64) || (sig->Function.vararg_arg_pos >= 0 && !variadic))
+        ERROR(call->token->pos, "Expected up to 64 fixed arguments and an optional ..any tail.");
+
+    char key[16];
+    snprintf(key, sizeof(key), "%u", fn->id);
+    if (lookup_ffi_specialization(callee, key)) return Check_Success;
+
+    AstFunction *target = onyx_ast_node_new(context->ast_alloc, sizeof(AstFunction), Ast_Kind_Function);
+    target->token = call->token;
+    target->name = target->assembly_name = "ffi.call";
+    target->is_foreign = target->is_foreign_ffi = 1;
+    static char module_name[] = "onyx:ffi", symbol_name[] = "call";
+    static OnyxToken module = { .text = module_name, .length = sizeof(module_name) - 1 };
+    static OnyxToken symbol = { .text = symbol_name, .length = sizeof(symbol_name) - 1 };
+    target->foreign.module_name = (AstTyped *) make_string_literal(context, &module);
+    target->foreign.import_name = (AstTyped *) make_string_literal(context, &symbol);
+    bh_arr_new(context->ast_alloc, target->params, sig->Function.param_count + 1);
+    fori (i, 0, sig->Function.param_count + 1) {
+        Type *type = i == 0 ? fn : sig->Function.params[i-1];
+        AstParam param = { .local = make_local_with_type(context, call->token, type) };
+        if (variadic && i == n) param.vararg_kind = VA_Kind_Any;
+        bh_arr_push(target->params, param);
+    }
+    AstTypeRawAlias *ret = onyx_ast_node_new(context->ast_alloc, sizeof(AstTypeRawAlias), Ast_Kind_Type_Raw_Alias);
+    ret->to = sig->Function.return_type;
+    target->return_type = (AstType *) ret;
+    register_ffi_specialization(context, callee, key, target, ffi);
+    return Check_Success;
+}
+
+// Give each C ellipsis call a concrete Wasm signature. The runtime
+// promotes only the trailing arguments, after decoding their Wasm slots.
+CHECK_FUNC(ffi_variadic, AstCall *call, AstFunction **callee, b32 indirect) {
+    AstFunction *decl = *callee;
+    i32 fixed = bh_arr_length(decl->params) - 1;
+    i32 count = bh_arr_length(call->args.values);
+    Type *va = decl->params[fixed].local->type;
+    if (fixed <= (indirect ? 1 : 0) || !va || va->kind != Type_Kind_VarArgs ||
+        va->VarArgs.elem != type_build_from_ast(context, context->builtins.any_type))
+        ERROR(call->token->pos, "C variadics require a fixed prefix followed by ..any.");
+    if (count < fixed || count > (indirect ? 65 : 64) || bh_arr_length(call->args.named_values))
+        ERROR(call->token->pos, "Expected the fixed arguments and at most 64 positional arguments in total.");
+
+    Type *types[65];
+    char key[64 * 12 + 1] = {0};
+    int len = 0;
+    fori (i, fixed, count) {
+        Type *t = resolve_expression_type(context, call->args.values[i]);
+        if (!t) YIELD(call->token->pos, "Waiting for C variadic argument type.");
+        if (t->kind == Type_Kind_Slice || t->kind == Type_Kind_VarArgs)
+            ERROR(call->args.values[i]->token->pos, "Use explicit C arguments instead of a slice in a variadic call.");
+        types[i] = t;
+        len += snprintf(key + len, sizeof(key) - len, "_%u", t->id);
+    }
+    if (lookup_ffi_specialization(callee, key)) return Check_Success;
+
+    AstFunction *target = onyx_ast_node_new(context->ast_alloc, sizeof(AstFunction), Ast_Kind_Function);
+    target->token = call->token;
+    target->name = target->assembly_name = decl->name;
+    target->is_foreign = target->is_foreign_ffi = 1;
+    target->ffi_fixed_count = fixed;
+    target->foreign = decl->foreign;
+    target->return_type = decl->return_type;
+    bh_arr_new(context->ast_alloc, target->params, count);
+    fori (i, 0, fixed) bh_arr_push(target->params, decl->params[i]);
+    fori (i, fixed, count) {
+        AstParam param = { .local = make_local_with_type(context, call->token, types[i]) };
+        bh_arr_push(target->params, param);
+    }
+    register_ffi_specialization(context, callee, key, target, context->checker.current_entity->package);
+    return Check_Success;
+}
+
 CHECK_FUNC(call, AstCall** pcall) {
     // All the things that need to be done when checking a call node.
     //      1. Ensure the callee is not a symbol
@@ -1411,6 +1523,41 @@ CHECK_FUNC(call, AstCall** pcall) {
 
     AstFunction* callee=NULL;
     CHECK(resolve_callee, call, (AstTyped **) &callee, call->pending_expected_return);
+    if (callee->kind == Ast_Kind_Function && callee->is_intrinsic &&
+        (token_text_equals(callee->intrinsic_name, "ffi_signature") ||
+         token_text_equals(callee->intrinsic_name, "ffi_callback_signature"))) {
+        if (bh_arr_length(call->args.values) != 1 || bh_arr_length(call->args.named_values))
+            ERROR(call->token->pos, "Expected a single native function type.");
+        AstTyped *arg = ((AstArgument *) call->args.values[0])->value;
+        if (!node_is_type((AstNode *) arg)) ERROR(call->token->pos, "Expected a compile-time function type.");
+        Type *fn = type_build_from_ast(context, (AstType *) arg);
+        if (!fn) YIELD(call->token->pos, "Waiting for native signature.");
+        bh_buffer sig;
+        b32 callback = token_text_equals(callee->intrinsic_name, "ffi_callback_signature");
+        const char *error = encode_ffi_signature(context, fn, 0, 0, callback, &sig);
+        if (error) ERROR_(call->token->pos, "%s", error);
+        OnyxToken *token = bh_alloc_item(context->ast_alloc, OnyxToken);
+        *token = (OnyxToken) { .type = Token_Type_Literal_String, .pos = call->token->pos,
+            .text = bh_aprintf(context->ast_alloc, "%b", sig.data, sig.length), .length = sig.length };
+        AstStrLit *str = make_string_literal(context, token);
+        str->next = call->next;
+        add_entities_for_node(&context->entities, NULL, (AstNode *) str, NULL, NULL);
+        *pcall = (AstCall *) str;
+        return check_expression(context, (AstTyped **) pcall);
+    }
+    b32 indirect_ffi = callee->kind == Ast_Kind_Function && callee->is_intrinsic &&
+        token_text_equals(callee->intrinsic_name, "ffi_call");
+    if (indirect_ffi) {
+        CHECK(ffi_call, call, &callee);
+    }
+
+    if (callee->kind == Ast_Kind_Function && callee->is_foreign_ffi && bh_arr_length(callee->params) &&
+        bh_arr_last(callee->params).vararg_kind != VA_Kind_Not_VA) {
+        CHECK(ffi_variadic, call, &callee, indirect_ffi);
+    }
+    if (callee->kind == Ast_Kind_Function && callee->is_foreign_ffi) {
+        call->callee = (AstTyped *) callee;
+    }
 
     if (callee->kind == Ast_Kind_Function) {
         if (callee->constraints.constraints != NULL && callee->constraints.constraints_met == 0) {
@@ -7218,7 +7365,7 @@ CHECK_FUNC(foreign_block, AstForeignBlock *fb) {
             ent->function->foreign.import_name = (AstTyped *) make_string_literal(context, ent->function->intrinsic_name);
             ent->function->foreign.module_name = fb->module_name;
             ent->function->is_foreign = 1;
-            ent->function->is_foreign_dyncall = fb->uses_dyncall;
+            ent->function->is_foreign_ffi = fb->uses_ffi;
             ent->function->entity = NULL;
             ent->function->entity_header = NULL;
             ent->function->entity_body = NULL;

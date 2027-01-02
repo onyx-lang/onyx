@@ -585,6 +585,7 @@ typedef struct WasmImport {
         };
     };
     char *mod, *name;
+    OnyxToken *ffi_source;
 } WasmImport;
 
 typedef struct WasmDatum {

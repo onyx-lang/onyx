@@ -1629,7 +1629,8 @@ struct AstFunction {
 
     b32 is_exported        : 1;
     b32 is_foreign         : 1;
-    b32 is_foreign_dyncall : 1;
+    b32 is_foreign_ffi : 1;
+    u32 ffi_fixed_count : 8; // Fixed prefix of a specialized C variadic import.
     b32 is_object_link     : 1;
     b32 is_intrinsic       : 1;
 
@@ -1820,7 +1821,7 @@ struct AstForeignBlock {
 
     u32 foreign_block_number;
 
-    b32 uses_dyncall : 1;
+    b32 uses_ffi : 1;
 };
 
 // An undefined symbol in one object file, satisfied by an Onyx procedure.
@@ -2106,6 +2107,7 @@ void introduce_deferred_poly_bindings(struct Context *context, bh_arr(AstNode *)
 // package-parameter defaults flush a package, so work that was waiting
 // can run again before the new entities form a cycle.
 void entity_heap_restart_retries(EntityHeap* entities);
+Entity* entity_heap_register(EntityHeap* entities, Entity e);
 Entity* entity_heap_insert(EntityHeap* entities, Entity e);
 Entity* entity_heap_top(EntityHeap* entities);
 void entity_heap_change_top(EntityHeap* entities, Entity* new_top);

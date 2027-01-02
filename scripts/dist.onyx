@@ -4,6 +4,8 @@ FOLDERS := str.[
     "compiler",
     "core",
     "interpreter",
+    "execution",
+    "scripts",
     "runtime",
     "tests",
     "misc",
@@ -18,9 +20,7 @@ FILES := str.[
     "CHANGELOG",
     "build.sh",
     "settings.sh",
-    "scripts/onyx-pkg.onyx",
-    "scripts/default.json",
-    "scripts/run_tests.onyx",
+    "shared/lib/libffi-LICENSE",
     "bin/onyx-loader.js",
     "bin/onyx-thread.js"
 ]
@@ -38,5 +38,5 @@ main :: () {
     for FOLDERS do args << it;
     for FILES do args << it;
 
-    run(args);
+    if !run(args) do os.exit(1);
 }
