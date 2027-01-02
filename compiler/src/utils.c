@@ -166,8 +166,7 @@ u32 atom_intern(Context *context, const char *name) {
     }
 
     u32 id = (u32) bh_arr_length(context->atom_names);
-    shput(context->atom_by_name, (char *) name, id);
-    idx = shgeti(context->atom_by_name, (char *) name);
+    idx = shputi(context->atom_by_name, (char *) name, id);
     bh_arr_push(context->atom_names, context->atom_by_name[idx].key);
     context->atom_cache_ptr = name;
     context->atom_cache_id = id;
@@ -209,8 +208,15 @@ static void scope_symbols_init(Context *context, Scope *scope) {
     bh_imap_init(&scope->symbols, context->gp_alloc, 16);
 }
 
+// Most parent scopes contain only a few names. A missing bit rules out
+// a lookup, while collisions still go through the full map.
+static void scope_put_symbol(Scope *scope, u32 atom, AstNode *node) {
+    scope->symbol_mask |= 1u << (atom & 31);
+    bh_imap_put(&scope->symbols, atom, (bh_imap_entry_t) node);
+}
+
 static AstNode *symbol_resolve_atom_no_ascend(Scope *scope, u32 atom) {
-    if (!scope || !atom || !scope->symbols.hashes) return NULL;
+    if (!scope || !atom || !(scope->symbol_mask & (1u << (atom & 31)))) return NULL;
 
     bh_imap_entry_t value = 0;
     if (!bh_imap_try_get(&scope->symbols, (bh_imap_entry_t) atom, &value)) return NULL;
@@ -257,14 +263,13 @@ static b32 symbol_introduce_atom(Context *context, Scope *scope, u32 atom, OnyxF
         }
     }
 
-    bh_imap_put(&scope->symbols, (bh_imap_entry_t) atom, (bh_imap_entry_t) symbol);
+    scope_put_symbol(scope, atom, symbol);
     compilation_log_emit_symbol(context, scope, (char *) atom_name(context, atom), pos, symbol);
     return 1;
 }
 
 Scope* scope_create(Context *context, Scope* parent, OnyxFilePos created_at) {
     Scope* scope = bh_alloc_item(context->ast_alloc, Scope);
-    memset(scope, 0, sizeof(*scope));
 
     scope->id = ++context->next_scope_id;
     scope->parent = parent;
@@ -295,7 +300,7 @@ void symbol_builtin_introduce(Context *context, Scope* scope, char* sym, AstNode
     if (!atom) return;
 
     scope_symbols_init(context, scope);
-    bh_imap_put(&scope->symbols, (bh_imap_entry_t) atom, (bh_imap_entry_t) node);
+    scope_put_symbol(scope, atom, node);
 }
 
 void symbol_subpackage_introduce(Context *context, Package* parent, char* sym, AstPackage* subpackage) {
@@ -314,7 +319,7 @@ void symbol_subpackage_introduce(Context *context, Package* parent, char* sym, A
         }
 
     } else {
-        bh_imap_put(&scope->symbols, (bh_imap_entry_t) atom, (bh_imap_entry_t) subpackage);
+        scope_put_symbol(scope, atom, (AstNode *) subpackage);
 
         // Parent: parent->id
         // Child:  subpackage->package->id
@@ -600,6 +605,7 @@ AstNode* try_symbol_resolve_from_type(Context *context, Type *type, OnyxToken *t
 }
 
 void scope_clear(Scope* scope) {
+    scope->symbol_mask = 0;
     if (scope->symbols.hashes) bh_imap_clear(&scope->symbols);
 }
 

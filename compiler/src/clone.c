@@ -293,6 +293,7 @@ AstNode* ast_clone(Context *context, void* n) {
         case Ast_Kind_Block:
             ((AstBlock *) nn)->body = ast_clone_list(context, ((AstBlock *) node)->body);
             ((AstBlock *) nn)->quoted_block_capture_scope = NULL;
+            ((AstBlock *) nn)->statement_cursor = NULL;
             break;
 
         case Ast_Kind_Defer:

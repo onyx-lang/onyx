@@ -144,6 +144,7 @@ typedef struct Scope {
     char* name;
     // atom id -> AstNode*. Intern once, then parent walks are integer probes.
     bh_imap symbols;
+    u32 symbol_mask;
     u32 log_event_index;
 
     // Set on a package's public and private scopes. Other scopes leave this
@@ -896,7 +897,7 @@ struct AstBlock         {
     Scope *quoted_block_capture_scope;
     BlockRule rules;
 
-    u32 statement_idx;
+    AstNode **statement_cursor;
 
     OnyxToken *closing;
     OnyxToken *macro_generated_from;

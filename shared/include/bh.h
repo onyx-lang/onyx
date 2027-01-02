@@ -1184,9 +1184,15 @@ BH_ALLOCATOR_PROC(bh_managed_heap_allocator_proc) {
 
 
 // ARENA ALLOCATOR IMPLEMENTATION
+// Each allocation from the arena is cleared by bh_alloc_aligned. Leave
+// unused backing pages untouched until they are actually needed.
+static ptr bh__arena_new_block(bh_allocator backing, isize size) {
+    return backing.proc(backing.data, bh_allocator_action_alloc, size, 16, NULL, 0);
+}
+
 void bh_arena_init(bh_arena* alloc, bh_allocator backing, isize arena_size) {
     arena_size = bh_max(arena_size, size_of(ptr));
-    ptr data = bh_alloc(backing, arena_size);
+    ptr data = bh__arena_new_block(backing, arena_size);
 
     alloc->backing = backing;
     alloc->arena_size = arena_size;
@@ -1251,7 +1257,7 @@ BH_ALLOCATOR_PROC(bh_arena_allocator_proc) {
         }
 
         if (alloc_arena->size + size >= alloc_arena->arena_size) {
-            bh__arena_internal* new_arena = (bh__arena_internal *) bh_alloc(alloc_arena->backing, alloc_arena->arena_size);
+            bh__arena_internal* new_arena = (bh__arena_internal *) bh__arena_new_block(alloc_arena->backing, alloc_arena->arena_size);
 
             if (new_arena == NULL) {
                 bh_printf_err("Arena Allocator: couldn't allocate new arena");
@@ -2909,8 +2915,6 @@ b32 bh__arr_grow(bh_allocator alloc, void** arr, i32 elemsize, i32 cap) {
 
         arrptr = (bh__arr *) bh_alloc(alloc, sizeof(*arrptr) + elemsize * cap);
         if (arrptr == NULL) return 0;
-
-        memset(arrptr + 1, 0, elemsize * cap);
 
         arrptr->allocator = alloc;
         arrptr->capacity = cap;

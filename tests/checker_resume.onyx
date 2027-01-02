@@ -1,0 +1,20 @@
+use core { println }
+
+// Each new baked argument makes the checker wait for a specialization.
+add :: (x: $T, $n: i32) -> T {
+    return x + n
+}
+
+pair :: (x: i32) -> (i32, i32) {
+    return add(x, 1), -(x + add(x, 2))
+}
+
+main :: () {
+    a, b := pair(3)
+    values := i32.[a, b]
+    x := add(a, 3) + (values[add(0, 1)] + add(b, 4))
+    if x < 0 {
+        x = -x + add(a, 5)
+    }
+    println(x)
+}

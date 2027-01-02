@@ -177,7 +177,8 @@ static void scope_leave(Context *context) {
 
 static OnyxFilePos ast_block_end_pos(AstBlock *block) {
     if (!block) return (OnyxFilePos) { 0 };
-    if (block->closing) return block->closing->pos;
+    // An elseif occupies the false_stmt slot but is an AstIfWhile.
+    if (block->kind == Ast_Kind_Block && block->closing) return block->closing->pos;
     if (block->token) return block->token->pos;
     return (OnyxFilePos) { 0 };
 }
@@ -223,13 +224,13 @@ static inline void fill_in_type(Context *context, AstTyped* node) {
     }
 }
 
-static void reset_statement_idx_on_all_blocks(Context *context, AstBlock *block) {
-    block->statement_idx = 0;
+static void reset_block_checks(Context *context, AstBlock *block) {
+    block->statement_cursor = NULL;
 
     AstNode *walker = block->body;
     while (walker) {
         if (walker->kind == Ast_Kind_Block) {
-            reset_statement_idx_on_all_blocks(context, (AstBlock *) walker);
+            reset_block_checks(context, (AstBlock *) walker);
         }
 
         walker = walker->next;
@@ -792,7 +793,7 @@ CHECK_FUNC(switch, AstSwitch* switchnode) {
         }
 
         // This is important, otherwise if this block has to return to symbol resolution.
-        reset_statement_idx_on_all_blocks(context, switchnode->case_block);
+        reset_block_checks(context, switchnode->case_block);
     }
 
     fori (i, switchnode->yield_return_index, bh_arr_length(switchnode->cases)) {
@@ -4523,9 +4524,6 @@ static void compilation_log_close_block_extra_scopes(Context *context, AstBlock 
 }
 
 CHECK_FUNC(block, AstBlock* block) {
-    // This used to use statement_chain, but since block optimize which statements need to be rechecked,
-    // it has to be its own thing.
-
     if (block->rules & Block_Rule_New_Scope) {
         if (block->scope == NULL)
             block->scope = scope_create(context, context->checker.current_scope, block->token->pos);
@@ -4539,23 +4537,10 @@ CHECK_FUNC(block, AstBlock* block) {
     if (block->quoted_block_capture_scope != NULL)
         scope_include(context, context->checker.current_scope, block->quoted_block_capture_scope, block->token->pos);
 
-    if (!block->body) {
-        compilation_log_close_block_extra_scopes(context, block);
-        if (block->rules & Block_Rule_New_Scope) {
-            compilation_log_close_scope(context, block->scope, ast_block_end_pos(block));
-            scope_leave(context);
-        }
-
-        return Check_Success;
-    }
-
-    AstNode *last = block->body;
-    AstNode** start = &block->body;
-    fori (i, 0, block->statement_idx) {
-        last = *start;
-        start = &(*start)->next;
-    }
-
+    // Follow next only after checking the statement. Macros and automatic
+    // disposal can splice new statements into the chain while checking it.
+    if (!block->statement_cursor) block->statement_cursor = &block->body;
+    AstNode **start = block->statement_cursor;
     while (*start) {
         if ((*start)->kind == Ast_Kind_Return) {
             block->flags |= Ast_Flag_Block_Returns;
@@ -4571,9 +4556,8 @@ CHECK_FUNC(block, AstBlock* block) {
                     block->flags |= Ast_Flag_Block_Returns;
                 }
 
-                last = *start;
                 start = &(*start)->next;
-                block->statement_idx++;
+                block->statement_cursor = start;
                 break;
 
             case Check_Failed:
@@ -4590,10 +4574,6 @@ CHECK_FUNC(block, AstBlock* block) {
             default:
                 return cs;
         }
-    }
-
-    if (last && last->flags & Ast_Flag_Block_Returns) {
-        block->flags |= Ast_Flag_Block_Returns;
     }
 
     compilation_log_close_block_extra_scopes(context, block);

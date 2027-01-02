@@ -241,6 +241,7 @@ static u64 local_lookup_idx(LocalAllocator* la, u64 value) {
 #ifdef ENABLE_DEBUG_INFO
 
 static u32 debug_introduce_symbol(OnyxWasmModule *mod, OnyxToken *token, DebugSymLoc loc, u64 num, Type* type) {
+    if (!mod->context->options.debug_info_enabled) return 0;
 
     u32 id = mod->debug_context->next_sym_id++;
 
@@ -315,6 +316,7 @@ static void debug_note_line(OnyxWasmModule *mod, const char *name, u32 line) {
 }
 
 static void debug_set_position(OnyxWasmModule *mod, OnyxToken *token) {
+    if (!mod->context->options.debug_info_enabled) return;
     i32 file_id = debug_get_file_id(mod, token->pos.filename);
 
     bh_buffer_write_byte(&mod->debug_context->op_buffer, DOT_SET);
@@ -433,6 +435,7 @@ static void debug_begin_function(OnyxWasmModule *mod, u32 func_idx, OnyxToken *t
 }
 
 static void debug_function_set_ptr_idx(OnyxWasmModule *mod, u32 func_idx, u64 ptr_idx) {
+    if (!mod->context->options.debug_info_enabled) return;
     bh_arr_each(DebugFuncContext, func, mod->debug_context->funcs) {
         if (func->func_index == func_idx) {
             func->stack_ptr_idx = ptr_idx;
@@ -441,6 +444,7 @@ static void debug_function_set_ptr_idx(OnyxWasmModule *mod, u32 func_idx, u64 pt
 }
 
 static void debug_end_function(OnyxWasmModule *mod) {
+    if (!mod->context->options.debug_info_enabled) return;
     bh_buffer_write_byte(&mod->debug_context->op_buffer, DOT_POPF);
     bh_buffer_write_byte(&mod->debug_context->op_buffer, DOT_END);
     mod->debug_context->last_op_was_rep = 0;
@@ -515,11 +519,13 @@ static void debug_code_bindings(OnyxWasmModule *mod, AstBlock *block) {
 }
 
 static void debug_enter_symbol_frame(OnyxWasmModule *mod) {
+    if (!mod->context->options.debug_info_enabled) return;
     bh_buffer_write_byte(&mod->debug_context->op_buffer, DOT_PUSHF);
     mod->debug_context->last_op_was_rep = 0;
 }
 
 static void debug_leave_symbol_frame(OnyxWasmModule *mod) {
+    if (!mod->context->options.debug_info_enabled) return;
     bh_buffer_write_byte(&mod->debug_context->op_buffer, DOT_POPF);
     mod->debug_context->last_op_was_rep = 0;
 }
@@ -4714,7 +4720,8 @@ static void emit_function(OnyxWasmModule* mod, AstFunction* fd) {
     mod->current_func_idx = func_idx;
     mod->stack_return_location_idx = 0;
 
-    debug_begin_function(mod, func_idx, fd->token, get_function_name(mod->context, fd));
+    if (mod->context->options.debug_info_enabled)
+        debug_begin_function(mod, func_idx, fd->token, get_function_name(mod->context, fd));
 
     if (fd == mod->context->builtins.initialize_data_segments && mod->context->options.use_post_mvp_features) {
         emit_initialize_data_segments_body(mod, &wasm_func.code);
